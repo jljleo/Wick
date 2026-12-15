@@ -75,7 +75,7 @@ export function GeneralSection() {
 
       <SettingSection
         title="应用与诊断目录"
-        aside={<span className="text-[12px] text-[var(--text-muted)] tabular-nums">WALLA v0.1.0</span>}
+        aside={<span className="text-[12px] text-[var(--text-muted)] tabular-nums">Wick v0.1.0</span>}
         className="space-y-3.5"
       >
         <div className="flex flex-wrap gap-2">

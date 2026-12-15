@@ -322,6 +322,7 @@ export class DualWindowController {
   private hasPendingIntervention = false;
   private pendingInterventionKey: string | null = null;
   private dismissedPendingKey: string | null = null;
+  private focusedInterventionKey: string | null = null;
   private focusedTaskId: string | null = null;
   private collapsedOfferIds: string[] = [];
   private content: IslandProjectionContent | null = null;
@@ -379,6 +380,7 @@ export class DualWindowController {
     this.hasPendingIntervention = false;
     this.pendingInterventionKey = null;
     this.dismissedPendingKey = null;
+    this.focusedInterventionKey = null;
     this.focusedTaskId = null;
     this.collapsedOfferIds = [];
     this.content = null;
@@ -446,6 +448,7 @@ export class DualWindowController {
       workbenchFocused: this.mainFocused,
       collapsedOfferIds: this.collapsedOfferIds,
       dismissedInterventionKey: this.dismissedPendingKey,
+      currentFocusInterventionKey: this.focusedInterventionKey,
       homeTaskId: this.homeTaskId,
       island: {
         stealth: this.stealth,
@@ -550,6 +553,12 @@ export class DualWindowController {
     return this.notify();
   }
 
+  private syncFocusedInterventionKey(projection: IslandProjection = this.buildProjection()): void {
+    this.focusedInterventionKey = projection.focusCard?.kind === 'approval'
+      ? projection.focusCard.interventionKey
+      : null;
+  }
+
   /** Host data feed: task summaries, pending interventions, active offers and due commitments. */
   setIslandContent(input: IslandProjectionContent): CompanionWindowState {
     const before = this.buildProjection();
@@ -565,6 +574,7 @@ export class DualWindowController {
     const offerIds = new Set((input.activeOffers ?? []).map(offer => offer.id));
     this.collapsedOfferIds = this.collapsedOfferIds.filter(id => offerIds.has(id));
     const after = this.buildProjection();
+    this.syncFocusedInterventionKey(after);
     if (JSON.stringify(before) === JSON.stringify(after)) return this.getState();
     this.applyMousePassthrough();
     return this.notify();
@@ -688,6 +698,7 @@ export class DualWindowController {
     if (value.action === 'collapse') {
       if (!this.mainFocused && focusBefore?.kind === 'approval') {
         this.dismissedPendingKey = focusBefore.interventionKey;
+        if (this.focusedInterventionKey === focusBefore.interventionKey) this.focusedInterventionKey = null;
       }
       this.passthroughRequested = true;
       this.drawerOpen = false;
@@ -719,6 +730,7 @@ export class DualWindowController {
     } else {
       if (!this.mainFocused && focusBefore?.kind === 'approval') {
         this.dismissedPendingKey = focusBefore.interventionKey;
+        if (this.focusedInterventionKey === focusBefore.interventionKey) this.focusedInterventionKey = null;
       }
       this.passthroughRequested = true;
       this.drawerOpen = false;
@@ -818,10 +830,12 @@ export class DualWindowController {
     }
     if (pendingInterventionKey !== this.pendingInterventionKey || pendingInterventionKey === null) {
       this.dismissedPendingKey = null;
+      this.focusedInterventionKey = null;
     }
     this.hasActiveTasks = input.hasActiveTasks;
     this.hasPendingIntervention = input.hasPendingIntervention;
     this.pendingInterventionKey = pendingInterventionKey;
+    this.syncFocusedInterventionKey();
     this.applyMousePassthrough();
     return this.notify();
   }
@@ -1022,6 +1036,7 @@ export class DualWindowController {
       this.draftDirty = false;
       changed = true;
     }
+    this.syncFocusedInterventionKey();
     this.syncPanelVisibility();
     this.applyMousePassthrough();
     return changed || surfaceBefore !== this.currentSurface() ? this.notify() : this.getState();
@@ -1031,6 +1046,7 @@ export class DualWindowController {
     if (!this.mainFocused) return this.getState();
     this.mainFocused = false;
     this.options.onSummonTarget?.(false);
+    this.syncFocusedInterventionKey();
     this.applyMousePassthrough();
     return this.notify();
   }
@@ -1051,6 +1067,7 @@ export class DualWindowController {
       // 退出隐身时若语音岛或抽屉仍处于激活态，保持可点击，避免按钮被鼠标穿透锁死。
       this.passthroughRequested = !this.voiceListeningActive && !this.drawerOpen;
     }
+    this.syncFocusedInterventionKey();
     this.applyMousePassthrough();
     if (!stealth) {
       if (this.companion && !this.companion.isDestroyed()) this.syncPanelVisibility();

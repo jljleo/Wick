@@ -1,10 +1,11 @@
+import { UserError } from './domain.ts';
 import type { Store } from './store.ts';
 import type {
   HomeDetail, HomeTaskRef, PendingAction, TaskArtifactRef, TaskDetail, TaskOutcomeSnapshot, TaskRecord, TaskStatus,
   TaskSummary, UsageTotals,
 } from './workspace-contract.ts';
 import { TASK_OUTCOME_MAX_ARTIFACTS, TASK_OUTCOME_SUMMARY_MAX_CHARS } from './workspace-contract.ts';
-import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
+import type { AgentStoredEvent, AgentTurn } from './agent-contract.ts';
 
 export type {
   TaskArtifactRef, TaskOutcomeSnapshot,
@@ -13,89 +14,164 @@ export type {
 /** Capability-owned judgement of an unconfirmed external side effect; storage stays adapter-agnostic. */
 export type SideEffectReview = (run: AgentTurn | null, events: AgentStoredEvent[] | undefined) => boolean;
 
-export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
-  preload?: { task?: TaskRecord; usage?: UsageTotals | null; queued?: boolean }): TaskSummary {
-  const task = preload?.task ?? store.workspace.task(taskId);
-  const members = store.workspace.participants(taskId);
-  const records = members.map(member => store.agents.get(member.sessionId));
-  const identity = new Map(members.map(member => [member.sessionId, member]));
-  const events = store.agents.pending(members.map(member => member.sessionId));
-  const pending: PendingAction[] = events.flatMap(event => {
-    const member = identity.get(event.agentId);
-    return member ? [{
-      sessionId: member.sessionId,
-      agentName: member.agent.name,
-      request: event.interaction?.request ?? null,
-      plan: event.plan ?? null,
-      approval: event.approval ?? null,
-    }] : [];
+const UNCERTAIN_RUN_STATUSES = new Set<AgentTurn['status']>(['failed', 'cancelled', 'interrupted']);
+
+type SummaryBatchOptions = {
+  usage?: Map<string, UsageTotals | null>;
+};
+
+function buildTaskSummariesWithEvents(
+  store: Store,
+  tasks: readonly TaskRecord[],
+  isSideEffectUncertain: SideEffectReview,
+  options: SummaryBatchOptions = {},
+): Array<{ summary: TaskSummary; latestRunEvents: AgentStoredEvent[] | undefined }> {
+  if (!tasks.length) return [];
+  const participantsByTask = store.workspace.participantsForTasks(tasks.map(task => task.id));
+  const allSessionIds: string[] = [];
+  for (const task of tasks) {
+    for (const member of participantsByTask.get(task.id) ?? []) allSessionIds.push(member.sessionId);
+  }
+  const recordsById = store.agents.getMany(allSessionIds);
+  const allPending = store.agents.pending(allSessionIds);
+  const pendingBySession = new Map<string, AgentStoredEvent[]>();
+  for (const event of allPending) {
+    let list = pendingBySession.get(event.agentId);
+    if (!list) {
+      list = [];
+      pendingBySession.set(event.agentId, list);
+    }
+    list.push(event);
+  }
+  const latestRunsBySession = store.agents.latestRuns(allSessionIds);
+  const usageMap = options.usage
+    ?? (tasks.length === 1
+      ? new Map<string, UsageTotals | null>([[tasks[0]!.id, store.workspace.taskUsage(tasks[0]!.id)]])
+      : store.workspace.taskUsageAll());
+
+  const prepared = tasks.map(task => {
+    const members = participantsByTask.get(task.id) ?? [];
+    const records = members.map(member => {
+      const record = recordsById.get(member.sessionId);
+      if (!record) throw new UserError('找不到该任务会话。', 404);
+      return record;
+    });
+    const latestRun = records.flatMap(record => {
+      const run = latestRunsBySession.get(record.id);
+      return run ? [run] : [];
+    }).filter(run => run.senderAgentId === null)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
+    return { task, members, records, latestRun };
   });
-  const latestRun = records.flatMap(record => {
-    const run = store.agents.latestRun(record.id);
-    return run ? [run] : [];
-  }).filter(run => run.senderAgentId === null)
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
-  // A settled Run can only be outcome-uncertain when it failed or was interrupted; skip the parse.
-  const latestRunEvents = latestRun && ['failed', 'cancelled', 'interrupted'].includes(latestRun.status)
-    ? store.agents.eventsForRun(latestRun.agentId, latestRun.id) : undefined;
-  const latestRunOutcomeUncertain = latestRun
-    ? task.browserOutcomeReviewedRunId === latestRun.id || isSideEffectUncertain(latestRun, latestRunEvents)
-    : false;
-  const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
-  const failed = records.find(record => record.status === 'failed'
-    && (!latestRun || record.id === latestRun.agentId));
-  const latestRunRecord = latestRun ? records.find(record => record.id === latestRun.agentId) : undefined;
-  const interruptedRecord = records.find(record => record.status === 'interrupted');
-  const latestRunAction = latestRun
-    ? (latestRun.status === 'succeeded'
-      ? latestRun.result?.slice(0, 200)
-      : (latestRun.error?.slice(0, 200) ?? latestRunRecord?.action ?? latestRun.result?.slice(0, 200)))
-    : undefined;
-  let status: TaskStatus = 'idle';
-  if (task.paused) status = 'paused';
-  else if (preload?.queued) status = 'queued';
-  else if (pending.length) status = 'waiting';
-  else if (active) status = 'running';
-  else if (failed) status = 'failed';
-  else if (latestRun) {
-    status = latestRun.status === 'succeeded' ? 'succeeded'
-      : latestRun.status === 'running' ? 'running' : latestRun.status;
-  } else if (interruptedRecord) status = 'interrupted';
-  return {
-    ...task,
-    updatedAt: records.reduce((at, record) => record.updatedAt > at ? record.updatedAt : at, task.updatedAt),
-    status,
-    action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary ?? pending[0]?.approval?.actionSummary
-      ?? active?.action ?? failed?.action ?? latestRunAction ?? interruptedRecord?.action ?? '尚未执行',
-    error: failed?.error ?? latestRun?.error ?? null,
-    failure: latestRun?.failure ?? null,
-    latestRun,
-    browserOutcomeUncertain: latestRunOutcomeUncertain,
-    participants: members.map((member, index) => {
-      const record = records[index]!;
-      return {
+
+  const runPairsToFetch: Array<{ agentId: string; runId: string }> = [];
+  for (const item of prepared) {
+    if (item.latestRun && UNCERTAIN_RUN_STATUSES.has(item.latestRun.status)) {
+      runPairsToFetch.push({ agentId: item.latestRun.agentId, runId: item.latestRun.id });
+    }
+  }
+  const eventsByRun = store.agents.eventsForRuns(runPairsToFetch);
+
+  return prepared.map(({ task, members, records, latestRun }) => {
+    const identity = new Map(members.map(member => [member.sessionId, member]));
+    const taskPendingEvents = members.flatMap(member => pendingBySession.get(member.sessionId) ?? [])
+      .sort((a, b) => a.id - b.id);
+    const pending: PendingAction[] = taskPendingEvents.flatMap(event => {
+      const member = identity.get(event.agentId);
+      return member ? [{
         sessionId: member.sessionId,
-        name: member.agent.name,
-        model: member.agent.model,
-        toolIds: [...member.agent.toolIds],
-        skillIds: [...member.agent.skillIds],
-        status: record.status,
-        action: record.action,
-        error: record.error,
-      };
-    }),
-    pending,
-    usage: preload?.usage !== undefined ? preload.usage : store.workspace.taskUsage(task.id),
-  };
+        agentName: member.agent.name,
+        occurredAt: event.at,
+        request: event.interaction?.request ?? null,
+        plan: event.plan ?? null,
+        approval: event.approval ?? null,
+      }] : [];
+    });
+    // A settled Run can only be outcome-uncertain when it failed or was interrupted; skip the parse.
+    const latestRunEvents = latestRun && UNCERTAIN_RUN_STATUSES.has(latestRun.status)
+      ? (eventsByRun.get(`${latestRun.agentId}\u0000${latestRun.id}`) ?? [])
+      : undefined;
+    const latestRunOutcomeUncertain = latestRun
+      ? task.browserOutcomeReviewedRunId === latestRun.id || isSideEffectUncertain(latestRun, latestRunEvents)
+      : false;
+    const active = records.find(record => ['starting', 'running', 'stopping'].includes(record.status));
+    const failed = records.find(record => record.status === 'failed'
+      && (!latestRun || record.id === latestRun.agentId));
+    const latestRunRecord = latestRun ? records.find(record => record.id === latestRun.agentId) : undefined;
+    const interruptedRecord = records.find(record => record.status === 'interrupted');
+    const latestRunAction = latestRun
+      ? (latestRun.status === 'succeeded'
+        ? latestRun.result?.slice(0, 200)
+        : (latestRun.error?.slice(0, 200) ?? latestRunRecord?.action ?? latestRun.result?.slice(0, 200)))
+      : undefined;
+    let status: TaskStatus = 'idle';
+    if (task.paused) status = 'paused';
+    else if (pending.length) status = 'waiting';
+    else if (active) status = 'running';
+    else if (failed) status = 'failed';
+    else if (latestRun) {
+      status = latestRun.status === 'succeeded' ? 'succeeded'
+        : latestRun.status === 'running' ? 'running' : latestRun.status;
+    } else if (interruptedRecord) status = 'interrupted';
+    const summary: TaskSummary = {
+      ...task,
+      updatedAt: records.reduce((at, record) => record.updatedAt > at ? record.updatedAt : at, task.updatedAt),
+      status,
+      action: pending[0]?.request?.prompt ?? pending[0]?.plan?.summary ?? pending[0]?.approval?.actionSummary
+        ?? active?.action ?? failed?.action ?? latestRunAction ?? interruptedRecord?.action ?? '尚未执行',
+      error: failed?.error ?? latestRun?.error ?? null,
+      failure: latestRun?.failure ?? null,
+      latestRun,
+      browserOutcomeUncertain: latestRunOutcomeUncertain,
+      participants: members.map((member, index) => {
+        const record = records[index]!;
+        return {
+          sessionId: member.sessionId,
+          name: member.agent.name,
+          model: member.agent.model,
+          toolIds: [...member.agent.toolIds],
+          skillIds: [...member.agent.skillIds],
+          status: record.status,
+          action: record.action,
+          error: record.error,
+        };
+      }),
+      pending,
+      usage: usageMap.get(task.id) ?? null,
+    };
+    return { summary, latestRunEvents };
+  });
 }
 
-export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
-  options: { queued?: boolean } = {}): TaskDetail {
-  const task = taskSummary(store, taskId, isSideEffectUncertain, { queued: options.queued });
+export function taskSummaries(
+  store: Store,
+  tasks: readonly TaskRecord[],
+  isSideEffectUncertain: SideEffectReview,
+  options: SummaryBatchOptions = {},
+): TaskSummary[] {
+  return buildTaskSummariesWithEvents(store, tasks, isSideEffectUncertain, options).map(item => item.summary);
+}
+
+export function taskSummary(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview,
+  preload?: { task?: TaskRecord; usage?: UsageTotals | null }): TaskSummary {
+  const task = preload?.task ?? store.workspace.task(taskId);
+  const options: SummaryBatchOptions = {
+    ...(preload?.usage !== undefined ? { usage: new Map([[task.id, preload.usage]]) } : {}),
+  };
+  return buildTaskSummariesWithEvents(store, [task], isSideEffectUncertain, options)[0]!.summary;
+}
+
+export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: SideEffectReview): TaskDetail {
+  const record = store.workspace.task(taskId);
+  const { summary: task, latestRunEvents: preloadedRunEvents } = buildTaskSummariesWithEvents(
+    store,
+    [record],
+    isSideEffectUncertain,
+  )[0]!;
   const names = new Map(task.participants.map(member => [member.sessionId, member.name]));
   const history = store.agents.participantHistory([...names.keys()]);
   const latestRunEvents = task.browserOutcomeUncertain && task.latestRun
-    ? store.agents.eventsForRun(task.latestRun.agentId, task.latestRun.id)
+    ? (preloadedRunEvents ?? store.agents.eventsForRun(task.latestRun.agentId, task.latestRun.id))
     : [];
   const events = new Map(history.events.map(event => [event.id, event]));
   for (const event of latestRunEvents) events.set(event.id, event);
@@ -112,17 +188,25 @@ export function taskDetail(store: Store, taskId: string, isSideEffectUncertain: 
   };
 }
 
-export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncertain: SideEffectReview,
-  options: { queued?: boolean; queuedTaskIds?: Set<string> } = {}): HomeDetail {
-  const detail = taskDetail(store, homeTaskId, isSideEffectUncertain, options);
+export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncertain: SideEffectReview): HomeDetail {
+  const detail = taskDetail(store, homeTaskId, isSideEffectUncertain);
   const tasks = new Map(store.workspace.tasks().map(task => [task.id, task]));
-  const summaries = new Map<string, TaskSummary>();
-  const summaryFor = (taskId: string) => {
-    if (!summaries.has(taskId)) summaries.set(taskId, taskSummary(store, taskId, isSideEffectUncertain,
-      options.queuedTaskIds ? { queued: options.queuedTaskIds.has(taskId) } : undefined));
-    return summaries.get(taskId)!;
-  };
-  const dispatchEvents = store.agents.taskDispatchEvents(store.workspace.task(homeTaskId).primarySessionId);
+  const dispatchEvents = store.agents.taskDispatchEvents(detail.task.primarySessionId);
+  const referencedTasks: TaskRecord[] = [];
+  const seenReferenced = new Set<string>();
+  for (const event of dispatchEvents) {
+    for (const taskId of event.taskDispatch?.taskIds ?? []) {
+      if (seenReferenced.has(taskId)) continue;
+      const targetTask = tasks.get(taskId);
+      if (targetTask) {
+        seenReferenced.add(taskId);
+        referencedTasks.push(targetTask);
+      }
+    }
+  }
+  const summaries = new Map(
+    taskSummaries(store, referencedTasks, isSideEffectUncertain).map(summary => [summary.id, summary]),
+  );
   const reassigned = new Set(dispatchEvents.flatMap(event => event.taskDispatch?.kind === 'reassigned'
     && event.taskDispatch.targetRunId ? [event.taskDispatch.targetRunId] : []));
   const refs: HomeTaskRef[] = dispatchEvents.flatMap(event => {
@@ -131,7 +215,7 @@ export function homeDetail(store: Store, homeTaskId: string, isSideEffectUncerta
     const refs = dispatch.taskIds.map(taskId => {
       const task = tasks.get(taskId);
       return task
-        ? { taskId, title: task.title, status: summaryFor(taskId).status, archived: task.archivedAt !== null }
+        ? { taskId, title: task.title, status: summaries.get(taskId)!.status, archived: task.archivedAt !== null }
         : { taskId, title: '已删除的任务', status: 'deleted' as const, archived: false };
     });
     const target = dispatch.targetTaskId ? tasks.get(dispatch.targetTaskId) : undefined;
@@ -205,10 +289,9 @@ export function readTaskOutcome(
   store: Store,
   taskId: string,
   isSideEffectUncertain: SideEffectReview,
-  options: { queued?: boolean; maxSummaryChars?: number; maxArtifacts?: number } = {},
+  options: { maxSummaryChars?: number; maxArtifacts?: number } = {},
 ): TaskOutcomeSnapshot {
-  const summary = taskSummary(store, taskId, isSideEffectUncertain, options.queued === undefined
-    ? undefined : { queued: options.queued });
+  const summary = taskSummary(store, taskId, isSideEffectUncertain);
   const maxSummaryChars = Math.max(1, Math.min(options.maxSummaryChars ?? TASK_OUTCOME_SUMMARY_MAX_CHARS,
     TASK_OUTCOME_SUMMARY_MAX_CHARS));
   const maxArtifacts = Math.max(0, Math.min(options.maxArtifacts ?? TASK_OUTCOME_MAX_ARTIFACTS,
@@ -230,9 +313,8 @@ export function readTaskOutcome(
   if (summary.browserOutcomeUncertain) outcomeSummary = `${outcomeSummary}（浏览器结果未经确认）`;
 
   const sessionIds = summary.participants.map(member => member.sessionId);
-  // participantHistory is the existing batched read (newest 500 events per Task), so the 12 references really
-  // are the most recent ones without a per-Task message scan.
-  const events = sessionIds.length ? store.agents.participantHistory(sessionIds).events : [];
+  // Batched read of the newest 500 events per Task without loading messages or runs.
+  const events = sessionIds.length ? store.agents.recentEvents(sessionIds) : [];
   const all = artifactRefs(events);
   const seen = new Set<string>();
   const artifacts: TaskArtifactRef[] = [];

@@ -51,10 +51,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   const root = await mkdtemp(join(tmpdir(), 'goallead-main-ipc-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
-  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
-  const previousBridgePort = process.env.GOALLEAD_BRIDGE_PORT;
-  delete process.env.GOALLEAD_USER_DATA_DIR;
-  process.env.GOALLEAD_BRIDGE_PORT = '0';
+  const previousProfile = process.env.WICK_USER_DATA_DIR;
+  const previousBridgePort = process.env.WICK_BRIDGE_PORT;
+  delete process.env.WICK_USER_DATA_DIR;
+  process.env.WICK_BRIDGE_PORT = '0';
   let bridgeWs: WebSocket | null = null;
   let bridgeClosePromise: Promise<{ code: number }> | null = null;
   let completedMainAssertions = false;
@@ -115,7 +115,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     ignoreMouseEvents: Array<{ ignore: boolean; forward?: boolean }> = [];
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
-      mainFrame: { url: 'goallead://app/index.html' },
+      mainFrame: { url: 'wick://app/index.html' },
       setWindowOpenHandler() {},
       isDestroyed: () => this.destroyed,
       isDevToolsFocused: () => false,
@@ -404,7 +404,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
   };
   const hostApp = createHostApp(hostOs, {
-    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined },
+    env: { ...process.env, WICK_BRIDGE_PORT: '0', WICK_USER_DATA_DIR: undefined },
     createAgentRuntime: input => new FakePiHost(input) as unknown as HostAgentRuntime,
   });
 
@@ -413,14 +413,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await until(() => harness.ready || harness.errors.length > 0);
     await until(() => harness.ready || harness.errors.length > 0);
     assert.deepEqual(harness.errors, []);
-    assert.deepEqual(harness.names, ['WALLA']);
+    assert.deepEqual(harness.names, ['Wick']);
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0];
     assert.ok(window);
     const mainWindow = harness.windows[1]; assert.ok(mainWindow);
     assert.equal(harness.windows.length, 2);
-    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
-    assert.equal(mainWindow.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    assert.equal(window.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
+    assert.equal(mainWindow.webContents.mainFrame.url, 'wick://app/index.html?window=main');
     assert.equal(window.options.transparent, true);
     assert.equal(window.options.frame, false);
     assert.equal(window.options.hasShadow, false);
@@ -432,7 +432,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(mainWindow.options.minHeight, 640);
     assert.deepEqual(window.options.webPreferences, mainWindow.options.webPreferences);
     const preferences = window.options.webPreferences as { additionalArguments: string[]; nodeIntegration: boolean; contextIsolation: boolean; sandbox: boolean; webSecurity: boolean };
-    assert.match(preferences.additionalArguments[0] ?? '', /^--goallead-csp-nonce=.+/);
+    assert.match(preferences.additionalArguments[0] ?? '', /^--wick-csp-nonce=.+/);
     assert.equal(preferences.nodeIntegration, false);
     assert.equal(preferences.contextIsolation, true);
     assert.equal(preferences.sandbox, true);
@@ -480,7 +480,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
 
     const initial = await snapshot();
     assert.deepEqual(initial.tasks, []);
-    assert.equal(initial.busy, false);
+    assert.equal('busy' in initial, false);
     assert.deepEqual(initial.skills.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning']);
     const liveTask = await value('tasks:create', { title: '外部运行任务' }) as TaskSummary;
     const liveStore = new Store(join(profile, 'data', TASK_DATABASE));
@@ -558,7 +558,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       label: '伪造图片.png',
       mimeType: 'image/png',
       dataBase64: Buffer.from('not-a-png').toString('base64'),
-    }, 'GOALLEAD_415');
+    }, 'WICK_415');
     await value('screen:discard-image', { id: inlineImage.id });
     await value('screen:discard-image', { id: pathImage.id });
 
@@ -605,7 +605,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       text: '',
       requestId: guardedRequestId,
       stagedImageIds: [guardedStage.id],
-    }, 'GOALLEAD_400');
+    }, 'WICK_400');
     harness.supportsImage = true;
     await value('tasks:send', {
       taskId: screenTask.id,
@@ -685,7 +685,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(lostUsage.entries, 1, '同 session entry 不重复累计');
     assert.equal(lostUsage.totals.totalTokens, 20);
     await value('tasks:delete', { taskId: lostCreate.id });
-    await rejected('tasks:get', { taskId: lostCreate.id }, 'GOALLEAD_404');
+    await rejected('tasks:get', { taskId: lostCreate.id }, 'WICK_404');
     const deletedUsage = await value('usage:get', {}) as UsageSummary;
     assert.equal(deletedUsage.entries, 2, '任务删除后 usage_records 历史继续保留');
     assert.equal(deletedUsage.byTask[0]?.available, false);
@@ -698,14 +698,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal('projectId' in task, false);
     assert.notEqual(task.id, task.primarySessionId);
     assert.equal(task.participants.length, 1);
-    assert.equal(task.participants[0]?.name, 'WALLA');
+    assert.equal(task.participants[0]?.name, 'Wick');
     assert.deepEqual(task.participants[0]?.toolIds, [...TASK_AGENT_TOOL_IDS]);
     assert.equal(task.participants[0]?.model.model, 'task-only');
     assert.equal(task.participants[0]?.model.thinkingLevel, 'high');
     assert.equal(other.participants[0]?.model.model, 'test');
     await rejected('tasks:send', {
       taskId: task.id, sessionId: other.primarySessionId, text: '串任务', requestId: randomUUID(),
-    }, 'GOALLEAD_404');
+    }, 'WICK_404');
     await value('tasks:send', { taskId: task.id, text: '这个任务是什么', requestId: randomUUID() });
     await settled(task.id);
     const first = await detail(task.id);
@@ -739,10 +739,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     );
     const screenshot = { taskId: task.id, sessionId: task.primarySessionId, eventId: screenshotEvent.id, path: shot };
     assert.match(await value('tasks:screenshot', screenshot) as string, /^data:image\/png;base64,/);
-    await rejected('tasks:screenshot', { ...screenshot, path: '../outside.png' }, 'GOALLEAD_403');
-    await rejected('tasks:screenshot', { ...screenshot, path: 'unregistered.png' }, 'GOALLEAD_403');
-    await rejected('tasks:screenshot', { ...screenshot, taskId: other.id }, 'GOALLEAD_404');
-    await rejected('tasks:screenshot', { ...screenshot, sessionId: other.primarySessionId }, 'GOALLEAD_404');
+    await rejected('tasks:screenshot', { ...screenshot, path: '../outside.png' }, 'WICK_403');
+    await rejected('tasks:screenshot', { ...screenshot, path: 'unregistered.png' }, 'WICK_403');
+    await rejected('tasks:screenshot', { ...screenshot, taskId: other.id }, 'WICK_404');
+    await rejected('tasks:screenshot', { ...screenshot, sessionId: other.primarySessionId }, 'WICK_404');
 
     const usage = await value('usage:get', { taskId: task.id }) as UsageSummary;
     assert.equal(usage.entries, 1);
@@ -764,11 +764,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const ipcLogs = (await readFile(join(profile, 'logs', 'main.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const completedCreate = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'tasks:create' && entry.ok === true);
     const failedSend = ipcLogs.find(entry =>
-      entry.event === 'ipc.end' && entry.channel === 'tasks:send' && entry.ok === false && entry.code === 'GOALLEAD_404');
+      entry.event === 'ipc.end' && entry.channel === 'tasks:send' && entry.ok === false && entry.code === 'WICK_404');
     const rendererLog = ipcLogs.find(entry => entry.event === 'ipc.end' && entry.channel === 'diagnostics:renderer' && entry.ok === true);
     assert.ok(completedCreate?.requestId);
     assert.ok(failedSend?.requestId);
-    assert.equal(failedSend.code, 'GOALLEAD_404');
+    assert.equal(failedSend.code, 'WICK_404');
     assert.ok(rendererLog?.requestId);
 
     const renamed = await value('tasks:rename', { taskId: task.id, title: '重命名后的分析' }) as TaskSummary;
@@ -776,15 +776,15 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     harness.hold = true;
     await value('tasks:send', { taskId: task.id, text: '第二条', requestId: randomUUID() });
     await until(() => harness.holding);
-    await rejected('tasks:send', { taskId: task.id, text: '第三条', requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:send', { taskId: task.id, text: '第三条', requestId: randomUUID() }, 'WICK_409');
     await value('tasks:pause', { taskId: task.id });
     const paused = await detail(task.id);
     assert.equal(paused.task.status, 'paused');
     assert.equal(paused.runs.some(run => run.status === 'cancelled'), true);
-    await rejected('tasks:send', { taskId: task.id, text: '试图绕过暂停', requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:send', { taskId: task.id, text: '试图绕过暂停', requestId: randomUUID() }, 'WICK_409');
     const opensBeforeIntervention = harness.opens.length;
     harness.hold = false;
-    await rejected('tasks:intervene', { taskId: task.id, text: '核对前介入', requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:intervene', { taskId: task.id, text: '核对前介入', requestId: randomUUID() }, 'WICK_409');
     await value('tasks:review-browser-outcome', { taskId: task.id });
     await value('tasks:intervene', { taskId: task.id, text: '简单修正后再继续', requestId: randomUUID() });
     await settled(task.id);
@@ -802,7 +802,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal((await detail(task.id)).task.status, 'cancelled');
     harness.hold = false;
 
-    await rejected('tasks:send', { taskId: task.id, text: '核对前发送', requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:send', { taskId: task.id, text: '核对前发送', requestId: randomUUID() }, 'WICK_409');
     await value('tasks:review-browser-outcome', { taskId: task.id });
     const beforeInputSync = harness.pushed.length;
     await value('tasks:send', { taskId: task.id, text: '触发人工请求', requestId: randomUUID() });
@@ -816,12 +816,12 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       answer: { text: '公开价格' },
     };
-    await rejected('tasks:answer', { ...answer, requestId: randomUUID() }, 'GOALLEAD_409');
-    await rejected('tasks:answer', { ...answer, taskId: other.id }, 'GOALLEAD_404');
+    await rejected('tasks:answer', { ...answer, requestId: randomUUID() }, 'WICK_409');
+    await rejected('tasks:answer', { ...answer, taskId: other.id }, 'WICK_404');
     await value('tasks:answer', answer);
     await settled(task.id);
     assert.equal((await detail(task.id)).messages.at(-1)!.text, '人工结果：公开价格');
-    await rejected('tasks:answer', answer, 'GOALLEAD_409');
+    await rejected('tasks:answer', answer, 'WICK_409');
 
     const beforePlanSync = harness.pushed.length;
     await value('tasks:send', { taskId: task.id, text: '触发方案', requestId: randomUUID() });
@@ -835,9 +835,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       revision: 1,
       accepted: true,
     };
-    await rejected('tasks:plan', { ...plan, planId: randomUUID() }, 'GOALLEAD_409');
-    await rejected('tasks:plan', { ...plan, revision: 2 }, 'GOALLEAD_409');
-    await rejected('tasks:plan', { ...plan, taskId: other.id }, 'GOALLEAD_404');
+    await rejected('tasks:plan', { ...plan, planId: randomUUID() }, 'WICK_409');
+    await rejected('tasks:plan', { ...plan, revision: 2 }, 'WICK_409');
+    await rejected('tasks:plan', { ...plan, taskId: other.id }, 'WICK_404');
     await value('tasks:plan', plan);
     await settled(task.id);
     assert.equal((await detail(task.id)).messages.at(-1)!.text, '方案已确认');
@@ -846,7 +846,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const archived = await value('tasks:archive', { taskId: task.id, archived: true }) as TaskSummary;
     assert.ok(archived.archivedAt);
     assert.equal((await value('tasks:archive', { taskId: task.id, archived: true }) as TaskSummary).archivedAt, archived.archivedAt);
-    await rejected('tasks:send', { taskId: task.id, text: '归档后发送', requestId: randomUUID() }, 'GOALLEAD_409');
+    await rejected('tasks:send', { taskId: task.id, text: '归档后发送', requestId: randomUUID() }, 'WICK_409');
     const restored = await value('tasks:archive', { taskId: task.id, archived: false }) as TaskSummary;
     assert.equal(restored.archivedAt, null);
     assert.equal(restored.paused, false);
@@ -855,7 +855,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await value('tasks:send', { taskId: other.id, text: '活动任务删除', requestId: randomUUID() });
     await until(() => harness.holding);
     await value('tasks:delete', { taskId: other.id });
-    await rejected('tasks:get', { taskId: other.id }, 'GOALLEAD_404');
+    await rejected('tasks:get', { taskId: other.id }, 'WICK_404');
     assert.equal((await value('usage:get', {}) as UsageSummary).byTask.find(item => item.taskId === other.id)?.available, false);
     harness.hold = false;
 
@@ -870,7 +870,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       taskId: task.id, text: 'ok', requestId: randomUUID(), cwd: '/tmp',
     }, 'INVALID_INPUT');
     await rejected('tasks:get', { taskId: task.id, projectId: randomUUID() }, 'INVALID_INPUT');
-    await rejected('tasks:get', { taskId: randomUUID() }, 'GOALLEAD_404');
+    await rejected('tasks:get', { taskId: randomUUID() }, 'WICK_404');
     await rejected('tasks:send', {
       taskId: task.id, sessionId: 'not-a-uuid', text: 'ok', requestId: randomUUID(),
     }, 'INVALID_INPUT');
@@ -888,14 +888,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await value('tasks:delete', { taskId: firstOp.id });
     await rejected('workspace:get', { extra: true }, 'INVALID_INPUT');
     const untrusted = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
-    assert.equal(untrusted.error?.code, 'GOALLEAD_403');
+    assert.equal(untrusted.error?.code, 'WICK_403');
     const wrongSender = await call('workspace:get', undefined, { sender: {}, senderFrame: window.webContents.mainFrame });
-    assert.equal(wrongSender.error?.code, 'GOALLEAD_403');
-    const childFrame = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'goallead://app/index.html' } });
-    assert.equal(childFrame.error?.code, 'GOALLEAD_403');
+    assert.equal(wrongSender.error?.code, 'WICK_403');
+    const childFrame = await call('workspace:get', undefined, { sender: window.webContents, senderFrame: { url: 'wick://app/index.html' } });
+    assert.equal(childFrame.error?.code, 'WICK_403');
     const originalUrl = window.webContents.mainFrame.url;
     window.webContents.mainFrame.url = 'https://evil.example/';
-    assert.equal((await call('workspace:get')).error?.code, 'GOALLEAD_403');
+    assert.equal((await call('workspace:get')).error?.code, 'WICK_403');
     window.webContents.mainFrame.url = originalUrl;
 
     await value('tasks:send', {
@@ -926,7 +926,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       running: true, port: bridgeInfo.port, error: null, browsers: [], pendingPairings: [],
     });
     await rejected('browser:respond-pairing', { requestId: randomUUID(), approved: true, extra: true }, 'INVALID_INPUT');
-    await rejected('browser:respond-pairing', { requestId: randomUUID(), approved: true }, 'GOALLEAD_404');
+    await rejected('browser:respond-pairing', { requestId: randomUUID(), approved: true }, 'WICK_404');
     await rejected('browser:revoke-pairing', { browserId: 'chrome-1', extra: true }, 'INVALID_INPUT');
     await rejected('browser:reveal-extension', { path: '/tmp/renderer-controlled' }, 'INVALID_INPUT');
     assert.deepEqual(harness.revealed, []);
@@ -1018,28 +1018,44 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('tasks:create', {
       title: '不允许携带目标', target: { browserId: 'chrome-1', tabId: 8 },
     }, 'INVALID_INPUT');
-    await rejected('tasks:send', {
-      taskId: task.id, text: '多余目标字段', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8, extra: true },
+    await rejected('home:send', {
+      text: '多余目标字段', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8, extra: true },
     }, 'INVALID_INPUT');
-    await rejected('tasks:send', {
-      taskId: task.id, text: '非法标签序号', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 0 },
+    await rejected('home:send', {
+      text: '非法标签序号', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 0 },
     }, 'INVALID_INPUT');
+    await rejected('home:send', {
+      text: '浏览器不存在', requestId: randomUUID(), target: { browserId: 'missing-browser', tabId: 8 },
+    }, 'WICK_404');
+    await rejected('home:send', {
+      text: '标签不存在', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 999 },
+    }, 'WICK_404');
+    // ADR-0006：后台任务禁止绑定日常浏览器前台标签页。
     await rejected('tasks:send', {
-      taskId: task.id, text: '浏览器不存在', requestId: randomUUID(), target: { browserId: 'missing-browser', tabId: 8 },
-    }, 'GOALLEAD_404');
-    await rejected('tasks:send', {
-      taskId: task.id, text: '标签不存在', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 999 },
-    }, 'GOALLEAD_404');
+      taskId: task.id, text: '后台任务绑定标签', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
+    }, 'WICK_403');
+    await value('tasks:pause', { taskId: task.id });
+    await rejected('tasks:intervene', {
+      taskId: task.id, text: '后台任务介入绑定标签', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
+    }, 'WICK_403');
+    assert.equal((await detail(task.id)).task.paused, true);
 
-    const cursorBeforeTargetSend = (await detail(task.id)).messageCursor;
+    const homeDetail = () => value('home:get') as Promise<{
+      home: { id: string; primarySessionId: string; status: string };
+      messageCursor: number;
+      runs: Array<{ id: string; text: string }>;
+      messages: Array<{ role: string; text: string }>;
+    }>;
+    const initialHome = await homeDetail();
+    const cursorBeforeTargetSend = initialHome.messageCursor;
     const targetSendReqId = randomUUID();
     const targetSendText = '读取 8 号标签标题';
-    const targetSendResult = await value('tasks:send', {
-      taskId: task.id, text: targetSendText, requestId: targetSendReqId, target: { browserId: 'chrome-1', tabId: 8 },
-    }) as { runId: string };
-    await settled(task.id);
-    const afterTargetSend = await detail(task.id);
-    assert.equal(afterTargetSend.runs[0]?.id, targetSendResult.runId);
+    const targetSendResult = await value('home:send', {
+      text: targetSendText, requestId: targetSendReqId, target: { browserId: 'chrome-1', tabId: 8 },
+    }) as { runs: Array<{ id: string }> };
+    await until(async () => (await homeDetail()).home.status === 'succeeded');
+    const afterTargetSend = await homeDetail();
+    assert.equal(afterTargetSend.runs[0]?.id, targetSendResult.runs[0]?.id);
     assert.equal(afterTargetSend.runs[0]?.text, targetSendText);
     assert.equal(afterTargetSend.messages.filter(message => message.role === 'user').at(-1)?.text, targetSendText);
     const targetSendReply = afterTargetSend.messages.at(-1)!.text;
@@ -1053,41 +1069,12 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(sendMeta.title.length, 120);
     assert.equal(sendMeta.url.length, 512);
     assert.equal(await value('tasks:submission', {
-      taskId: task.id,
-      sessionId: task.primarySessionId,
+      taskId: afterTargetSend.home.id,
+      sessionId: afterTargetSend.home.primarySessionId,
       requestId: targetSendReqId,
       kind: 'message',
       text: targetSendText,
       messageBaseline: cursorBeforeTargetSend,
-    }), 'applied');
-
-    await value('tasks:pause', { taskId: task.id });
-    const cursorBeforeTargetIntervene = (await detail(task.id)).messageCursor;
-    await rejected('tasks:intervene', {
-      taskId: task.id, text: '非法介入目标', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: -1 },
-    }, 'INVALID_INPUT');
-    await rejected('tasks:intervene', {
-      taskId: task.id, text: '不存在标签介入', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 999 },
-    }, 'GOALLEAD_404');
-    assert.equal((await detail(task.id)).task.paused, true);
-    const targetInterveneReqId = randomUUID();
-    const targetInterveneText = '改查 8 号标签页价格';
-    const targetInterveneResult = await value('tasks:intervene', {
-      taskId: task.id, text: targetInterveneText, requestId: targetInterveneReqId, target: { browserId: 'chrome-1', tabId: 8 },
-    }) as { runId: string };
-    await settled(task.id);
-    const afterTargetIntervene = await detail(task.id);
-    const lastInterveneUserText = afterTargetIntervene.messages.filter(message => message.role === 'user').at(-1)!.text;
-    assert.equal(lastInterveneUserText.includes('<untrusted_browser_target_metadata>'), false);
-    assert.equal(lastInterveneUserText.includes(targetInterveneText), true);
-    assert.match(afterTargetIntervene.messages.at(-1)!.text, /<untrusted_browser_target_metadata>/);
-    assert.equal(await value('tasks:submission', {
-      taskId: task.id,
-      sessionId: task.primarySessionId,
-      requestId: targetInterveneReqId,
-      kind: 'intervention',
-      text: targetInterveneText,
-      messageBaseline: cursorBeforeTargetIntervene,
     }), 'applied');
 
     ws.send(JSON.stringify({ type: 'tab_removed', tabId: 8 }));
@@ -1095,22 +1082,20 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
       const tree = await value('browser:tree') as { browsers: Array<{ browserId: string; tabs: Array<{ tabId: number }> }> };
       return tree.browsers.some(b => b.browserId === 'chrome-1' && !b.tabs.some(t => t.tabId === 8));
     });
-    assert.deepEqual(await value('tasks:send', {
-      taskId: task.id, text: targetSendText, requestId: targetSendReqId, target: { browserId: 'chrome-1', tabId: 8 },
-    }), { runId: targetSendResult.runId });
-    assert.deepEqual(await value('tasks:intervene', {
-      taskId: task.id, text: targetInterveneText, requestId: targetInterveneReqId, target: { browserId: 'chrome-1', tabId: 8 },
-    }), { runId: targetInterveneResult.runId });
-    await rejected('tasks:send', {
-      taskId: task.id, text: '关闭标签后的新发送', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
-    }, 'GOALLEAD_404');
+    const retryTargetSend = await value('home:send', {
+      text: targetSendText, requestId: targetSendReqId, target: { browserId: 'chrome-1', tabId: 8 },
+    }) as { runs: Array<{ id: string }> };
+    assert.equal(retryTargetSend.runs[0]?.id, targetSendResult.runs[0]?.id);
+    await rejected('home:send', {
+      text: '关闭标签后的新发送', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
+    }, 'WICK_404');
 
     // Ticket 02（S04-8）：打开标签页在 IPC 边界就用 safeUrl 拒绝非 HTTP(S) 链接。
     await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'javascript:alert(1)' }, 'INVALID_INPUT');
     await rejected('browser:open-tab', { browserId: 'chrome-1', url: 'https://example.com/', extra: true }, 'INVALID_INPUT');
     await rejected('browser:focus-tab', { browserId: 'chrome-1', tabId: -1 }, 'INVALID_INPUT');
     const untrustedTree = await call('browser:tree', undefined, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
-    assert.equal(untrustedTree.error?.code, 'GOALLEAD_403');
+    assert.equal(untrustedTree.error?.code, 'WICK_403');
     assert.equal(harness.handlers.has('browser:live-subscribe'), false);
     assert.equal(harness.handlers.has('browser:live-unsubscribe'), false);
     assert.equal(harness.handlers.has('window:maximize-toggle'), false);
@@ -1119,7 +1104,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const mainTrusted = { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
     assert.equal((await call('workspace:get', undefined, mainTrusted)).ok, true);
     mainWindow.destroyed = true;
-    assert.equal((await call('workspace:get', undefined, mainTrusted)).error?.code, 'GOALLEAD_403');
+    assert.equal((await call('workspace:get', undefined, mainTrusted)).error?.code, 'WICK_403');
     mainWindow.destroyed = false;
     for (const legacy of ['window:companion-mode', 'window:companion-visible', 'window:companion-reset-position',
       'window:companion-move', 'window:companion-resize', 'window:companion-menu']) {
@@ -1247,12 +1232,12 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.deepEqual(window.ignoreMouseEvents.at(-1), { ignore: true, forward: true });
     for (const channel of ['window:companion-stealth', 'window:companion-mouse-passthrough', 'window:companion-hover', 'window:companion-surface']) {
       const untrusted = await call(channel, {}, { sender: window.webContents, senderFrame: { url: 'https://evil.example/' } });
-      assert.equal(untrusted.error?.code, 'GOALLEAD_403', channel);
+      assert.equal(untrusted.error?.code, 'WICK_403', channel);
     }
     const untrustedCompanion = await call('window:companion-state', undefined, {
       sender: window.webContents, senderFrame: { url: 'https://evil.example/' },
     });
-    assert.equal(untrustedCompanion.error?.code, 'GOALLEAD_403');
+    assert.equal(untrustedCompanion.error?.code, 'WICK_403');
 
     await rejected('window:companion-hotkey', { hotkey: 'CommandOrControl+Q' }, 'INVALID_INPUT');
     const pushedBeforeHotkey = harness.pushed.length;
@@ -1282,10 +1267,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(restoredHotkey.hotkeyConflict, false);
     assert.equal(harness.shortcuts.has('Alt+Shift+Space'), true);
     assert.equal(harness.trays.length, 1);
-    assert.equal(harness.trays[0]?.tooltip, 'WALLA 桌面助手');
+    assert.equal(harness.trays[0]?.tooltip, 'Wick 桌面助手');
     const tray = harness.trays[0]; assert.ok(tray);
     assert.deepEqual(tray.menu.map(item => item.label ?? item.type),
-      ['唤出灵动岛', '打开工作台', '专注/投屏隐身', '偏好设置', 'separator', '退出 WALLA']);
+      ['唤出灵动岛', '打开工作台', '专注/投屏隐身', '偏好设置', 'separator', '退出 Wick']);
     const stealth = await value('window:companion-stealth', { stealth: true }) as typeof initialCompanion;
     assert.equal(stealth.stealth, true);
     assert.equal(stealth.surface, 'stealth');
@@ -1413,7 +1398,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.ok(releaseMain);
     releaseMain();
     await until(() => harness.windows.length === 4 && harness.windows[3]!.focusCount === 1);
-    assert.equal(harness.windows[3]?.webContents.mainFrame.url, 'goallead://app/index.html?window=main');
+    assert.equal(harness.windows[3]?.webContents.mainFrame.url, 'wick://app/index.html?window=main');
     // 冷启动导航只有单一来源：新主窗调用 getCompanionState 时取走 pendingNavigation
     const reopenedMain = harness.windows[3]!;
     const reopenedEvent = { sender: reopenedMain.webContents, senderFrame: reopenedMain.webContents.mainFrame };
@@ -1503,10 +1488,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     } else {
       bridgeWs?.close();
     }
-    if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
-    else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
-    if (previousBridgePort === undefined) delete process.env.GOALLEAD_BRIDGE_PORT;
-    else process.env.GOALLEAD_BRIDGE_PORT = previousBridgePort;
+    if (previousProfile === undefined) delete process.env.WICK_USER_DATA_DIR;
+    else process.env.WICK_USER_DATA_DIR = previousProfile;
+    if (previousBridgePort === undefined) delete process.env.WICK_BRIDGE_PORT;
+    else process.env.WICK_BRIDGE_PORT = previousBridgePort;
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -1524,10 +1509,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
   const root = await mkdtemp(join(tmpdir(), 'goallead-bridge-conflict-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   const profile = join(root, 'profile');
-  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
-  const previousBridgePort = process.env.GOALLEAD_BRIDGE_PORT;
-  delete process.env.GOALLEAD_USER_DATA_DIR;
-  process.env.GOALLEAD_BRIDGE_PORT = String(blockedPort);
+  const previousProfile = process.env.WICK_USER_DATA_DIR;
+  const previousBridgePort = process.env.WICK_BRIDGE_PORT;
+  delete process.env.WICK_USER_DATA_DIR;
+  process.env.WICK_BRIDGE_PORT = String(blockedPort);
 
   type BridgeResultLike = { ok: boolean; value?: unknown; error?: { code: string; message: string } };
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<BridgeResultLike>>();
@@ -1549,7 +1534,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     bounds = { x: 0, y: 0, width: 260, height: 48 };
     webContents = Object.assign(new EventEmitter(), {
       id: 1,
-      mainFrame: { url: 'goallead://app/index.html' },
+      mainFrame: { url: 'wick://app/index.html' },
       setWindowOpenHandler() {},
       isDestroyed: () => this.destroyed,
       send() {},
@@ -1651,7 +1636,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     shell: electron.shell,
     forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
   }, {
-    env: { ...process.env, GOALLEAD_BRIDGE_PORT: String(blockedPort), GOALLEAD_USER_DATA_DIR: undefined },
+    env: { ...process.env, WICK_BRIDGE_PORT: String(blockedPort), WICK_USER_DATA_DIR: undefined },
     createAgentRuntime: () => new BridgeConflictPiHost() as unknown as HostAgentRuntime,
   });
 
@@ -1734,10 +1719,10 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
     }
     await hostApp.shutdown().catch(() => {});
     await new Promise<void>(resolve => blocker.close(() => resolve()));
-    if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
-    else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
-    if (previousBridgePort === undefined) delete process.env.GOALLEAD_BRIDGE_PORT;
-    else process.env.GOALLEAD_BRIDGE_PORT = previousBridgePort;
+    if (previousProfile === undefined) delete process.env.WICK_USER_DATA_DIR;
+    else process.env.WICK_USER_DATA_DIR = previousProfile;
+    if (previousBridgePort === undefined) delete process.env.WICK_BRIDGE_PORT;
+    else process.env.WICK_BRIDGE_PORT = previousBridgePort;
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -1747,7 +1732,7 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
   await mkdir(join(root, 'dist', 'native'), { recursive: true });
-  await writeFile(join(root, 'dist', 'native', 'walla-helper'), '#!/bin/sh\n');
+  await writeFile(join(root, 'dist', 'native', 'wick-helper'), '#!/bin/sh\n');
   const profile = join(root, 'profile');
 
   const handlers = new Map<string, unknown>();
@@ -1857,7 +1842,7 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
       return new FakeHelper() as never;
     },
   }, {
-    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined },
+    env: { ...process.env, WICK_BRIDGE_PORT: '0', WICK_USER_DATA_DIR: undefined },
     createAgentRuntime: () => new StartFailurePiHost() as unknown as HostAgentRuntime,
   });
 
@@ -1869,7 +1854,7 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
 
     await hostApp.app.startFailure(new Error('window creation failed'));
     assert.equal(harness.errors.length, 1);
-    assert.match(harness.errors[0]!, /WALLA 启动失败: window creation failed/);
+    assert.match(harness.errors[0]!, /Wick 启动失败: window creation failed/);
     assert.equal(harness.quit, true);
     assert.equal(harness.shortcuts.size, 0);
     assert.ok(harness.unregistered.length > 0);
@@ -1893,7 +1878,7 @@ test('启动失败会释放 helper、全局热键、运行时、桥接和 IPC �
   }
 });
 
-// LIVE-2：walla-helper 崩溃/降级时，聆听与播报状态必须干净退出，绝不挂在 listening 上。
+// LIVE-2：wick-helper 崩溃/降级时，聆听与播报状态必须干净退出，绝不挂在 listening 上。
 test('helper 降级或退出时把语音从聆听/播报中干净释放', () => {
   const makeVoice = (phase: string) => {
     let current = phase;
@@ -1957,11 +1942,24 @@ test('restartBrowserBridge 注册且模型配置锁只按 configurationLocked �
       { sessionId: randomUUID(), name: 'a', model: { provider: 'anthropic', model: 'x', thinkingLevel: 'off' }, skillIds: [], toolIds: [], status: 'running', action: null, error: null },
     ],
   };
+  const waitingTask = {
+    id: randomUUID(), title: 'w', status: 'waiting', archivedAt: null, participants: [
+      { sessionId: randomUUID(), name: 'a', model: { provider: 'openai', model: 'gpt-4o', thinkingLevel: 'off' }, skillIds: [], toolIds: [], status: 'running', action: null, error: null },
+    ],
+  };
+  const calls: string[] = [];
   const dependencies = {
-    lead: { workspace: () => ({ tasks: [runningTask], skills: [], busy: true }) },
+    lead: { workspace: () => ({ tasks: [runningTask, waitingTask], home: null, skills: [] }) },
     companion: { broadcastSync: () => {} },
     store: {},
-    agentRuntime: { snapshot: () => ({ configurationLocked }) },
+    agentRuntime: {
+      snapshot: () => ({ configurationLocked, locked: true }),
+      configure: async (input: unknown) => { calls.push('configure'); return input; },
+      refresh: async () => { calls.push('refresh'); return { configurationLocked }; },
+      testConnection: async () => { calls.push('testConnection'); return { ok: true, latencyMs: 1, message: 'ok' }; },
+      startLogin: async (provider: string) => { calls.push(`login:${provider}`); return { configurationLocked }; },
+      disconnect: async (provider: string) => { calls.push(`disconnect:${provider}`); return { configurationLocked }; },
+    },
     browserBridge: {},
     openExternal: async () => {},
     revealBrowserExtension: async () => {},
@@ -1980,16 +1978,20 @@ test('restartBrowserBridge 注册且模型配置锁只按 configurationLocked �
   configurationLocked = true;
   await rejects('refreshProviders', undefined);
   await rejects('selectModel', { agent: {}, model: {} });
-  await rejects('connectProvider', { provider: 'anthropic' });
-  await rejects('disconnectProvider', { provider: 'openai' });
+  await rejects('connectProvider', { provider: 'anthropic', authType: 'api_key' });
+  await rejects('disconnectProvider', { provider: 'google' });
   await rejects('testProviderConnection', { provider: 'anthropic', model: 'x' });
   configurationLocked = false;
 
-  await handlers.get('testProviderConnection')?.({ provider: 'anthropic', model: 'x' }).then(
-    () => assert.fail('没有 testConnection 依赖时必须显式失败，而不是静默通过'),
-    error => assert.match(String(error), /testConnection/),
-  );
+  // 有活跃/等待后台任务期间，全局设置写、刷新、探测、连接均放行；断开仅拒绝正在被 running/waiting 使用的供应商。
+  await handlers.get('selectModel')?.({ version: 3, agent: { provider: 'anthropic', model: 'x', thinkingLevel: 'off' }, timeoutMinutes: 5, maxTurns: 16 });
+  await handlers.get('refreshProviders')?.(undefined);
+  await handlers.get('testProviderConnection')?.({ provider: 'anthropic', model: 'x' });
+  await handlers.get('connectProvider')?.({ provider: 'google', authType: 'api_key' });
+  await handlers.get('disconnectProvider')?.({ provider: 'google' });
+  assert.deepEqual(calls, ['configure', 'refresh', 'testConnection', 'login:google', 'disconnect:google']);
   await assert.rejects(async () => handlers.get('disconnectProvider')?.({ provider: 'anthropic' }), /正在被运行中的任务使用/);
+  await assert.rejects(async () => handlers.get('disconnectProvider')?.({ provider: 'openai' }), /正在被运行中的任务使用/);
 });
 
 test('S05-4：[X-3] 语音采集的发送方来源按每次调用传入，不落在共享字段上', async () => {
@@ -2006,7 +2008,7 @@ test('S05-4：[X-3] 语音采集的发送方来源按每次调用传入，不落
     },
   };
   registerIpcActions(registerAction, {
-    lead: { workspace: () => ({ tasks: [], skills: [], busy: false }) },
+    lead: { workspace: () => ({ tasks: [], home: null, skills: [] }) },
     companion: { broadcastSync: () => {} },
     store: {},
     agentRuntime: { snapshot: () => ({ configurationLocked: false }) },
@@ -2039,7 +2041,7 @@ test('selectTaskModel 只切换目标任务模型且不写全局配置，执行�
   const calls: Array<{ taskId: string; model: unknown }> = [];
   const dependencies = {
     lead: {
-      workspace: () => ({ tasks: [], skills: [], busy: true }),
+      workspace: () => ({ tasks: [], home: null, skills: [] }),
       selectTaskModel: async (taskId: string, model: unknown) => {
         calls.push({ taskId, model });
         if (taskId === runningTaskId) throw Object.assign(new Error('任务正在执行，不能切换模型。'), { statusCode: 409 });
@@ -2077,7 +2079,7 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
   await mkdir(join(root, 'dist', 'native'), { recursive: true });
-  await writeFile(join(root, 'dist', 'native', 'walla-helper'), '#!/bin/sh\n');
+  await writeFile(join(root, 'dist', 'native', 'wick-helper'), '#!/bin/sh\n');
   const profile = join(root, 'profile');
   const app = new EventEmitter();
   let helperSpawned = 0;
@@ -2120,10 +2122,10 @@ test('HostApp 将注入的 os.platform 透传给 MacosHelperSupervisor（非 dar
     forkUtilityProcess: () => { throw new Error('测试中不应启动真实 Agent 子进程'); },
     spawnNativeHelper: () => {
       helperSpawned += 1;
-      throw new Error('non-darwin should never spawn walla-helper');
+      throw new Error('non-darwin should never spawn wick-helper');
     },
   }, {
-    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined },
+    env: { ...process.env, WICK_BRIDGE_PORT: '0', WICK_USER_DATA_DIR: undefined },
     createAgentRuntime: () => ({
       load: async () => {},
       shutdown: async () => {},
@@ -2185,7 +2187,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
   await mkdir(join(root, 'dist', 'native'), { recursive: true });
-  await writeFile(join(root, 'dist', 'native', 'walla-helper'), '#!/bin/sh\n');
+  await writeFile(join(root, 'dist', 'native', 'wick-helper'), '#!/bin/sh\n');
   const profile = join(root, 'profile');
   const app = new EventEmitter();
   const handlers = new Map<string, (event: unknown, input: unknown) => Promise<{ ok: boolean; value?: unknown; error?: { code: string; message: string } }>>();
@@ -2305,7 +2307,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
       const emitter = new EventEmitter();
       const webContents = Object.assign(new EventEmitter(), {
         id: nextWebId++,
-        mainFrame: { url: 'goallead://app/index.html' },
+        mainFrame: { url: 'wick://app/index.html' },
         isDestroyed: () => false,
         isDevToolsFocused: () => false,
         focus() {},
@@ -2377,7 +2379,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
       openPermissionSettings: async () => {},
     },
   }, {
-    env: { ...process.env, GOALLEAD_BRIDGE_PORT: '0', GOALLEAD_USER_DATA_DIR: undefined, GOALLEAD_VOICE_SMOKE_MOCK: undefined },
+    env: { ...process.env, WICK_BRIDGE_PORT: '0', WICK_USER_DATA_DIR: undefined, WICK_VOICE_SMOKE_MOCK: undefined },
     createAgentRuntime: () => ({
       load: async () => {},
       shutdown: async () => {},
@@ -2524,7 +2526,7 @@ test('Stage B local IPC：stage/discard/pick 经 strict 校验，硬禁路径进
   try {
     registerIpcActions(register, {
       lead: {
-        workspace: () => ({ tasks: [], home: null, skills: [], busy: false }),
+        workspace: () => ({ tasks: [], home: null, skills: [] }),
         addLocalFolderGrant: (path: string) => local.addFolderGrant(path),
         revokeLocalFolderGrant: (grantId: string) => local.revokeFolderGrant(grantId),
         restoreLocalFileBackup: async (input: { taskId: string; backupId: string }) => {
@@ -2668,7 +2670,7 @@ test('Stage B skills IPC：strict 校验、原生目录选择、刷新与启停�
     assert.deepEqual(IPC_MANIFEST.refreshSkills, { channel: 'skills:refresh', packArgs: 'none', syncScope: 'workspace' });
 
     registerIpcActions(register, {
-      lead: { workspace: () => ({ tasks: [], home: null, skills: [], busy: false }) },
+      lead: { workspace: () => ({ tasks: [], home: null, skills: [] }) },
       companion: { broadcastSync: () => {} },
       store: { workspace: { task: (taskId: string) => ({ id: taskId }) } },
       agentRuntime: {}, browserBridge: {}, skills: registry,
@@ -2747,7 +2749,7 @@ test('Stage B command IPC：local:get-state 返回沙箱状态，set-commands-en
   }) as unknown as RegisterIpcAction;
   try {
     registerIpcActions(register, {
-      lead: { workspace: () => ({ tasks: [], home: null, skills: [], busy: false }) },
+      lead: { workspace: () => ({ tasks: [], home: null, skills: [] }) },
       companion: { broadcastSync: () => {} },
       store: { workspace: {} },
       agentRuntime: {}, browserBridge: {}, local, command,

@@ -64,6 +64,9 @@ export class DesktopCapability implements CapabilityAdapter {
     const input = desktopToolInputSchema.parse(payload);
     run.signal.throwIfAborted();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
+    if (run.role !== 'home') {
+      throw new UserError('桌面操控仅限专属对话在前台执行，后台任务无权调用。', 403);
+    }
     const sessionId = run.session.sessionId;
     const targetApp = this.#describeTarget(input, sessionId);
     const mutating = DESKTOP_MUTATING_TOOLS.has(input.tool);
@@ -272,7 +275,7 @@ export class DesktopCapability implements CapabilityAdapter {
     }
     if (state === 'denied' || state === 'restricted') {
       throw new DesktopActionError('permission_denied',
-        '辅助功能未授权：请在 系统设置 > 隐私与安全性 > 辅助功能 中允许 WALLA，然后重试。');
+        '辅助功能未授权：请在 系统设置 > 隐私与安全性 > 辅助功能 中允许 Wick，然后重试。');
     }
   }
 

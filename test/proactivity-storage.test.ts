@@ -138,7 +138,7 @@ test('主动门禁用量以 proactivity:gate 合成归属记账且 byTask.availa
     assert.equal(usage.entries, 2);
     const gate = usage.byTask.find(item => item.taskId === 'proactivity:gate');
     assert.equal(gate?.available, false);
-    assert.equal(gate?.title, 'WALLA 主动提醒');
+    assert.equal(gate?.title, 'Wick 主动提醒');
     assert.equal(gate?.totals.totalTokens, 15);
     assert.equal(usage.byTask.find(item => item.taskId === task.task.id)?.available, true);
     assert.equal(usage.byAgent.find(item => item.sessionId === 'proactivity:gate')?.name, 'Proactivity');

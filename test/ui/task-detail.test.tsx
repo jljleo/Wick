@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { Progress } from '../../src/renderer/components/ui/progress.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 const at = '2026-01-01T00:00:00.000Z';
 let uninstall: (() => void) | undefined;
@@ -17,7 +17,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function mount(fake: FakeGoalLeadBridge, taskId: string) {
+async function mount(fake: FakeWickBridge, taskId: string) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   function Wrapper() {
@@ -28,7 +28,7 @@ async function mount(fake: FakeGoalLeadBridge, taskId: string) {
 }
 
 test('多轮 Run 时间轴位于对应回复上方，截图只读取所属事件', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '多轮执行', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   const firstRunId = crypto.randomUUID(); const secondRunId = crypto.randomUUID();
@@ -36,7 +36,7 @@ test('多轮 Run 时间轴位于对应回复上方，截图只读取所属事件
     id, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded' as const,
     text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at,
   }));
-  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
   detail.messages = [
     { ...meta, id: crypto.randomUUID(), runId: firstRunId, role: 'user', text: '第一次请求' },
     { ...meta, id: crypto.randomUUID(), runId: firstRunId, role: 'assistant', text: '第一次回答' },
@@ -69,14 +69,14 @@ test('多轮 Run 时间轴位于对应回复上方，截图只读取所属事件
 });
 
 test('空文本截图事件仍计入 Run 并可展开查看', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '截图证据', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   const runId = crypto.randomUUID();
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
   detail.messages = [
-    { id: crypto.randomUUID(), runId, role: 'user', text: '请求', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null },
-    { id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null },
+    { id: crypto.randomUUID(), runId, role: 'user', text: '请求', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null },
+    { id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null },
   ];
   detail.events = [
     { id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '文字步骤', exitCode: 0 },
@@ -98,12 +98,12 @@ test('空文本截图事件仍计入 Run 并可展开查看', async () => {
 });
 
 test('纯文件 Run 即使没有截图也渲染任务产物本地文件', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '纯文件产物', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   const runId = crypto.randomUUID();
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
-  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   detail.events = [{
     id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '写入报告', exitCode: 0,
     localFileAction: {
@@ -122,7 +122,7 @@ test('纯文件 Run 即使没有截图也渲染任务产物本地文件', async 
 });
 
 test('失败 Run 的时间轴位于对应 system 结果上方', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '失败轮次', status: 'failed' });
   const detail = await fake.getTask({ taskId: task.id });
   const firstRunId = crypto.randomUUID(); const failedRunId = crypto.randomUUID();
@@ -130,7 +130,7 @@ test('失败 Run 的时间轴位于对应 system 结果上方', async () => {
     { id: firstRunId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '第一轮', result: '第一轮回复', error: null, startedAt: at, finishedAt: at },
     { id: failedRunId, agentId: task.primarySessionId, senderAgentId: null, status: 'failed', text: '第二轮', result: null, error: '失败结果', startedAt: at, finishedAt: at },
   ];
-  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
   detail.messages = [
     { ...meta, id: crypto.randomUUID(), runId: firstRunId, role: 'user', text: '第一轮' },
     { ...meta, id: crypto.randomUUID(), runId: firstRunId, role: 'assistant', text: '第一轮回复' },
@@ -150,12 +150,12 @@ test('失败 Run 的时间轴位于对应 system 结果上方', async () => {
 });
 
 test('活跃 Run 在首个事件前紧跟用户指令显示等待进度', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '等待首个步骤', status: 'running' });
   const runId = crypto.randomUUID();
   const detail = await fake.getTask({ taskId: task.id });
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'running', text: '正在请求', result: null, error: null, startedAt: at, finishedAt: null }];
-  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'user', text: '请执行当前请求', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'user', text: '请执行当前请求', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   detail.events = [];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
   await mount(fake, task.id);
@@ -166,12 +166,12 @@ test('活跃 Run 在首个事件前紧跟用户指令显示等待进度', async 
 });
 
 test('时间轴折叠后重展开保留截图缓存', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '截图缓存', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   const runId = crypto.randomUUID();
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
-  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   detail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
     browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'cached.png' } }];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
@@ -188,13 +188,13 @@ test('时间轴折叠后重展开保留截图缓存', async () => {
 });
 
 test('切换任务后返回复用已加载截图缓存', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '缓存截图任务', status: 'succeeded' });
   const other = fake.seedTask({ title: '无关任务', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   const runId = crypto.randomUUID();
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
-  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   detail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
     browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'switch-cache.png' } }];
   vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
@@ -216,13 +216,13 @@ test('切换任务后返回复用已加载截图缓存', async () => {
 });
 
 test('截图临时读取失败不进入永久缓存，切换任务后返回可重新加载成功', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const runId = crypto.randomUUID();
   const task = fake.seedTask({ title: '失败重试截图任务', status: 'succeeded' });
   const other = fake.seedTask({ title: '其他任务', status: 'succeeded' });
   const taskDetail = await fake.getTask({ taskId: task.id });
   taskDetail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
-  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   taskDetail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
     browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'retry-shot.png' } }];
   const otherDetail = await fake.getTask({ taskId: other.id });
@@ -245,13 +245,13 @@ test('截图临时读取失败不进入永久缓存，切换任务后返回可�
 });
 
 test('超过阈值的大图不进入跨任务模块缓存，切换返回后重新读取', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const runId = crypto.randomUUID();
   const task = fake.seedTask({ title: '大图不缓存任务', status: 'succeeded' });
   const other = fake.seedTask({ title: '切换用任务', status: 'succeeded' });
   const taskDetail = await fake.getTask({ taskId: task.id });
   taskDetail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'succeeded', text: '请求', result: '回复', error: null, startedAt: at, finishedAt: at }];
-  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  taskDetail.messages = [{ id: crypto.randomUUID(), runId, role: 'assistant', text: '回复', at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   taskDetail.events = [{ id: 1, agentId: task.primarySessionId, runId, at, kind: 'status', text: '采集截图', exitCode: 0,
     browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'oversized.png' } }];
   const otherDetail = await fake.getTask({ taskId: other.id });
@@ -272,7 +272,7 @@ test('超过阈值的大图不进入跨任务模块缓存，切换返回后重�
 });
 
 test('运行中输入框只读并提示暂停或停止', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   const running = fake.seedTask({ title: '运行中任务', status: 'running' });
   await mount(fake, running.id);
@@ -282,11 +282,11 @@ test('运行中输入框只读并提示暂停或停止', async () => {
 });
 
 test('阻断态不再展示网页 Context 选择且禁用输入框', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   fake.browserTree.browsers = [{ browserId: 'browser', browserName: '浏览器', connectedAt: 1,
     tabs: [{ tabId: 7, windowId: 1, title: '现有网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] }];
-  const blocked = fake.seedTask({ title: '待办任务', pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', plan: null,
+  const blocked = fake.seedTask({ title: '待办任务', pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', plan: null,
     request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '请补充', options: [] } }] });
   await mount(fake, blocked.id);
   expect(screen.queryByRole('button', { name: '附加网页' })).not.toBeInTheDocument();
@@ -294,11 +294,11 @@ test('阻断态不再展示网页 Context 选择且禁用输入框', async () =>
 });
 
 test('活跃 Run 跟随用户指令，结束后自动折叠且可手动展开', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '活跃执行', status: 'running' });
   const runId = crypto.randomUUID();
   let detail = await fake.getTask({ taskId: task.id });
-  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+  const meta = { at, senderAgentId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
   detail.runs = [{ id: runId, agentId: task.primarySessionId, senderAgentId: null, status: 'running', text: '正在请求', result: null, error: null, startedAt: at, finishedAt: null }];
   detail.messages = [{ ...meta, id: crypto.randomUUID(), runId, role: 'user', text: '请执行当前请求' }];
   detail.events = [1, 2].map(id => ({ id, agentId: task.primarySessionId, runId, at, kind: 'status' as const, text: `步骤 ${id}`, exitCode: 0 }));
@@ -334,10 +334,10 @@ test('活跃 Run 跟随用户指令，结束后自动折叠且可手动展开', 
 });
 
 test('未缓存 Task 显示可访问骨架，详情抵达后替换为真实内容', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '延迟加载', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
-  detail.messages = [{ id: crypto.randomUUID(), role: 'assistant', text: '延迟内容已抵达', at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null }];
+  detail.messages = [{ id: crypto.randomUUID(), role: 'assistant', text: '延迟内容已抵达', at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null }];
   let resolveDetail!: (value: typeof detail) => void;
   const pending = new Promise<typeof detail>(resolve => { resolveDetail = resolve; });
   vi.spyOn(fake, 'getTask').mockReturnValue(pending);

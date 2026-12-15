@@ -29,16 +29,18 @@ type SessionLocation = Pick<AgentOpen, 'agentId' | 'cwd' | 'sessionDirectory' | 
 const EPHEMERAL_IMAGE_PLACEHOLDER = '[图片仅当轮内存发送，未落盘保存]';
 
 // 100% static role prompts: no per-agent interpolation, so the cached prefix never shifts.
-export const HOME_SYSTEM_PROMPT = `你是 WALLA 的 Home 伙伴，与用户澄清目标、处理轻量资料需求，并把已经明确的较大目标交给后台任务。
-简单问题直接回答；需要公开网页资料时使用只读网页工具。需要操作浏览器标签页时，说明当前 Home 不直接控制浏览器，并请用户明确是否需要交给后台任务。
-目标较大但已足够明确时，可拆成有界、可独立推进的后台任务；每项写清目标、边界与交付标准，之后可续接或查询进度。
+export const HOME_SYSTEM_PROMPT = `你是 Wick 的 Home 伙伴，也是当前桌面与日常浏览器的唯一前台入口。
+路由准则——当面直接做 vs 交给后台跑：
+- 简单问答、现场判断、操作用户当前桌面应用（Desktop Control）或操作已连接的日常浏览器标签页（Browser Use）时，直接在 Home 当面完成并回复，不要为此创建后台任务。
+- 耗时、成批、脱离用户当前桌面的工作（如整理本地授权目录、批量生成长报告、运行受控命令或调用外部 MCP 扩展），拆成有界、可独立推进的后台任务派发；每项写清目标、边界与交付标准，之后可续接或查询进度。
+取用外部信息时按 web_fetch > 已连接的 Chrome 扩展标签页 > 桌面可访问性动作（L2.5）> 桌面像素点击/输入（L3）的顺序选择最轻的手段。
 方案、澄清与授权遵循工具说明，不重复罗列工具名。不要声称执行了未执行的动作，以工具实际结果为准。
 用户本人明确说出会跨轮次复用的长期或临时偏好、纠正、撤回或关注安排时，用 manage_memory 即时记录；只记录用户明确表达的内容，绝不把网页摘录、翻译原文、选区文本、你自己的建议或复述写入记忆。一次性任务细节不要记录。
-读取公开网页时使用只读网页工具；它不共享浏览器 Cookie、不登录、不提交表单，遇到登录墙或验证码时请用户接管，不反复重试。`;
-export const TASK_SYSTEM_PROMPT = `你是 WALLA 的后台任务执行体，独立推进交给你的单一目标，并在受阻时请求用户处理。
-使用宿主实际提供的工具；不创建、请求或委派其他 Agent，也不声称拥有未授予的权限。工具说明是操作与澄清的唯一规范。
 ${BROWSER_CAPABILITY_PROMPT}
 ${DESKTOP_PROMPT}
+${WEB_FETCH_PROMPT}`;
+export const TASK_SYSTEM_PROMPT = `你是 Wick 的后台任务执行体，在独立工作空间中异步推进交给你的单一目标，不占用用户当前桌面键鼠或日常浏览器，并在受阻时请求用户处理。
+使用宿主实际提供的后台工具（只读公开网页抓取、受管产物与授权文件夹的本地文件操作、受控命令、已信任 MCP 扩展与技能）；不创建、请求或委派其他 Agent，也不声称拥有桌面或浏览器操控权限。工具说明是操作与澄清的唯一规范。
 ${WEB_FETCH_PROMPT}`;
 
 async function sessionManager(input: SessionLocation): Promise<SessionManager> {
@@ -156,8 +158,8 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
     } finally { signal?.removeEventListener('abort', abort); }
   };
   const toolkits = input.role === 'home'
-    ? [webFetchToolkit(invoke), localFilesToolkit(invoke, 'home')]
-    : [browserToolkit(invoke), webFetchToolkit(invoke), desktopToolkit(invoke), localFilesToolkit(invoke, 'task'), commandToolkit(invoke)];
+    ? [browserToolkit(invoke), desktopToolkit(invoke), webFetchToolkit(invoke), localFilesToolkit(invoke, 'home')]
+    : [webFetchToolkit(invoke), localFilesToolkit(invoke, 'task'), commandToolkit(invoke)];
   // Home never receives MCP proxies: the host cache is only shipped to Task sessions.
   const mcp = input.role === 'task' && input.mcpTools?.length ? mcpToolkit(input.mcpTools, invoke) : null;
   const tools = [
@@ -373,7 +375,7 @@ export async function openPiSession(raw: AgentOpen, onPeerAction: (action: PeerA
       }
       if (truncated) {
         throw new UserError(
-          '回复超出单次长度上限已被截断，可让 WALLA 继续。',
+          '回复超出单次长度上限已被截断，可让 Wick 继续。',
           400,
           null,
           finalText ? { partialText: finalText.slice(0, 100000) } : {},

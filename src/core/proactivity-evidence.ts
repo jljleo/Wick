@@ -53,7 +53,7 @@ const DEFAULT_MAX_TOTAL_CHARS = 6000;
 const DEFAULT_MAX_FILE_CHARS = 2000;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
 /**
- * Second-pass credential filter for entity references. `.env`, `~/.ssh`, keychains and WALLA's own
+ * Second-pass credential filter for entity references. `.env`, `~/.ssh`, keychains and Wick's own
  * secrets are already hard-blocked by `PathBoundaryGuard`; this catches the obvious per-project files.
  */
 const SECRET_FILE_RE = /(?:^|[._-])(?:credentials?|secrets?|tokens?|passwords?|id_rsa|id_ed25519|private[-_]?key)(?:$|[._-])|\.(?:pem|key|p12|pfx|keystore)$/i;
@@ -141,7 +141,7 @@ export async function collectCommitmentEvidence(
     }
     try {
       // Defense in depth: the host boundary already canonicalized and hard-blocked; keep the
-      // second check local so a mis-wired boundary can never bypass WALLA's secret roots.
+      // second check local so a mis-wired boundary can never bypass Wick's secret roots.
       deps.guard.assertNotHardBlocked(readablePath);
     } catch (error) {
       return { readable: false, reason: slice(`文件被安全边界拒绝（${label}）：${errorMessage(error)}`, 1000) };

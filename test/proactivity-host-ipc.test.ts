@@ -750,10 +750,10 @@ test('C07 host 取消守约：offered 可取消并撤回绑定 Offer，缺失 40
 
     const missing = await h.call('proactivityCancelCommitment', { commitmentId: randomUUID() });
     assert.equal(missing.ok, false);
-    assert.equal(missing.error?.code, 'GOALLEAD_404');
+    assert.equal(missing.error?.code, 'WICK_404');
     const terminal = await h.call('proactivityCancelCommitment', { commitmentId: commitment.id });
     assert.equal(terminal.ok, false);
-    assert.equal(terminal.error?.code, 'GOALLEAD_409');
+    assert.equal(terminal.error?.code, 'WICK_409');
   } finally {
     await h.cleanup();
   }

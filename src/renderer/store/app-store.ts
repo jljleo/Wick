@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type {
-  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, CognitionSettings,
+  BrowserTarget, CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, CognitionSettings,
   CognitionSettingsPatch, CompanionEvent, CompanionHandoff, CompanionWindowState, DreamRunReport,
   MainWindowView, MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
   ProactivitySettings, ProactivitySettingsPatch, SettingsSection,
@@ -22,7 +22,7 @@ import { formatUiError } from '../lib/errors.ts';
 import { evictTaskScreenshots } from '../lib/screenshot-cache.ts';
 
 const clearedError = { lastError: null, lastErrorScope: null } as const;
-export const HOME_TITLE = 'WALLA · 专属对话';
+export const HOME_TITLE = 'Wick · 专属对话';
 
 export interface PendingInterventionItem {
   taskId: string;
@@ -159,7 +159,7 @@ interface AppStore {
   reportError(scope: SyncScope, error: unknown): void;
   refreshWorkspace(): Promise<WorkspaceSnapshot>;
   refreshHome(): Promise<HomeDetail>;
-  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[] }): Promise<HomeDetail>;
+  sendHomeMessage(input: { text: string; requestId?: string; target?: BrowserTarget; stagedImageIds?: string[]; stagedFileContextIds?: string[] }): Promise<HomeDetail>;
   reassignContinuedTask(dispatchId: string): Promise<{ task: TaskSummary; home: HomeDetail }>;
   refreshTask(taskId: string): Promise<TaskDetail>;
   respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
@@ -279,7 +279,7 @@ function readBase64(file: File): Promise<string> {
 
 function permissionFailure(error: unknown): boolean {
   const failure = formatUiError(error);
-  return failure.code === 'GOALLEAD_403'
+  return failure.code === 'WICK_403'
     || /屏幕录制|录屏|screen recording|permission|denied|not-determined/i.test(failure.message);
 }
 
@@ -461,6 +461,15 @@ let retrying = false;
     }
   };
 
+  const remainingSubmittedForScope = (
+    submittedByRun: AppStore['submittedByRun'],
+    scope: ScreenInputScope,
+  ): ScreenContextState['submitted'] => {
+    const entries = Object.values(submittedByRun).filter(entry => entry.scope === scope);
+    const latest = entries.at(-1);
+    return latest ? { taskId: latest.taskId, runId: latest.runId, imageIds: latest.imageIds } : undefined;
+  };
+
   const reconcileImageSubmissions = async (workspace: WorkspaceSnapshot) => {
     const home = workspace.home ?? get().homeDetail?.home;
     const allTasks = [...workspace.tasks, ...(home ? [home] : [])];
@@ -470,12 +479,16 @@ let retrying = false;
       const scope = submitted.scope;
       if (!task && seenTaskIds.delete(submitted.taskId)) {
         // 任务确实存在过又被删除：提交记录必须立即清掉，否则每次同步都会重试一个不存在的任务。
+        let nextByRun: AppStore['submittedByRun'] = {};
         set(state => {
           const { [runId]: _removed, ...rest } = state.submittedByRun;
+          nextByRun = rest;
           return { submittedByRun: rest };
         });
         patchScreenContext(scope, current => ({
-          submitted: current.submitted?.runId === submitted.runId ? undefined : current.submitted,
+          submitted: current.submitted?.runId === submitted.runId
+            ? remainingSubmittedForScope(nextByRun, scope)
+            : current.submitted,
         }));
         continue;
       }
@@ -503,18 +516,22 @@ let retrying = false;
         committed = detail.events.some(event =>
           event.runId === submitted.runId && Boolean(event.screenAttachments?.length));
       }
+      let nextByRun: AppStore['submittedByRun'] = {};
+      set(state => {
+        const { [runId]: _removed, ...rest } = state.submittedByRun;
+        nextByRun = rest;
+        return { submittedByRun: rest };
+      });
       if (scope) {
         patchScreenContext(scope as ScreenInputScope, current => ({
           stagedImages: committed
             ? current.stagedImages.filter(image => !submitted.imageIds.includes(image.id))
             : current.stagedImages,
-          submitted: current.submitted?.runId === submitted.runId ? undefined : current.submitted,
+          submitted: current.submitted?.runId === submitted.runId
+            ? remainingSubmittedForScope(nextByRun, scope)
+            : current.submitted,
         }));
       }
-      set(state => {
-        const { [runId]: _removed, ...rest } = state.submittedByRun;
-        return { submittedByRun: rest };
-      });
     }
   };
 
@@ -833,7 +850,7 @@ let retrying = false;
         }));
       } catch (error) {
         const failure = formatUiError(error);
-        if (failure.code === 'GOALLEAD_404') {
+        if (failure.code === 'WICK_404') {
           // 暂存已被宿主回收：芯片必须立刻消失，否则用户只能反复点到同一个 404。
           patchScreenContext(scope, current => ({
             stagedImages: current.stagedImages.filter(image => image.id !== id),
@@ -968,7 +985,7 @@ let retrying = false;
         }));
       } catch (error) {
         const failure = formatUiError(error);
-        if (failure.code === 'GOALLEAD_404') {
+        if (failure.code === 'WICK_404') {
           patchFileContext(scope, current => ({ items: current.items.filter(item => item.id !== id), error: null }));
           return;
         }
@@ -1231,12 +1248,34 @@ let retrying = false;
       if (inspectedArchivedId === taskId) inspectedArchivedId = null;
       taskGenerations.delete(taskId);
       inFlightTasks.delete(taskId);
+      const affectedScopes = new Set<ScreenInputScope>();
+      let nextByRun: AppStore['submittedByRun'] | null = null;
       set(state => {
-        if (!(taskId in state.taskDetails)) return state;
-        const rest = { ...state.taskDetails };
-        delete rest[taskId];
-        return { taskDetails: rest };
+        const hasDetails = taskId in state.taskDetails;
+        const remainingEntries = Object.entries(state.submittedByRun).filter(([, entry]) => {
+          if (entry.taskId !== taskId) return true;
+          affectedScopes.add(entry.scope);
+          return false;
+        });
+        const hasSubmitted = affectedScopes.size > 0;
+        if (!hasDetails && !hasSubmitted) return state;
+        const nextDetails = hasDetails ? (() => { const copy = { ...state.taskDetails }; delete copy[taskId]; return copy; })() : state.taskDetails;
+        if (hasSubmitted) nextByRun = Object.fromEntries(remainingEntries);
+        return {
+          ...(hasDetails ? { taskDetails: nextDetails } : {}),
+          ...(nextByRun ? { submittedByRun: nextByRun } : {}),
+        };
       });
+      if (nextByRun) {
+        const byRun = nextByRun;
+        for (const scope of affectedScopes) {
+          patchScreenContext(scope, current => ({
+            submitted: current.submitted?.taskId === taskId
+              ? remainingSubmittedForScope(byRun, scope)
+              : current.submitted,
+          }));
+        }
+      }
     },
     clearError() { set({ ...clearedError }); },
     resetForTest() { inFlightSync.clear(); queuedSync.clear(); inFlightTasks.clear(); inspectedArchivedId = null; set(initial()); },

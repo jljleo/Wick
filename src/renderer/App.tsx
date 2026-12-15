@@ -63,7 +63,7 @@ function AppContent() {
     } catch {
       // 卸载后到达的失败不得把状态写回，否则会覆盖下一次真实结果。
       if (!mountedRef.current) return;
-      setStartupError('无法连接桌面服务，请重新启动或重连 WALLA。');
+      setStartupError('无法连接桌面服务，请重新启动或重连 Wick。');
     }
   }, [bootstrap]);
 
@@ -75,7 +75,7 @@ function AppContent() {
         if (mounted) cleanupRef.current = cleanup;
         else cleanup();
       } catch {
-        if (mounted) setStartupError('无法连接桌面服务，请重新启动或重连 WALLA。');
+        if (mounted) setStartupError('无法连接桌面服务，请重新启动或重连 Wick。');
       }
     })();
     return () => {
@@ -210,7 +210,7 @@ function AppContent() {
   if (role === 'companion') return <CompanionRoot />;
 
   const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
-  const effectiveTheme = companion?.theme ?? window.goallead?.initialTheme ?? 'dark';
+  const effectiveTheme = companion?.theme ?? window.wick?.initialTheme ?? 'dark';
   const openSettings = (next: SettingsSection = 'model-usage') => {
     setSettingsTaskId(null);
     setSection(next);
@@ -245,7 +245,7 @@ function AppContent() {
               <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
                 <Box size={14} aria-hidden="true" />
               </span>
-              <span>WALLA</span>
+              <span>Wick</span>
             </h1>
             <Tabs value={view} onValueChange={value => {
               setSettingsTaskId(null);
@@ -316,7 +316,7 @@ function AppContent() {
 
         {!hydrated && (
           <div role="status" className="flex flex-1 items-center justify-center p-6 text-[var(--text-secondary)]">
-            正在加载 WALLA…
+            正在加载 Wick…
           </div>
         )}
 

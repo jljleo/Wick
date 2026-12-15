@@ -73,7 +73,7 @@ test('collectDoctorReport summarizes auth/caches/logs and never leaks credential
         swiftcVersion: 'Apple Swift version 6.1.2',
         swiftcOk: true,
         swiftcError: null,
-        helperPath: '/repo/dist/native/walla-helper',
+        helperPath: '/repo/dist/native/wick-helper',
         helperExists: true,
         helperExecutable: true,
         helperStale: false,
@@ -139,7 +139,7 @@ test('doctor CLI runs cleanly against isolated missing userData dir with --json'
   const missingDir = join(tmpdir(), `goallead-doctor-missing-${Date.now()}`);
   const out = execFileSync(process.execPath, ['scripts/doctor.mjs', '--json'], {
     encoding: 'utf8',
-    env: { ...process.env, GOALLEAD_USER_DATA_DIR: missingDir },
+    env: { ...process.env, WICK_USER_DATA_DIR: missingDir },
   });
   const parsed = JSON.parse(out);
   assert.equal(parsed.sdk.sdkCheckOk, true);
@@ -161,7 +161,7 @@ test('collectDoctorReport reports enabled git hooks when core.hooksPath is .gith
       swiftcVersion: null,
       swiftcOk: null,
       swiftcError: null,
-      helperPath: '/repo/dist/native/walla-helper',
+      helperPath: '/repo/dist/native/wick-helper',
       helperExists: false,
       helperExecutable: false,
       helperStale: false,
@@ -192,7 +192,7 @@ test('collectDoctorReport summarizes window-state v3 and healthy macOS helper', 
         swiftcVersion: 'Apple Swift version 6.1.2',
         swiftcOk: true,
         swiftcError: null,
-        helperPath: '/repo/dist/native/walla-helper',
+        helperPath: '/repo/dist/native/wick-helper',
         helperExists: true,
         helperExecutable: true,
         helperStale: false,
@@ -217,7 +217,7 @@ test('formatDoctorReport surfaces swiftc modulemap conflict, stale helper, and r
       swiftcVersion: 'Apple Swift version 6.1.2',
       swiftcOk: false,
       swiftcError: redactSecrets("module.modulemap:13:8: error: redefinition of module 'SwiftBridging' Bearer secret_tok"),
-      helperPath: '/repo/dist/native/walla-helper',
+      helperPath: '/repo/dist/native/wick-helper',
       helperExists: true,
       helperExecutable: true,
       helperStale: true,
@@ -233,7 +233,7 @@ test('formatDoctorReport surfaces swiftc modulemap conflict, stale helper, and r
   assert.match(text, /Native helper: swiftc=FAILED \(Apple Swift version 6\.1\.2\), binary=stale/);
   assert.match(text, /redefinition of module 'SwiftBridging'/);
   assert.match(text, /CommandLineTools modulemap conflict/);
-  assert.match(text, /dist\/native\/walla-helper is older than native\/macos-helper\/main\.swift/);
+  assert.match(text, /dist\/native\/wick-helper is older than native\/macos-helper\/main\.swift/);
   assert.equal(text.includes('secret_tok'), false);
   assert.match(text, /Window state: \(not found\)/);
 });
@@ -278,7 +278,7 @@ test('collectDoctorReport summarizes voice diagnostics without leaking secrets o
         swiftcVersion: 'Apple Swift version 6.1.2',
         swiftcOk: true,
         swiftcError: null,
-        helperPath: '/repo/dist/native/walla-helper',
+        helperPath: '/repo/dist/native/wick-helper',
         helperExists: true,
         helperExecutable: true,
         helperStale: false,
@@ -333,7 +333,7 @@ test('collectDoctorReport reports unsupported voice helper on non-macOS', async 
         swiftcVersion: null,
         swiftcOk: null,
         swiftcError: null,
-        helperPath: '/repo/dist/native/walla-helper',
+        helperPath: '/repo/dist/native/wick-helper',
         helperExists: false,
         helperExecutable: false,
         helperStale: false,
@@ -425,7 +425,7 @@ test('collectDoctorReport surfaces missing helper privacy plist and redacted cra
         swiftcVersion: 'Apple Swift version 6.1.2',
         swiftcOk: true,
         swiftcError: null,
-        helperPath: '/repo/dist/native/walla-helper',
+        helperPath: '/repo/dist/native/wick-helper',
         helperExists: true,
         helperExecutable: true,
         helperStale: false,
@@ -454,12 +454,13 @@ test('collectDoctorReport surfaces missing helper privacy plist and redacted cra
   }
 });
 
-test('S10-1：诊断默认读取 WALLA 目录，只有旧版 GoalLead 存有数据时才回退', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'goallead-doctor-home-'));
+test('S10-1：诊断默认读取 Wick 目录，WALLA / GoalLead 仅在旧数据存在时回退', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'wick-doctor-home-'));
   try {
     const appSupport = join(home, 'Library', 'Application Support');
+    const wick = join(appSupport, 'Wick');
     assert.deepEqual(resolveUserDataDir({}, 'darwin', home), {
-      path: join(appSupport, 'WALLA'),
+      path: wick,
       source: 'default',
     });
 
@@ -468,16 +469,21 @@ test('S10-1：诊断默认读取 WALLA 目录，只有旧版 GoalLead 存有数�
     await writeFile(join(legacy, 'data', 'pi', 'settings.json'), '{}');
     assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: legacy, source: 'legacy:GoalLead' });
 
-    // 新目录一旦写入数据就必须优先，不能因为旧目录也在而被覆盖。
+    // WALLA 优先于更旧的 GoalLead。
     const walla = join(appSupport, 'WALLA');
     await mkdir(join(walla, 'data', 'pi'), { recursive: true });
     await writeFile(join(walla, 'data', 'pi', 'auth.json'), '{}');
-    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: walla, source: 'default' });
+    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: walla, source: 'legacy:WALLA' });
 
-    assert.deepEqual(resolveUserDataDir({ GOALLEAD_USER_DATA_DIR: '/tmp/custom' }, 'darwin', home), {
-      path: '/tmp/custom',
-      source: 'env:GOALLEAD_USER_DATA_DIR',
-    });
+    // 新目录一旦写入数据就必须优先，不能因为旧目录也在而被覆盖。
+    await mkdir(join(wick, 'data', 'pi'), { recursive: true });
+    await writeFile(join(wick, 'data', 'pi', 'settings.json'), '{}');
+    assert.deepEqual(resolveUserDataDir({}, 'darwin', home), { path: wick, source: 'default' });
+
+    assert.deepEqual(
+      resolveUserDataDir({ WICK_USER_DATA_DIR: '/tmp/wick' }, 'darwin', home),
+      { path: '/tmp/wick', source: 'env:WICK_USER_DATA_DIR' },
+    );
   } finally {
     await rm(home, { recursive: true, force: true });
   }

@@ -97,7 +97,7 @@ export function TaskSidebar({
 
   const groupOf = (task: (typeof tasks)[number]): string => needsBrowserOutcomeReview(task) || task.pending.length > 0 || task.status === 'waiting'
     ? '等你点头'
-    : task.status === 'running' || task.status === 'queued'
+    : task.status === 'running'
       ? '进行中'
       : '已完成 / 待命';
   const groupOrder = ['等你点头', '进行中', '已完成 / 待命'];
@@ -185,7 +185,7 @@ export function TaskSidebar({
           onClick={onSelectCognition}
         >
           <EyeScan size={14} aria-hidden="true" />
-          <span>WALLA 眼中的我</span>
+          <span>Wick 眼中的我</span>
         </Button>
 
         <Button

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import type { SettingsSection } from '../../electron/contract.ts';
+import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { useAppStore, type ScreenInputScope } from '../store/app-store.ts';
@@ -11,6 +11,7 @@ import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
 import { FileContextBar } from '../components/FileContextBar.tsx';
+import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
@@ -21,7 +22,7 @@ import { Button } from '../components/ui/button.tsx';
 
 export type PermanentDraftState = {
   text: string;
-  targetId: string | null;
+  target: BrowserTarget | null;
   todo: boolean;
 };
 
@@ -32,6 +33,7 @@ export type PermanentOperationState = {
   stagedImageIds: string[];
   stagedFileContextIds?: string[];
   taskId?: string;
+  target?: BrowserTarget;
 } | null;
 
 export function PermanentChatView({
@@ -136,8 +138,21 @@ export function PermanentChatView({
     if (!voiceDrafts.some(draftItem => draftItem.target.kind === 'home')) return;
     const consumed = consumeVoiceDraft(draftItem => draftItem.target.kind === 'home');
     if (!consumed) return;
-    setDraft(current => ({ ...current, text: appendVoiceTranscript(current.text, consumed.text), targetId: null, todo: false }));
-    operation.current = null;
+    setDraft(current => ({
+      ...current,
+      text: appendVoiceTranscript(current.text, consumed.text),
+      target: consumed.browserTarget ?? null,
+      todo: false,
+    }));
+    operation.current = consumed.reason === 'send_failed' && consumed.requestId
+      ? {
+        operationId: crypto.randomUUID(),
+        requestId: consumed.requestId,
+        text: consumed.text,
+        stagedImageIds: consumed.stagedImageIds ?? [],
+        ...(consumed.browserTarget ? { target: consumed.browserTarget } : {}),
+      }
+      : null;
     setError('');
     setVoiceHint(consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
@@ -161,6 +176,7 @@ export function PermanentChatView({
     const pending = operation.current ?? {
       operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content,
       stagedImageIds, stagedFileContextIds,
+      ...(draft.target ? { target: draft.target } : {}),
     };
     operation.current = pending;
     setSending(true);
@@ -171,13 +187,16 @@ export function PermanentChatView({
         requestId: pending.requestId,
         ...(pending.stagedImageIds.length ? { stagedImageIds: pending.stagedImageIds } : {}),
         ...(pending.stagedFileContextIds?.length ? { stagedFileContextIds: pending.stagedFileContextIds } : {}),
+        ...(pending.target ? { target: pending.target } : {}),
       });
       if (pending.stagedImageIds.length) {
         const runId = detail.runs[0]?.id;
         if (runId) trackImageSubmission(scope, { taskId: detail.home.id, runId, imageIds: pending.stagedImageIds });
       }
       clearFileContextsForScope(scope);
-      if (draftGeneration.current === generation) setText('');
+      if (draftGeneration.current === generation) {
+        setDraft(current => ({ ...current, text: '', target: null, todo: false }));
+      }
       if (operation.current === pending) operation.current = null;
       await Promise.all([refreshHome(), refreshWorkspace()]);
     } catch (caught) {
@@ -230,7 +249,7 @@ export function PermanentChatView({
 
           {home && (home.status === 'running' || home.paused) && (
             <div className="flex flex-wrap items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
-              <span>{home.paused ? '专属对话已暂停' : 'WALLA 正在执行专属对话'}</span>
+              <span>{home.paused ? '专属对话已暂停' : 'Wick 正在执行专属对话'}</span>
               <Button type="button" variant="secondary" size="xs" onClick={() => intervene('pause')}>暂停</Button>
               <Button type="button" variant="secondary" size="xs" onClick={() => intervene('cancel')}>停止</Button>
             </div>
@@ -241,7 +260,7 @@ export function PermanentChatView({
           {thinking && (
             <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
-              <span>WALLA 正在思考…</span>
+              <span>Wick 正在思考…</span>
             </div>
           )}
         </div>
@@ -272,8 +291,8 @@ export function PermanentChatView({
 
             <PromptInputTextarea
               ref={textareaRef}
-              aria-label="WALLA 消息"
-              placeholder="告诉 WALLA 你想做什么…"
+              aria-label="Wick 消息"
+              placeholder="告诉 Wick 你想做什么…"
               value={text}
               onChange={event => {
                 setText(event.target.value);
@@ -288,11 +307,21 @@ export function PermanentChatView({
             />
 
             <PromptInputToolbar className="permanent-actions">
-              <div className="flex flex-wrap items-center gap-1" />
+              <div className="flex flex-wrap items-center gap-1">
+                <BrowserTargetPicker
+                  value={draft.target}
+                  disabled={sending || home?.status === 'running'}
+                  onChange={target => {
+                    operation.current = null;
+                    setDraft(current => ({ ...current, target }));
+                  }}
+                />
+              </div>
               <div className="flex min-w-0 items-center gap-2">
                 <ComposerCharacterCount length={text.length} limit={20000} />
                 <VoiceInputButton
                   target={{ kind: 'home' }}
+                  browserTarget={draft.target ?? undefined}
                   stagedImageIds={stagedImages.map(image => image.id)}
                   disabled={sending}
                 />

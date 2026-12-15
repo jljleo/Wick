@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { UserError } from '../src/storage/domain.ts';
 import { PathBoundaryGuard } from '../src/local/path-boundary.ts';
+import { PathPrefixLockManager } from '../src/local/path-lock.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
 import { DEFAULT_LOCAL_CAPABILITIES_SETTINGS } from '../src/local/local-contract.ts';
 import { LocalFileCapability } from '../src/local/local-file-capability.ts';
@@ -473,6 +474,135 @@ test('resolveArtifactPath 仅解析本任务事件登记的受管产物', async 
       return true;
     });
   } finally {
+    await f.close();
+  }
+});
+
+test('LocalFileCapability 共享路径前缀读写锁：读并发、写与祖先目录互斥、可中止且审批不持锁', async () => {
+  const f = await scratch();
+  const pathLocks = new PathPrefixLockManager();
+  const trashed: string[] = [];
+  const capability = new LocalFileCapability({
+    dataDirectory: f.data,
+    guard: f.guard,
+    preferences: new LocalCapabilitiesPreferences(f.data),
+    pathLocks,
+    trashItem: async path => { trashed.push(path); await rm(path); },
+  });
+  const taskA = '11111111-1111-4111-8111-111111111111';
+  const taskB = '22222222-2222-4222-8222-222222222222';
+  const makeRun = (taskId: string, signal = new AbortController().signal): CapabilityRun => ({
+    session: { sessionId: taskId, directory: join(f.data, 'browser-tasks', taskId), taskId },
+    runId: crypto.randomUUID(),
+    taskId,
+    role: 'task',
+    fileContextIds: [],
+    signal,
+    active: () => true,
+  });
+  try {
+    const grantFoo = join(f.workspace, 'foo');
+    const grantFoobar = join(f.workspace, 'foobar');
+    await mkdir(grantFoo, { recursive: true });
+    await mkdir(grantFoobar, { recursive: true });
+    const fileA = join(grantFoo, 'a.txt');
+    const fileB = join(grantFoo, 'b.txt');
+    const siblingFile = join(grantFoobar, 's.txt');
+    await writeFile(fileA, 'alpha');
+    await writeFile(fileB, 'beta');
+    await writeFile(siblingFile, 'sibling');
+    await capability.addFolderGrant(grantFoo);
+    await capability.addFolderGrant(grantFoobar);
+
+    // 1. Active read lock on grantFoo allows concurrent fs_read / fs_list / fs_search from two Tasks.
+    let releaseRead!: () => void;
+    const readHeld = new Promise<void>(resolve => { releaseRead = resolve; });
+    const readEntered = new Promise<void>(resolve => {
+      void pathLocks.acquire([{ path: grantFoo, mode: 'read' }], async () => {
+        resolve();
+        await readHeld;
+      });
+    });
+    await readEntered;
+    const [rRead, rList, rSearch] = await Promise.all([
+      capability.execute(makeRun(taskA), { name: 'fs_read', path: fileA }),
+      capability.execute(makeRun(taskB), { name: 'fs_list', path: grantFoo }),
+      capability.execute(makeRun(taskA), { name: 'fs_search', path: grantFoo, query: 'alpha' }),
+    ]);
+    assert.equal((rRead.data as { content: string }).content, 'alpha');
+    assert.ok((rList.data as { entries: unknown[] }).entries.length >= 2);
+    assert.equal((rSearch.data as { matches: unknown[] }).matches.length, 1);
+    releaseRead();
+
+    // 2. Active write lock on ancestor grantFoo blocks child fs_read and fs_write, honors AbortSignal,
+    //    and never blocks sibling prefix grantFoobar.
+    let releaseWrite!: () => void;
+    const writeHeld = new Promise<void>(resolve => { releaseWrite = resolve; });
+    const writeEntered = new Promise<void>(resolve => {
+      void pathLocks.acquire([{ path: grantFoo, mode: 'write' }], async () => {
+        resolve();
+        await writeHeld;
+      });
+    });
+    await writeEntered;
+
+    let childReadDone = false;
+    const blockedRead = capability.execute(makeRun(taskA), { name: 'fs_read', path: fileA }).then(res => {
+      childReadDone = true;
+      return res;
+    });
+    const abortCtrl = new AbortController();
+    const abortedWrite = capability.execute(makeRun(taskB, abortCtrl.signal), {
+      name: 'fs_write', path: fileB, content: 'never-written',
+    });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(childReadDone, false, '祖先目录写锁期间子文件读必须排队等待');
+
+    // Sibling prefix must succeed immediately while grantFoo write lock is held.
+    const siblingWrite = await capability.execute(makeRun(taskB), {
+      name: 'fs_write', path: siblingFile, content: 'sibling-updated',
+    });
+    assert.equal((siblingWrite.data as { bytes: number }).bytes, Buffer.byteLength('sibling-updated'));
+
+    abortCtrl.abort(new Error('cancel-waiting-write'));
+    await assert.rejects(abortedWrite, /cancel-waiting-write/);
+
+    releaseWrite();
+    const readAfterRelease = await blockedRead;
+    assert.equal((readAfterRelease.data as { content: string }).content, 'alpha');
+    assert.equal(await readFile(fileB, 'utf8'), 'beta');
+
+    // 3. Bidirectional concurrent fs_move (A->C and C->A via existing/target swap) never deadlocks.
+    const moveTarget1 = join(grantFoo, 'moved-1.txt');
+    const moveTarget2 = join(grantFoo, 'moved-2.txt');
+    await writeFile(moveTarget1, 'one');
+    const moveResults = await Promise.allSettled([
+      capability.execute(makeRun(taskA), { name: 'fs_move', from: moveTarget1, to: moveTarget2 }),
+      capability.execute(makeRun(taskB), { name: 'fs_move', from: moveTarget2, to: moveTarget1 }),
+    ]);
+    assert.equal(moveResults.length, 2);
+
+    // 4. fs_trash approval wait must NOT hold any path lock.
+    let releaseApproval!: () => void;
+    const approvalStarted = new Promise<void>(resolve => {
+      capability.setApprovalHandler(async () => {
+        resolve();
+        await new Promise<void>(done => { releaseApproval = done; });
+        return { approved: true };
+      });
+    });
+    const trashPromise = capability.execute(makeRun(taskA), { name: 'fs_trash', path: fileA });
+    await approvalStarted;
+    // While taskA waits for user approval on fileA, taskB can write fileA without blocking.
+    const duringApproval = await capability.execute(makeRun(taskB), {
+      name: 'fs_write', path: fileA, content: 'edited-during-approval',
+    });
+    assert.equal((duringApproval.data as { bytes: number }).bytes, Buffer.byteLength('edited-during-approval'));
+    releaseApproval();
+    await trashPromise;
+    assert.equal(trashed.length, 1);
+  } finally {
+    capability.shutdown();
     await f.close();
   }
 });

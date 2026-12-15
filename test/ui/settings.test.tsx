@@ -6,20 +6,20 @@ import type { SettingsSection } from '../../src/electron/contract.ts';
 import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
 import { App } from '../../src/renderer/App.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 let uninstall: (() => void) | undefined; let unsubscribe: (() => void) | undefined;
 afterEach(() => { unsubscribe?.(); uninstall?.(); useAppStore.getState().resetForTest(); });
-async function mount(fake: FakeGoalLeadBridge, initial: SettingsSection, modelTaskId?: string) {
+async function mount(fake: FakeWickBridge, initial: SettingsSection, modelTaskId?: string) {
   uninstall = fake.installAsWindowGlobal(); await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   function Wrapper() { const [section, setSection] = useState(initial); return <SettingsView section={section} onSelectSection={setSection} modelTaskId={modelTaskId} />; }
   render(<Wrapper />);
 }
-function provider(fake: FakeGoalLeadBridge) {
+function provider(fake: FakeWickBridge) {
   fake.agentState.catalog = [{ id: 'fixture', name: '测试供应商', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'model', name: '测试模型', thinkingLevels: ['medium', 'high'], supportsImage: true }] }];
   fake.agentState.settings.agent = { provider: 'fixture', model: 'model', thinkingLevel: 'medium' };
 }
 test('模型范围验证、锁定与保存', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake); await mount(fake, 'model-usage');
+  const fake = new FakeWickBridge(); provider(fake); await mount(fake, 'model-usage');
   await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
   fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '0' } });
   expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
@@ -44,7 +44,7 @@ test('模型范围验证、锁定与保存', async () => {
   expect(screen.getByText(/无法修改模型设置/)).toBeInTheDocument();
 });
 test('从原任务进入模型设置时仅把当前选择应用到该任务', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   const taskId = crypto.randomUUID();
   useAppStore.setState({ activeNavigation: { view: 'settings', settingsSection: 'model-usage', taskId } });
   await mount(fake, 'model-usage', taskId);
@@ -59,7 +59,7 @@ test('从原任务进入模型设置时仅把当前选择应用到该任务', as
 });
 
 test('S09-5：任务级模型设置回显目标任务模型并提供切回全局默认入口', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   fake.agentState.catalog[0]!.models.push({ id: 'other', name: '任务专用模型', thinkingLevels: ['high'], supportsImage: false });
   const sessionId = crypto.randomUUID();
   const task = fake.seedTask({
@@ -67,7 +67,7 @@ test('S09-5：任务级模型设置回显目标任务模型并提供切回全局
     primarySessionId: sessionId,
     participants: [{
       sessionId,
-      name: 'WALLA',
+      name: 'Wick',
       model: { provider: 'fixture', model: 'other', thinkingLevel: 'high' },
       skillIds: [],
       toolIds: [],
@@ -84,7 +84,7 @@ test('S09-5：任务级模型设置回显目标任务模型并提供切回全局
 });
 
 test('App 在首次设置导航消费后仍保留原任务模型来源', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   const task = fake.seedTask({ title: 'App 原任务' });
   uninstall = fake.installAsWindowGlobal();
   render(<App />);
@@ -99,7 +99,7 @@ test('App 在首次设置导航消费后仍保留原任务模型来源', async (
 });
 
 test('任务级模型设置目标不会泄漏到后续全局设置入口', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   const task = fake.seedTask({ title: '作用域任务' });
   uninstall = fake.installAsWindowGlobal();
   render(<App />);
@@ -125,7 +125,7 @@ test('任务级模型设置目标不会泄漏到后续全局设置入口', async
 });
 
 test('OAuth 链接、提示、回复和断开，以及已删除任务用量', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   fake.usage.byTask.push({ taskId: crypto.randomUUID(), title: '旧任务', available: false, totals: fake.usage.totals });
   await mount(fake, 'model-usage');
   expect(await screen.findByText('已删除')).toBeInTheDocument();
@@ -142,7 +142,7 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
   await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
 });
 test('S09-2：认证步骤切换会清空明文回复，文本提示允许空提交', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
   await userEvent.click(screen.getByRole('button', { name: 'OAuth 连接' }));
   act(() => {
@@ -167,7 +167,7 @@ test('S09-2：认证步骤切换会清空明文回复，文本提示允许空提
 });
 
 test('S09-8：伴侣或语音快照缺失时禁用对应控件而不是回退默认值', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'hotkey-companion');
   act(() => useAppStore.setState({ companionState: null, voiceState: null }));
   expect(screen.getByRole('combobox', { name: '文字指令快捷键' })).toBeDisabled();
@@ -177,9 +177,9 @@ test('S09-8：伴侣或语音快照缺失时禁用对应控件而不是回退默
 
 test('S09-8：快捷键保存在前一次完成前串行触发', async () => {
   const gates: Array<() => void> = [];
-  class SlowBridge extends FakeGoalLeadBridge {
-    override setCompanionHotkey(input: Parameters<FakeGoalLeadBridge['setCompanionHotkey']>[0]) {
-      return new Promise<Awaited<ReturnType<FakeGoalLeadBridge['setCompanionHotkey']>>>(resolve => {
+  class SlowBridge extends FakeWickBridge {
+    override setCompanionHotkey(input: Parameters<FakeWickBridge['setCompanionHotkey']>[0]) {
+      return new Promise<Awaited<ReturnType<FakeWickBridge['setCompanionHotkey']>>>(resolve => {
         gates.push(() => void super.setCompanionHotkey(input).then(resolve));
       });
     }
@@ -201,7 +201,7 @@ test('S09-8：快捷键保存在前一次完成前串行触发', async () => {
 });
 
 test('快捷键冲突与伴侣控制', async () => {
-  const fake = new FakeGoalLeadBridge(); fake.companionState.hotkeyConflict = true; await mount(fake, 'hotkey-companion');
+  const fake = new FakeWickBridge(); fake.companionState.hotkeyConflict = true; await mount(fake, 'hotkey-companion');
   const alert = screen.getByRole('alert');
   expect(alert).toHaveTextContent('快捷键已被占用');
   expect(alert).toHaveTextContent('Alt+Space');
@@ -222,7 +222,7 @@ test('快捷键冲突与伴侣控制', async () => {
   expect(screen.queryByText(/小方盒|投喂口/)).not.toBeInTheDocument();
 });
 test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌', async () => {
-  const fake = new FakeGoalLeadBridge(); const requestId = crypto.randomUUID(); fake.seedPendingPairing({ requestId, browserId: 'browser', browserName: '浏览器', code: '0123' });
+  const fake = new FakeWickBridge(); const requestId = crypto.randomUUID(); fake.seedPendingPairing({ requestId, browserId: 'browser', browserName: '浏览器', code: '0123' });
   fake.browserTree.browsers = [{ browserId: 'browser', browserName: '浏览器', connectedAt: 1, tabs: [{ tabId: 7, windowId: 1, title: '现有网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] }];
   await mount(fake, 'browser'); expect(screen.getByText('0123')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '允许配对' }));
@@ -257,13 +257,13 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
   expect(fake.recordCalls('revealBrowserExtension')).toHaveLength(1); expect(document.body.textContent).not.toContain('pairingToken');
 });
 test('通用设置同步主题与减弱动态效果', async () => {
-  const fake = new FakeGoalLeadBridge(); await mount(fake, 'general');
+  const fake = new FakeWickBridge(); await mount(fake, 'general');
   await userEvent.click(screen.getByRole('button', { name: '温润浅色' }));
   await userEvent.click(screen.getByLabelText('减弱动态效果'));
   expect(fake.recordCalls('setAppPreferences')).toEqual([[{ theme: 'light' }], [{ reduceMotion: true }]]);
 });
 test('切换设置分组时内容区回到顶部，不继承上一组滚动位置', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake); await mount(fake, 'model-usage');
+  const fake = new FakeWickBridge(); provider(fake); await mount(fake, 'model-usage');
   const content = document.querySelector<HTMLElement>('.settings-content');
   expect(content).not.toBeNull();
   content!.scrollTop = 197;
@@ -276,7 +276,7 @@ test('切换设置分组时内容区回到顶部，不继承上一组滚动位�
 });
 
 test('配置锁、用量过滤和认证取消可见', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake); const task = fake.seedTask({ title: '筛选任务' });
+  const fake = new FakeWickBridge(); provider(fake); const task = fake.seedTask({ title: '筛选任务' });
   fake.agentState.configurationLocked = true; await mount(fake, 'model-usage');
   expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
   act(() => { fake.agentState.configurationLocked = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
@@ -296,7 +296,7 @@ test('配置锁、用量过滤和认证取消可见', async () => {
   expect(fake.recordCalls('dismissProviderAuth')).toHaveLength(1);
 });
 test('默认供应商优先显示已配置并限制六行', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   for (let i = 0; i < 8; i++) fake.agentState.catalog.push({ id: `p-${i}`, name: `供应商 ${i}`, configured: i === 7, authTypes: [], models: [] });
   await mount(fake, 'model-usage');
   const rows = [...document.querySelectorAll('.provider-card strong')].map(item => item.textContent);
@@ -305,7 +305,7 @@ test('默认供应商优先显示已配置并限制六行', async () => {
 });
 
 test('已配置供应商超过六个时仍全部可见', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   for (let i = 0; i < 7; i++) fake.agentState.catalog.push({ id: `configured-${i}`, name: `已配 ${i}`, configured: true, authTypes: [], models: [] });
   fake.agentState.catalog.push({ id: 'other', name: '未配', configured: false, authTypes: [], models: [] });
   await mount(fake, 'model-usage');
@@ -314,7 +314,7 @@ test('已配置供应商超过六个时仍全部可见', async () => {
 });
 
 test('供应商目录默认折叠并按名称和 id 搜索', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   for (let i = 0; i < 8; i++) fake.agentState.catalog.push({ id: `provider-${i}`, name: `供应商 ${i}`, configured: false, authTypes: [], models: [] });
   await mount(fake, 'model-usage');
   expect(screen.getByRole('button', { name: '展开全部 9 个供应商' })).toBeInTheDocument();
@@ -325,7 +325,7 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
 });
 
 test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件', async () => {
-  const fake = new FakeGoalLeadBridge(); await mount(fake, 'local-files');
+  const fake = new FakeWickBridge(); await mount(fake, 'local-files');
   expect(screen.getByRole('heading', { name: '本地文件与授权' })).toBeInTheDocument();
   expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
   for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
@@ -353,7 +353,7 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
 });
 
 test('设置导航八项全部为真实页面且不再渲染「即将推出」占位', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'model-usage');
   const labels = [
     '模型与用量', '通用', '灵动岛与快捷键', '日常浏览器',
@@ -368,7 +368,7 @@ test('设置导航八项全部为真实页面且不再渲染「即将推出」�
 });
 
 test('后台目录刷新时不锁定模型设置表单', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   fake.agentState.configurationLocked = true;
   fake.agentState.backgroundRefresh = true;
   await mount(fake, 'model-usage');
@@ -377,7 +377,7 @@ test('后台目录刷新时不锁定模型设置表单', async () => {
 });
 
 test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持测试连接与目录打开', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
   await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
   const timeoutInput = screen.getByLabelText('超时（分钟）');
@@ -405,7 +405,7 @@ test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持�
 });
 
 test('浏览器配对被拒绝或无待配对时显示冷却后回扩展重新申请指引', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const requestId = crypto.randomUUID();
   fake.seedPendingPairing({ requestId, browserId: 'chrome', browserName: 'Chrome', code: '4821' });
   await mount(fake, 'browser');
@@ -418,7 +418,7 @@ test('浏览器配对被拒绝或无待配对时显示冷却后回扩展重新�
 });
 
 test('桥接未运行时可从浏览器设置重新启动并刷新状态', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.browserBridgeInfo.running = false;
   await mount(fake, 'browser');
   const restart = await screen.findByRole('button', { name: '重新启动桥接' });
@@ -428,14 +428,14 @@ test('桥接未运行时可从浏览器设置重新启动并刷新状态', async
 });
 
 test('桥接运行中不显示重新启动按钮', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'browser');
   await screen.findByRole('heading', { name: '扩展安装' });
   expect(screen.queryByRole('button', { name: '重新启动桥接' })).not.toBeInTheDocument();
 });
 
 test('S09-5：断开供应商后即使草稿已改动也回到已保存快照', async () => {
-  const fake = new FakeGoalLeadBridge(); provider(fake);
+  const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
   await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
   const savedMaxTurns = String(fake.agentState.settings.maxTurns);
@@ -447,4 +447,47 @@ test('S09-5：断开供应商后即使草稿已改动也回到已保存快照', 
   await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
   // 目录里的默认模型可能随断开一起消失，草稿必须退回已保存值而不是继续悬空。
   await waitFor(() => expect(screen.getByLabelText('最大轮次')).toHaveValue(savedMaxTurns));
+});
+
+test('D1：Home 运行中占用供应商时禁用断开连接', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  const sessionId = crypto.randomUUID();
+  fake.seedHome({
+    status: 'running',
+    primarySessionId: sessionId,
+    participants: [{
+      sessionId,
+      name: 'Wick',
+      model: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
+      skillIds: [],
+      toolIds: [],
+      status: 'running',
+      action: '',
+      error: null,
+    }],
+  });
+  await mount(fake, 'model-usage');
+  expect(await screen.findByRole('button', { name: '断开连接' })).toBeDisabled();
+});
+
+test('D1：后台 Task 处于 waiting 占用供应商时禁用断开连接', async () => {
+  const fakeWaiting = new FakeWickBridge(); provider(fakeWaiting);
+  const sessionId = crypto.randomUUID();
+  fakeWaiting.seedTask({
+    title: '等待审批',
+    status: 'waiting',
+    primarySessionId: sessionId,
+    participants: [{
+      sessionId,
+      name: 'Wick',
+      model: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
+      skillIds: [],
+      toolIds: [],
+      status: 'running',
+      action: '',
+      error: null,
+    }],
+  });
+  await mount(fakeWaiting, 'model-usage');
+  expect(await screen.findByRole('button', { name: '断开连接' })).toBeDisabled();
 });

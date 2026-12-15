@@ -13,7 +13,7 @@ const marker = 'controlled-agent-marker';
 type Signal = number | NodeJS.Signals | undefined;
 type Outcome = 'ok' | 'ESRCH' | 'EPERM' | 'UNKNOWN';
 
-async function recover(outcomes: Outcome[], command = `node pi-session-worker.mjs --goallead-agent ${marker}`) {
+async function recover(outcomes: Outcome[], command = `node pi-session-worker.mjs --wick-agent ${marker}`) {
   let call = 0;
   const context = vm.createContext({
     process: {
@@ -36,14 +36,15 @@ async function recover(outcomes: Outcome[], command = `node pi-session-worker.mj
 
 test('恢复识别旧版与双 Worker 的真实启动参数，但不操作无关进程', async () => {
   const cases = [
-    { name: '旧版常驻 Worker', command: `node pi-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
-    { name: '新版会话 Worker', command: `node pi-session-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
-    { name: '新版控制 Worker', command: `node pi-control-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
-    { name: '同名参数但无关入口', command: `node unrelated-worker.mjs --goallead-agent ${marker}`, outcomes: ['ok'] as Outcome[], expected: false },
-    { name: '旧入口但身份 marker 不符', command: 'node pi-worker.mjs --goallead-agent another-marker', outcomes: ['ok'] as Outcome[], expected: false },
+    { name: '旧版常驻 Worker', command: `node pi-worker.mjs --wick-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '新版会话 Worker', command: `node pi-session-worker.mjs --wick-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '新版控制 Worker', command: `node pi-control-worker.mjs --wick-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '同名参数但无关入口', command: `node unrelated-worker.mjs --wick-agent ${marker}`, outcomes: ['ok'] as Outcome[], expected: false },
+    { name: '旧入口但身份 marker 不符', command: 'node pi-worker.mjs --wick-agent another-marker', outcomes: ['ok'] as Outcome[], expected: false },
     { name: 'PID 已被系统回收给无关进程', command: 'node /usr/local/bin/vim notes.md', outcomes: ['ok'] as Outcome[], expected: true },
-    { name: 'Electron Helper 无参数回显时不得误判已死', command: '/Applications/GoalLead.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=utility', outcomes: ['ok'] as Outcome[], expected: false },
-    { name: 'Electron Helper 携带 --goallead-agent 与身份 marker 时可安全回收', command: `Electron Helper --type=utility --goallead-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: 'Electron Helper 无参数回显时不得误判已死', command: '/Applications/Wick.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper --type=utility', outcomes: ['ok'] as Outcome[], expected: false },
+    { name: 'Electron Helper 携带 --wick-agent 与身份 marker 时可安全回收', command: `Electron Helper --type=utility --wick-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
+    { name: '跨版本升级残留的旧 Electron Helper 携带历史前缀与身份 marker 时仍可安全回收', command: `Electron Helper --type=utility --${'goallead'}-agent ${marker}`, outcomes: ['ok', 'ESRCH'] as Outcome[], expected: true },
   ];
   for (const scenario of cases) {
     const actual = await recover(scenario.outcomes, scenario.command);

@@ -4,32 +4,41 @@ import { UserError, planSchema, userRequestSchema, type AgentEvent } from '../sr
 import type { AgentRecords } from '../src/storage/agent-store.ts';
 import type { AgentStoredEvent, PeerResult } from '../src/core/agent-contract.ts';
 
+type SessionSlot = { taskId: string; sessionId: string; runId: string };
+
+const SLOTS: SessionSlot[] = [
+  { taskId: 'task-1', sessionId: 'session-1', runId: 'run-1' },
+  { taskId: 'task-2', sessionId: 'session-2', runId: 'run-2' },
+  { taskId: 'home-1', sessionId: 'session-home', runId: 'run-home' },
+];
+
 type Act =
-  | { op: 'request_approval' }
-  | { op: 'answer_approval'; id: string; approved: boolean }
-  | { op: 'request_plan'; change: 'initial' | 'minor' }
-  | { op: 'answer_plan'; id: string; accepted: boolean }
-  | { op: 'request_input' }
-  | { op: 'answer_input'; id: string }
-  | { op: 'cancel_pending' }
-  | { op: 'reject_session' }
-  | { op: 'crash_recover' };
+  | { op: 'request_approval'; slot: number }
+  | { op: 'answer_approval'; slot: number; id: string; approved: boolean }
+  | { op: 'request_plan'; slot: number; change: 'initial' | 'minor' }
+  | { op: 'answer_plan'; slot: number; id: string; accepted: boolean }
+  | { op: 'request_input'; slot: number }
+  | { op: 'answer_input'; slot: number; id: string }
+  | { op: 'cancel_pending'; slot: number }
+  | { op: 'reject_session'; slot: number }
+  | { op: 'crash_recover'; slot: number };
 
 type Reply =
   | { ok: true; op: Act['op']; id?: string }
   | { ok: false; op: Act['op']; status?: number; message: string };
 
 interface Snap {
-  waiting: boolean;
-  paused: boolean;
-  pendingApprovalIds: string[];
-  pendingPlanIds: string[];
-  pendingInputIds: string[];
+  waitingBySession: Record<string, boolean>;
+  pausedBySession: Record<string, boolean>;
+  pendingApprovalIdsBySession: Record<string, string[]>;
+  liveSeqs: number[];
+  liveKeys: string[];
+  monotonicViolations: number;
   settledCounts: Record<string, number>;
   terminalEventCounts: Record<string, number>;
-  approvalIds: string[];
-  planIds: string[];
-  inputIds: string[];
+  approvalIds: Array<{ slot: number; id: string }>;
+  planIds: Array<{ slot: number; id: string }>;
+  inputIds: Array<{ slot: number; id: string }>;
   resumedCount: number;
 }
 
@@ -37,19 +46,17 @@ interface State {
   nextId: number;
 }
 
-const TASK_ID = 'task-1';
-const SESSION_ID = 'session-1';
-const RUN_ID = 'run-1';
-
 class Harness {
   coordinator: InterventionCoordinator;
   events: AgentStoredEvent[] = [];
-  paused = false;
+  paused = new Map<string, boolean>();
   settledCounts: Record<string, number> = {};
-  approvalIds: string[] = [];
-  planIds: string[] = [];
-  inputIds: string[] = [];
+  approvalIds: Array<{ slot: number; id: string }> = [];
+  planIds: Array<{ slot: number; id: string }> = [];
+  inputIds: Array<{ slot: number; id: string }> = [];
   resumedCount = 0;
+  lastMaxSeq = 0;
+  monotonicViolations = 0;
   private idSeq = 0;
 
   private nextUuid(kind: '8001' | '8002' | '8003' | '8004'): string {
@@ -87,9 +94,9 @@ class Harness {
 
     this.coordinator = new InterventionCoordinator({
       agents,
-      active: () => ({
-        pause: () => { this.paused = true; },
-        resume: () => { this.paused = false; },
+      active: sessionId => ({
+        pause: () => { this.paused.set(sessionId, true); },
+        resume: () => { this.paused.set(sessionId, false); },
       }),
       taskTarget: () => {},
       assertWritable: () => {},
@@ -107,9 +114,18 @@ class Harness {
     promise.then(record, record);
   }
 
+  private checkMonotonicNewSeq() {
+    const live = this.coordinator.liveInterventions();
+    const newest = live.at(-1);
+    if (newest) {
+      if (newest.arrivalSeq <= this.lastMaxSeq) this.monotonicViolations += 1;
+      this.lastMaxSeq = Math.max(this.lastMaxSeq, newest.arrivalSeq);
+    }
+  }
+
   async apply(action: Act): Promise<Reply> {
     try {
-      const ctx = { taskId: TASK_ID, sessionId: SESSION_ID, runId: RUN_ID };
+      const ctx = SLOTS[action.slot]!;
       if (action.op === 'request_approval') {
         const id = this.nextUuid('8001');
         const promise = this.coordinator.awaitApproval(ctx, {
@@ -120,13 +136,14 @@ class Harness {
           targetElement: '删除',
           riskReason: '不可逆删除',
         });
-        this.approvalIds.push(id);
+        this.approvalIds.push({ slot: action.slot, id });
         this.track(id, promise);
+        this.checkMonotonicNewSeq();
         return { ok: true, op: action.op, id };
       }
       if (action.op === 'answer_approval') {
         this.coordinator.answerApproval({
-          taskId: TASK_ID, sessionId: SESSION_ID, approvalId: action.id, approved: action.approved,
+          taskId: ctx.taskId, sessionId: ctx.sessionId, approvalId: action.id, approved: action.approved,
         });
         await Promise.resolve();
         return { ok: true, op: action.op, id: action.id };
@@ -144,14 +161,17 @@ class Harness {
           phase: 'proposed',
         });
         const promise = this.coordinator.awaitPlan(ctx, plan);
-        if (action.change !== 'minor') this.planIds.push(id);
+        if (action.change !== 'minor') {
+          this.planIds.push({ slot: action.slot, id });
+          this.checkMonotonicNewSeq();
+        }
         this.track(id, promise);
         await Promise.resolve();
         return { ok: true, op: action.op, id };
       }
       if (action.op === 'answer_plan') {
         this.coordinator.answerPlan({
-          taskId: TASK_ID, sessionId: SESSION_ID, planId: action.id, revision: 1, accepted: action.accepted,
+          taskId: ctx.taskId, sessionId: ctx.sessionId, planId: action.id, revision: 1, accepted: action.accepted,
         });
         await Promise.resolve();
         return { ok: true, op: action.op, id: action.id };
@@ -164,29 +184,30 @@ class Harness {
           prompt: `请输入 ${id}`,
         });
         const promise = this.coordinator.awaitUserInput(ctx, request);
-        this.inputIds.push(id);
+        this.inputIds.push({ slot: action.slot, id });
         this.track(id, promise);
+        this.checkMonotonicNewSeq();
         return { ok: true, op: action.op, id };
       }
       if (action.op === 'answer_input') {
         this.coordinator.answerRequest({
-          taskId: TASK_ID, sessionId: SESSION_ID, requestId: action.id, answer: { text: '已确认' },
+          taskId: ctx.taskId, sessionId: ctx.sessionId, requestId: action.id, answer: { text: '已确认' },
         });
         await Promise.resolve();
         return { ok: true, op: action.op, id: action.id };
       }
       if (action.op === 'cancel_pending') {
-        this.coordinator.cancelPending(SESSION_ID, { reason: 'stopped' });
+        this.coordinator.cancelPending(ctx.sessionId, { reason: 'stopped' });
         await Promise.resolve();
         return { ok: true, op: action.op };
       }
       if (action.op === 'reject_session') {
-        this.coordinator.rejectSession(SESSION_ID, new UserError('stopped'));
+        this.coordinator.rejectSession(ctx.sessionId, new UserError('stopped'));
         await Promise.resolve();
         return { ok: true, op: action.op };
       }
-      this.coordinator.cancelRecoveredPending(SESSION_ID);
-      this.coordinator.cancelRecoveredApprovals(SESSION_ID);
+      this.coordinator.cancelRecoveredPending(ctx.sessionId);
+      this.coordinator.cancelRecoveredApprovals(ctx.sessionId);
       await Promise.resolve();
       return { ok: true, op: action.op };
     } catch (error) {
@@ -203,9 +224,8 @@ class Harness {
   snapshot(): Snap {
     const terminalEventCounts: Record<string, number> = {};
     const seen = new Set<string>();
-    const pendingApprovalIds: string[] = [];
-    const pendingPlanIds: string[] = [];
-    const pendingInputIds: string[] = [];
+    const pendingApprovalIdsBySession: Record<string, string[]> = {};
+    for (const slot of SLOTS) pendingApprovalIdsBySession[slot.sessionId] = [];
 
     for (const event of this.events) {
       if (event.approval && event.approval.phase !== 'requested') {
@@ -228,29 +248,28 @@ class Harness {
         const k = `approval:${event.approval.approvalId}`;
         if (!seen.has(k)) {
           seen.add(k);
-          if (event.approval.phase === 'requested') pendingApprovalIds.push(event.approval.approvalId);
-        }
-      } else if (event.plan) {
-        const k = `plan:${event.plan.planId}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          if (event.plan.phase === 'proposed') pendingPlanIds.push(event.plan.planId);
-        }
-      } else if (event.interaction) {
-        const k = `input:${event.interaction.requestId}`;
-        if (!seen.has(k)) {
-          seen.add(k);
-          if (event.interaction.phase === 'requested') pendingInputIds.push(event.interaction.requestId);
+          if (event.approval.phase === 'requested') {
+            pendingApprovalIdsBySession[event.agentId]?.push(event.approval.approvalId);
+          }
         }
       }
     }
 
+    const waitingBySession: Record<string, boolean> = {};
+    const pausedBySession: Record<string, boolean> = {};
+    for (const slot of SLOTS) {
+      waitingBySession[slot.sessionId] = this.coordinator.isSessionWaiting(slot.sessionId);
+      pausedBySession[slot.sessionId] = this.paused.get(slot.sessionId) ?? false;
+    }
+    const live = this.coordinator.liveInterventions();
+
     return {
-      waiting: this.coordinator.isSessionWaiting(SESSION_ID),
-      paused: this.paused,
-      pendingApprovalIds: pendingApprovalIds.reverse(),
-      pendingPlanIds: pendingPlanIds.reverse(),
-      pendingInputIds: pendingInputIds.reverse(),
+      waitingBySession,
+      pausedBySession,
+      pendingApprovalIdsBySession,
+      liveSeqs: live.map(item => item.arrivalSeq),
+      liveKeys: live.map(item => item.interventionKey),
+      monotonicViolations: this.monotonicViolations,
       settledCounts: { ...this.settledCounts },
       terminalEventCounts,
       approvalIds: [...this.approvalIds],
@@ -269,30 +288,35 @@ const coordinatorHost = host<Harness, Act, Reply, Snap>({
 
 export default test<Act, State, { coordinator: typeof coordinatorHost }>({
   id: 'intervention-coordinator-full',
-  maxSteps: 14,
+  maxSteps: 16,
   concurrency: 2,
   hosts: { coordinator: coordinatorHost },
   state: () => ({ nextId: 0 }),
   choices(w): Choice<Act>[] {
     const snap = w.snapshots.coordinator;
     const list: Choice<Act>[] = [
-      choice<Act>({ op: 'request_approval' }, 2),
-      choice<Act>({ op: 'request_plan', change: 'initial' }, 2),
-      choice<Act>({ op: 'request_plan', change: 'minor' }, 1),
-      choice<Act>({ op: 'request_input' }, 2),
-      choice<Act>({ op: 'cancel_pending' }, 2),
-      choice<Act>({ op: 'reject_session' }, 2),
-      choice<Act>({ op: 'crash_recover' }, 1),
+      choice<Act>({ op: 'request_approval', slot: 0 }, 2),
+      choice<Act>({ op: 'request_approval', slot: 1 }, 2),
+      choice<Act>({ op: 'request_approval', slot: 2 }, 2),
+      choice<Act>({ op: 'request_plan', slot: 0, change: 'initial' }, 2),
+      choice<Act>({ op: 'request_plan', slot: 1, change: 'minor' }, 1),
+      choice<Act>({ op: 'request_input', slot: 1 }, 2),
+      choice<Act>({ op: 'request_input', slot: 2 }, 1),
+      choice<Act>({ op: 'cancel_pending', slot: 0 }, 1),
+      choice<Act>({ op: 'cancel_pending', slot: 1 }, 1),
+      choice<Act>({ op: 'reject_session', slot: 0 }, 1),
+      choice<Act>({ op: 'reject_session', slot: 2 }, 1),
+      choice<Act>({ op: 'crash_recover', slot: 0 }, 1),
     ];
-    for (const target of snap.approvalIds.slice(-2)) {
-      list.push(choice<Act>({ op: 'answer_approval', id: target, approved: true }, 2));
-      list.push(choice<Act>({ op: 'answer_approval', id: target, approved: false }, 1));
+    for (const target of snap.approvalIds.slice(-3)) {
+      list.push(choice<Act>({ op: 'answer_approval', slot: target.slot, id: target.id, approved: true }, 2));
+      list.push(choice<Act>({ op: 'answer_approval', slot: target.slot, id: target.id, approved: false }, 1));
     }
     for (const target of snap.planIds.slice(-2)) {
-      list.push(choice<Act>({ op: 'answer_plan', id: target, accepted: true }, 2));
+      list.push(choice<Act>({ op: 'answer_plan', slot: target.slot, id: target.id, accepted: true }, 2));
     }
     for (const target of snap.inputIds.slice(-2)) {
-      list.push(choice<Act>({ op: 'answer_input', id: target }, 2));
+      list.push(choice<Act>({ op: 'answer_input', slot: target.slot, id: target.id }, 2));
     }
     return list;
   },
@@ -301,9 +325,17 @@ export default test<Act, State, { coordinator: typeof coordinatorHost }>({
   },
   check(w) {
     const snap = w.snapshots.coordinator;
-    expect(snap.paused, 'pause-resume-balanced').toEqual(snap.waiting);
-    if (!snap.waiting) {
-      expect(snap.pendingApprovalIds, 'no-dangling-approvals').toEqual([]);
+    for (const slot of SLOTS) {
+      const waiting = snap.waitingBySession[slot.sessionId] ?? false;
+      const paused = snap.pausedBySession[slot.sessionId] ?? false;
+      expect(paused, `pause-resume-balanced:${slot.sessionId}`).toEqual(waiting);
+      if (!waiting) {
+        expect(snap.pendingApprovalIdsBySession[slot.sessionId], `no-dangling-approvals:${slot.sessionId}`).toEqual([]);
+      }
+    }
+    expect(snap.monotonicViolations, 'monotonic-arrival-seq').toEqual(0);
+    for (let i = 1; i < snap.liveSeqs.length; i += 1) {
+      assert(snap.liveSeqs[i]! > snap.liveSeqs[i - 1]!, 'live-fifo-strictly-ascending', JSON.stringify(snap.liveSeqs));
     }
     for (const [id, count] of Object.entries(snap.settledCounts)) {
       assert(count <= 1, 'no-double-settle', `${id} settled ${count} times`);

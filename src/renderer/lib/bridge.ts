@@ -1,8 +1,8 @@
-import type { AppTheme, GoalLeadApi } from '../../electron/contract.ts';
+import type { AppTheme, WickApi } from '../../electron/contract.ts';
 
-export function getDesktopApi(): GoalLeadApi {
-  if (!window.goallead) throw new Error('桌面服务不可用，请重新启动 WALLA。');
-  return window.goallead;
+export function getDesktopApi(): WickApi {
+  if (!window.wick) throw new Error('桌面服务不可用，请重新启动 Wick。');
+  return window.wick;
 }
 
 export function applyDocumentTheme(theme: AppTheme, reduceMotion: boolean): void {

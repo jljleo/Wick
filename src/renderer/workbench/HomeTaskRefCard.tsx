@@ -20,7 +20,7 @@ export function HomeTaskRefCard({ item, onOpenTask, onPauseTask, onCancelTask, o
           const status = task.status === 'deleted'
             ? { label: '已删除', variant: 'idle' as const }
             : TASK_STATUS_META[task.status];
-          const active = task.status === 'running' || task.status === 'queued';
+          const active = task.status === 'running';
           return (
             <div key={task.taskId} className="flex min-w-0 items-center gap-2">
               <button
@@ -35,9 +35,7 @@ export function HomeTaskRefCard({ item, onOpenTask, onPauseTask, onCancelTask, o
               <Badge variant={status.variant}>{status.label}</Badge>
               {active && (
                 <>
-                  {task.status === 'running' && (
-                    <Button type="button" variant="ghost" size="xs" onClick={() => onPauseTask(task.taskId)}>暂停</Button>
-                  )}
+                  <Button type="button" variant="ghost" size="xs" onClick={() => onPauseTask(task.taskId)}>暂停</Button>
                   <Button type="button" variant="ghost" size="xs" onClick={() => onCancelTask(task.taskId)}>取消</Button>
                 </>
               )}

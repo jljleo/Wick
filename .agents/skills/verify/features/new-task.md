@@ -4,7 +4,7 @@ A first-run user lands in an empty workbench Home conversation, opens the new-ta
 
 ## Sub-features
 
-- `new-task-empty` shows the empty Home state (`WALLA · 专属对话` heading and buddy illustration) with no horizontal overflow.
+- `new-task-empty` shows the empty Home state (`Wick · 专属对话` heading and buddy illustration) with no horizontal overflow.
 - `new-task-open` opens the composer with focus in the task-message field and no separate title field.
 - `new-task-draft` enables the primary send action only after text is entered.
 - `new-task-longdraft` keeps a long CJK draft scrollable inside the composer instead of clipping it.
@@ -12,7 +12,7 @@ A first-run user lands in an empty workbench Home conversation, opens the new-ta
 
 ## How to get to it (user POV)
 
-- In the main workbench window, open the workbench view, then the permanent Home conversation (`WALLA · 专属对话`); on a first run its stream is empty and the `WALLA · 专属对话` heading shows with the buddy illustration (an unconfigured profile instead shows `尚未配置模型`).
+- In the main workbench window, open the workbench view, then the permanent Home conversation (`Wick · 专属对话`); on a first run its stream is empty and the `Wick · 专属对话` heading shows with the buddy illustration (an unconfigured profile instead shows `尚未配置模型`).
 - Choose the create-task entrance (`data-testid=create-task`) to open the composer.
 
 ## Driving it with smoke:ui
@@ -23,7 +23,7 @@ Preconditions:
 - The `onboarding` preset's empty database is in effect (the harness deletes its seeded DB for this preset only).
 - No other smoke run is active (serial macOS rule).
 
-- **Empty state.** Run `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The `WALLA · 专属对话` heading and the `walla-buddy-svg` illustration are visible, the document has no horizontal overflow, and `workbench-empty-dark.png` is captured.
+- **Empty state.** Run `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The `Wick · 专属对话` heading and the `walla-buddy-svg` illustration are visible, the document has no horizontal overflow, and `workbench-empty-dark.png` is captured.
 - **Open composer.** The harness clicks `[data-testid=create-task]`; the `任务消息` textarea appears and is the focused element, and no `任务标题` field exists (`workbench-new-task-dark.png`).
 - **Draft enables send.** Fill the composer with `整理当前页面的重点与行动项`; the `.workbench-primary` button becomes enabled (`workbench-new-task-active-dark.png`). Sending is not driven in this preset — enablement is the observable end state.
 - **File Context entry.** The composer shows `文件`/`文件夹`; the harness stubs only `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, asserts the chip label/`只读` and the remove button inside the viewport, then removes it. No new-task screenshot is taken after the mocked picker (Playwright main-window screenshot can hang); the DOM/viewport assertion is the live proof and RTL covers file-only send.

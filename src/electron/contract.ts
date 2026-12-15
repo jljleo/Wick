@@ -60,6 +60,8 @@ export type VoiceTranscriptDraftEvent = {
   // 自动发送失败后把这次投递的身份交给输入框：原样重试必须复用同一 requestId。
   requestId?: string;
   stagedImageIds?: string[];
+  /** Lightweight browser target retained for composer handoff and send-failed retry. */
+  browserTarget?: BrowserTarget;
 };
 
 export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionWindowState, MainWindowView,
@@ -82,10 +84,13 @@ export type RevealAppDirectoryInput = { kind: 'data' | 'logs' | 'skills' };
 export type BridgeResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } };
 export type RendererDiagnosticEvent = 'renderer.error' | 'renderer.unhandledrejection';
 
-export interface GoalLeadApi {
+export interface WickApi {
   getWorkspace(): Promise<WorkspaceSnapshot>;
   getHome(): Promise<HomeDetail>;
-  sendHomeMessage(input: { text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[] }): Promise<HomeDetail>;
+  sendHomeMessage(input: {
+    text: string; requestId?: string; target?: BrowserTarget;
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
+  }): Promise<HomeDetail>;
   reassignContinuedTask(input: { dispatchId: string }): Promise<{ task: TaskSummary; home: HomeDetail }>;
   getTask(input: { taskId: string }): Promise<TaskDetail>;
   createTask(input: { title: string; model?: PiModelSelection; operationId?: string }): Promise<TaskSummary>;

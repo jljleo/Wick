@@ -124,15 +124,14 @@ test('真实扩展驱动单标签动作并在释放后保留标签', { timeout: 
     const lead = new Workbench({ store, agent: runtime, directory, settings,
       browser: cwd => new BrowserPeerSession(bridge, cwd) });
     try {
-      const task = lead.createTask({ title: '真实桥接动作' });
-      lead.sendTaskMessage({ taskId: task.id, text: '观察并点击' });
-      await lead.wait(task.primarySessionId);
-      assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
-      const event = lead.events(task.id).find(item => item.browserAction?.screenshot);
+      const home = lead.ensureHome();
+      await lead.sendHomeMessage({ text: '观察并点击' });
+      assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
+      const event = lead.events(home.id).find(item => item.browserAction?.screenshot);
       assert.ok(event?.browserAction?.screenshot);
-      assert.match(await lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId,
+      assert.match(await lead.taskScreenshot({ taskId: home.id, sessionId: home.primarySessionId,
         eventId: event.id, path: event.browserAction.screenshot }), /^data:image\/png;base64,/);
-      assert.ok(lead.events(task.id).some(item => item.browserAction?.name === 'click' && item.browserAction.x !== undefined));
+      assert.ok(lead.events(home.id).some(item => item.browserAction?.name === 'click' && item.browserAction.x !== undefined));
       assert.equal(page.isClosed(), false);
     } finally {
       await lead.shutdown();

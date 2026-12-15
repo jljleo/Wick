@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -18,7 +18,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-function configure(fake: FakeGoalLeadBridge) {
+function configure(fake: FakeWickBridge) {
   fake.setAgentState({
     available: true,
     settings: {
@@ -50,13 +50,13 @@ function fileTransfer(files: File[]): DataTransfer {
   } as unknown as DataTransfer;
 }
 
-async function mountWorkbench(fake: FakeGoalLeadBridge, taskId: string | null) {
+async function mountWorkbench(fake: FakeWickBridge, taskId: string | null) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   render(<WorkbenchView selectedTaskId={taskId} onSelectTask={() => {}} onOpenSettings={vi.fn()} />);
 }
 
-async function mountCompanion(fake: FakeGoalLeadBridge) {
+async function mountCompanion(fake: FakeWickBridge) {
   fake.companionState.surface = 'input';
   fake.companionState.drawerOpen = true;
   uninstall = fake.installAsWindowGlobal();
@@ -64,9 +64,9 @@ async function mountCompanion(fake: FakeGoalLeadBridge) {
   render(<CompanionRoot />);
 }
 
-describe('WALLA read-only local file Context', () => {
+describe('Wick read-only local file Context', () => {
   test('任务 Composer 混合拖入图片与本地文件：图片走 ScreenCapability，普通文件成为只读芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '混合投喂' });
     await mountWorkbench(fake, task.id);
@@ -92,7 +92,7 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('文件芯片可独立移除，硬禁路径以 rejected 原因明示', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.blockedFileContextPaths.add('/tmp/.env');
     const task = fake.seedTask({ title: '移除文件' });
@@ -118,10 +118,10 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('Home 发送文件 Context 时把 stagedFileContextIds 原样交给宿主', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake, null);
-    const textarea = await screen.findByLabelText('WALLA 消息');
+    const textarea = await screen.findByLabelText('Wick 消息');
     fireEvent.drop(textarea, {
       dataTransfer: fileTransfer([pathFile('notes.md', '/tmp/notes.md', 'text/markdown')]),
     });
@@ -136,7 +136,7 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('单条消息累计上限 20 项：第二次追加 6 项被拒绝且不产生超限芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake, null);
     const first = Array.from({ length: 15 }, (_, index) => `/tmp/batch-${index}.md`);
@@ -156,7 +156,7 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('清空草稿后迟到的暂存/选择/采纳响应不写回并交还宿主', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake, null);
     const store = useAppStore.getState();
@@ -203,7 +203,7 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('新建任务草稿可暂存文件 Context 并随首次发送透传', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake, null);
     await userEvent.click(screen.getByTestId('create-task'));
@@ -221,10 +221,10 @@ describe('WALLA read-only local file Context', () => {
   });
 
   test('灵动岛抽屉可拖入本地文件并随发送透传', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
-    const drawer = await screen.findByLabelText('WALLA 灵动岛抽屉');
+    const drawer = await screen.findByLabelText('Wick 灵动岛抽屉');
     fireEvent.drop(drawer, {
       dataTransfer: fileTransfer([pathFile('summary.csv', '/tmp/summary.csv', 'text/csv')]),
     });

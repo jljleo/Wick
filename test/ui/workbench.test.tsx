@@ -4,7 +4,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -13,10 +13,10 @@ const at = '2026-01-01T00:00:00.000Z';
 function reviewRun(agentId: string) {
   return { id: crypto.randomUUID(), agentId, senderAgentId: null, status: 'failed' as const, text: '核对', result: null, error: '响应丢失', startedAt: at, finishedAt: at };
 }
-function configure(fake: FakeGoalLeadBridge) {
+function configure(fake: FakeWickBridge) {
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
 }
-function configureCatalog(fake: FakeGoalLeadBridge) {
+function configureCatalog(fake: FakeWickBridge) {
   configure(fake);
   fake.agentState.catalog = [
     { id: 'example', name: '示例供应商', configured: true, authTypes: ['api_key'], models: [
@@ -28,7 +28,7 @@ function configureCatalog(fake: FakeGoalLeadBridge) {
     ] },
   ];
 }
-async function mount(fake: FakeGoalLeadBridge, initial: string | null = null, onOpenSettings = vi.fn()) {
+async function mount(fake: FakeWickBridge, initial: string | null = null, onOpenSettings = vi.fn()) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   function Wrapper() { const [selected, setSelected] = useState(initial); return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={onOpenSettings} />; }
@@ -54,16 +54,16 @@ function seedScopeImage(scope: 'draft' | 'permanent' | 'companion' | `task:${str
   });
 }
 
-describe('WALLA workbench', () => {
+describe('Wick workbench', () => {
   test('左侧栏固定常驻入口、共用状态词典且移除行内模型名', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '失败工作', status: 'failed' });
     await mount(fake, task.id);
 
     const sidebar = screen.getByLabelText('任务列表');
     const main = document.querySelector('.workbench-main');
     expect(sidebar.nextElementSibling).toBe(main);
-    const permanent = within(sidebar).getByRole('button', { name: 'WALLA · 专属对话' });
+    const permanent = within(sidebar).getByRole('button', { name: 'Wick · 专属对话' });
     expect(permanent).not.toHaveAttribute('aria-current');
     expect(within(sidebar).getByRole('button', { name: /失败工作/ })).toHaveTextContent('失败');
     expect(within(sidebar).queryByText('sample')).not.toBeInTheDocument();
@@ -75,7 +75,7 @@ describe('WALLA workbench', () => {
     expect(sidebar).toHaveStyle({ width: '292px' });
 
     await userEvent.click(permanent);
-    expect(await screen.findByLabelText('WALLA 消息')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Wick 消息')).toBeInTheDocument();
     expect(permanent).toHaveAttribute('aria-current', 'page');
     await userEvent.click(screen.getByTestId('create-task'));
     expect(permanent).not.toHaveAttribute('aria-current');
@@ -88,7 +88,7 @@ describe('WALLA workbench', () => {
   });
 
   test('Cmd+N 仅在工作台激活且没有打开弹窗时新建任务', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     uninstall = fake.installAsWindowGlobal();
     await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
     const { rerender } = render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} active={false} />);
@@ -108,7 +108,7 @@ describe('WALLA workbench', () => {
   });
 
   test('P1-A：另起新任务会丢弃上一份草稿的暂存图', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     await userEvent.click(screen.getByTestId('create-task'));
     seedScopeImage('draft', 'img-old', '旧图.png');
@@ -125,7 +125,7 @@ describe('WALLA workbench', () => {
   });
 
   test('P1-A：提交后立刻新建任务不会重复携带已提交的暂存图', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     fake.completeImagesImmediately = false;
     await mount(fake);
     await userEvent.click(screen.getByTestId('create-task'));
@@ -147,9 +147,9 @@ describe('WALLA workbench', () => {
   });
 
   test('输入区区分 Task 实际模型与常驻默认模型', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '专属模型任务' });
-    fake.workspace.tasks[0]!.participants = [{ sessionId: task.primarySessionId, name: 'WALLA', model: { provider: 'example', model: 'task-special-model', thinkingLevel: 'medium' }, status: 'idle', action: '', error: null, skillIds: ['browser-use'], toolIds: ['list_tabs'] }];
+    fake.workspace.tasks[0]!.participants = [{ sessionId: task.primarySessionId, name: 'Wick', model: { provider: 'example', model: 'task-special-model', thinkingLevel: 'medium' }, status: 'idle', action: '', error: null, skillIds: ['browser-use'], toolIds: ['list_tabs'] }];
     await mount(fake, task.id);
     await waitFor(() => expect(screen.getAllByText('task-special-model')).toHaveLength(2));
     await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
@@ -157,23 +157,107 @@ describe('WALLA workbench', () => {
     expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
   });
 
-  test('S08-4：工作台同步中 Home 仍可发送', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+  test('S08-4：后台任务运行并同步工作台时 Home 仍可发送', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
-    fake.workspace.busy = true;
+    fake.seedTask({ title: '后台运行任务', status: 'running' });
     await act(async () => { await useAppStore.getState().refreshWorkspace(); });
-    const input = screen.getByLabelText('WALLA 消息');
+    expect(useAppStore.getState().workspace?.tasks.filter(task => task.status === 'running')).toHaveLength(1);
+    const input = screen.getByLabelText('Wick 消息');
     await userEvent.type(input, '同步期间发送');
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     expect(input).toHaveValue('');
   });
 
+  test('Home 可选择浏览器标签并随消息发送，交接后仍保留同一目标', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    fake.browserTree.browsers = [{
+      browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
+      tabs: [{ tabId: 8, windowId: 1, title: '示例页', url: 'https://example.com/', active: true, pinned: false, debuggerAttached: false }],
+    }];
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 示例页/ }));
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '读取这个标签页');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
+      text: '读取这个标签页', target: { browserId: 'chrome-1', tabId: 8 },
+    });
+
+    await act(async () => {
+      fake.emitCompanionEvent({
+        kind: 'navigate', view: 'workbench',
+        handoff: { text: '继续看交接标签', taskId: null, target: { browserId: 'chrome-1', tabId: 8 } },
+      });
+    });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendHomeMessage')[1]?.[0]).toMatchObject({
+      text: '继续看交接标签', target: { browserId: 'chrome-1', tabId: 8 },
+    });
+  });
+
+  test('Home 语音捕获与失败重试都保留浏览器目标和请求身份', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    fake.browserTree.browsers = [{
+      browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
+      tabs: [{ tabId: 8, windowId: 1, title: '示例页', url: 'https://example.com/', active: true, pinned: false, debuggerAttached: false }],
+    }];
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 示例页/ }));
+    await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
+    expect(fake.recordCalls('startVoiceCapture').at(-1)?.[0]).toMatchObject({
+      target: { kind: 'home' }, browserTarget: { browserId: 'chrome-1', tabId: 8 },
+    });
+
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '失败后继续读取');
+    fake.setNextCallError('sendHomeMessage', { code: 'INTERNAL_ERROR', message: '模拟网络中断' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(2));
+    const [first, second] = fake.recordCalls('sendHomeMessage');
+    expect(first?.[0]).toMatchObject({ target: { browserId: 'chrome-1', tabId: 8 } });
+    expect(second?.[0]).toMatchObject({ target: { browserId: 'chrome-1', tabId: 8 } });
+    expect(second?.[0]).toMatchObject({ requestId: (first?.[0] as { requestId: string }).requestId });
+  });
+
+  test('Home 已有标签时，交接不同标签必须确认且可保留原目标', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    fake.browserTree.browsers = [{
+      browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
+      tabs: [
+        { tabId: 8, windowId: 1, title: '当前页', url: 'https://example.com/current', active: true, pinned: false, debuggerAttached: false },
+        { tabId: 9, windowId: 1, title: '另一页', url: 'https://example.com/other', active: false, pinned: false, debuggerAttached: false },
+      ],
+    }];
+    await mount(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 当前页/ }));
+    await act(async () => {
+      fake.emitCompanionEvent({
+        kind: 'navigate', view: 'workbench',
+        handoff: { text: '', taskId: null, target: { browserId: 'chrome-1', tabId: 9 } },
+      });
+    });
+    expect(await screen.findByRole('region', { name: '伴侣草稿待确认' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '保留当前草稿' }));
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '继续使用当前标签');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
+      target: { browserId: 'chrome-1', tabId: 8 },
+    });
+  });
+
   test('历史 Task 不混排进常驻流，可从左栏进入完整对话', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '工作报告', status: 'failed' });
     const detail = await fake.getTask({ taskId: task.id });
-    const message = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+    const message = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
     detail.messages.push({ ...message, id: crypto.randomUUID(), role: 'user', text: '请核对第二区域' }, { ...message, id: crypto.randomUUID(), role: 'assistant', text: '已核对完成' });
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake);
@@ -188,7 +272,7 @@ describe('WALLA workbench', () => {
   });
 
   test('常驻流不预载历史执行和截图，Task 详情仍可查看 Artifact', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '正在整理', status: 'running' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '已收集资料', exitCode: 0,
@@ -206,7 +290,7 @@ describe('WALLA workbench', () => {
   });
 
   test('shows unlimited tasks, search, archived filter and FIFO queue navigation', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     for (let i = 0; i < 6; i++) fake.seedTask({ title: `Task ${i}` });
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);
     const blocked = fake.seedTask({ title: '等待核对', primarySessionId: sessionId, latestRun: run, browserOutcomeUncertain: true, updatedAt: at });
@@ -226,21 +310,21 @@ describe('WALLA workbench', () => {
   });
 
   test('冷启动侧栏可按未打开任务的正文搜索', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '正文任务', status: 'succeeded' });
     const detail = await fake.getTask({ taskId: task.id });
-    detail.messages.push({ id: crypto.randomUUID(), role: 'assistant', text: '独特的正文短语', at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
+    detail.messages.push({ id: crypto.randomUUID(), role: 'assistant', text: '独特的正文短语', at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null });
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake);
     await userEvent.type(screen.getByLabelText('搜索任务'), '独特的正文短语');
     expect(await screen.findByRole('button', { name: /正文任务/ })).toBeInTheDocument();
   });
 
-  test('空态使用 WALLA 品牌并保持安静聚焦', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+  test('空态使用 Wick 品牌并保持安静聚焦', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     expect(screen.getByTestId('walla-buddy-svg')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'WALLA · 专属对话' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Wick · 专属对话' })).toBeInTheDocument();
     expect(screen.queryByText('把笔记或会议纪要整理成摘要与行动项')).not.toBeInTheDocument();
     expect(screen.queryByText('比较多个网页中的方案、价格与结论')).not.toBeInTheDocument();
     expect(screen.queryByText('把目标拆成步骤、优先级与检查清单')).not.toBeInTheDocument();
@@ -248,7 +332,7 @@ describe('WALLA workbench', () => {
   });
 
   test('onboarding navigates to model settings and draft-first creation waits for submit', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     for (let i = 0; i < 6; i++) fake.seedTask({ title: `任务 ${i}` });
     const { onOpenSettings } = await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '配置模型' }));
@@ -268,7 +352,7 @@ describe('WALLA workbench', () => {
   });
 
   test('新 Task 空白提交不落库，发送失败保留草稿和请求身份', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     await userEvent.click(screen.getByTestId('create-task'));
     const input = screen.getByLabelText('任务消息');
@@ -277,7 +361,7 @@ describe('WALLA workbench', () => {
     expect(fake.recordCalls('createTask')).toHaveLength(0);
 
     fireEvent.change(input, { target: { value: '保留这条新任务草稿' } });
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_500', message: '发送失败' });
+    fake.setNextCallError('sendTaskMessage', { code: 'WICK_500', message: '发送失败' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
     expect(input).toHaveValue('保留这条新任务草稿');
@@ -291,12 +375,12 @@ describe('WALLA workbench', () => {
   });
 
   test('新任务首发失败后编辑正文，重试复用已创建任务', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     await userEvent.click(screen.getByTestId('create-task'));
     const input = screen.getByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '原始标题' } });
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_500', message: '发送失败' });
+    fake.setNextCallError('sendTaskMessage', { code: 'WICK_500', message: '发送失败' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
     expect(fake.recordCalls('createTask')).toHaveLength(1);
@@ -313,7 +397,7 @@ describe('WALLA workbench', () => {
   });
 
   test('rename validates and trims; deletion requires confirmation and retains usage notice', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '原始标题' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '原始标题' });
     await mount(fake, task.id);
     const title = await screen.findByLabelText('任务标题');
     fireEvent.change(title, { target: { value: '  ' } }); fireEvent.blur(title);
@@ -333,11 +417,11 @@ describe('WALLA workbench', () => {
   });
 
   test('plan and input decisions invoke exact methods and disappear on refresh', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID(); const requestId = crypto.randomUUID();
     const task = fake.seedTask({ pending: [
-      { sessionId, agentName: 'WALLA', request: null, plan: { planId, revision: 1, change: 'initial', summary: '计划摘要', details: '计划详情', reason: '原因', basis: '依据', phase: 'proposed' } },
-      { sessionId, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId, prompt: '请补充信息', options: [] } },
+      { sessionId, agentName: 'Wick', request: null, plan: { planId, revision: 1, change: 'initial', summary: '计划摘要', details: '计划详情', reason: '原因', basis: '依据', phase: 'proposed' } },
+      { sessionId, agentName: 'Wick', plan: null, request: { kind: 'input', requestId, prompt: '请补充信息', options: [] } },
     ] });
     await mount(fake, task.id);
     expect(screen.getByText('计划详情')).toBeInTheDocument();
@@ -353,7 +437,7 @@ describe('WALLA workbench', () => {
   });
 
   test('review blocks send until confirmed, while historical uncertain flag remains true', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);
     const task = fake.seedTask({ title: '核对结果', primarySessionId: sessionId, latestRun: run, browserOutcomeUncertain: true });
     await mount(fake, task.id);
@@ -372,7 +456,7 @@ describe('WALLA workbench', () => {
   });
 
   test('screenshot gallery opens preview and isolates rejected images', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '截图任务' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '截图任务' });
     const detail = await fake.getTask({ taskId: task.id });
     const makeEvent = (id: number, path: string) => ({ id, agentId: task.primarySessionId, runId: null, at,
       kind: 'change' as const, text: '截图', exitCode: 0,
@@ -380,7 +464,7 @@ describe('WALLA workbench', () => {
     detail.events = [makeEvent(1, 'missing.png'), makeEvent(2, 'good.png')];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
-    fake.setNextCallError('getTaskScreenshot', { code: 'GOALLEAD_403', message: '禁止访问' });
+    fake.setNextCallError('getTaskScreenshot', { code: 'WICK_403', message: '禁止访问' });
     await mount(fake, task.id);
     await userEvent.click(await screen.findByText('已执行 2 步 · 含 2 张截图'));
     expect(await screen.findByText('截图不可用')).toBeInTheDocument();
@@ -391,7 +475,7 @@ describe('WALLA workbench', () => {
   });
 
   test('paused intervention rejects over-limit content and running exposes pause and stop', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const paused = fake.seedTask({ title: '暂停任务', status: 'paused', paused: true });
+    const fake = new FakeWickBridge(); configure(fake); const paused = fake.seedTask({ title: '暂停任务', status: 'paused', paused: true });
     await mount(fake, paused.id);
     const input = await screen.findByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '字'.repeat(4001) } });
@@ -401,7 +485,7 @@ describe('WALLA workbench', () => {
   });
 
   test('running pause control calls pauseTask', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '执行中', status: 'running' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '执行中', status: 'running' });
     await mount(fake, task.id);
     await screen.findByLabelText('任务消息');
     await userEvent.click(screen.getByRole('button', { name: '暂停' }));
@@ -410,7 +494,7 @@ describe('WALLA workbench', () => {
 
   for (const result of ['applied', 'not-applied', 'ambiguous'] as const) {
     test(`lost response ${result} reconciles without silently resending`, async () => {
-      const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '恢复提交' });
+      const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '恢复提交' });
       fake.submission = result;
       fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '连接中断' });
       await mount(fake, task.id);
@@ -424,48 +508,26 @@ describe('WALLA workbench', () => {
     });
   }
 
-  test('busy response retains draft after navigating to active task and back', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const running = fake.seedTask({ title: '正在执行的任务', status: 'running' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
+  test('D1 并发模式：409 冲突直接透传宿主错误并保留草稿，不把其他运行/等待任务当成阻塞源', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    fake.seedTask({ title: '其他正在执行的任务', status: 'running' });
+    fake.seedTask({ title: '其他等待处理的任务', status: 'waiting' });
+    const task = fake.seedTask({ title: '当前任务' });
     await mount(fake, task.id);
+    fake.setNextCallError('sendTaskMessage', { code: 'WICK_409', message: '该任务正在执行中，请稍候。' });
     const input = await screen.findByLabelText('任务消息');
     await userEvent.type(input, '不能丢的草稿');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('正在执行的任务');
-    expect(input).toHaveValue('不能丢的草稿');
-    await userEvent.click(screen.getByRole('button', { name: '查看正在执行的任务' }));
-    expect(await screen.findByLabelText('任务标题')).toHaveValue(running.title);
-    await userEvent.click(screen.getByRole('button', { name: /稍后执行/ }));
-    expect(await screen.findByLabelText('任务消息')).toHaveValue('不能丢的草稿');
-  });
-
-  test('忙碌跳转不会暴露常驻对话任务', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const home = fake.seedTask({ title: '常驻对话', status: 'running' });
-    const task = fake.seedTask({ title: '工作任务' });
-    fake.companionState.homeTaskId = home.id; fake.workspace.busy = true; fake.rejectWhenBusy = true;
-    await mount(fake, task.id);
-    await userEvent.type(await screen.findByLabelText('任务消息'), '继续');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).not.toHaveTextContent('常驻对话');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('该任务正在执行中，请稍候。');
+    expect(alert).not.toHaveTextContent('其他正在执行的任务');
+    expect(alert).not.toHaveTextContent('其他等待处理的任务');
     expect(screen.queryByRole('button', { name: '查看正在执行的任务' })).not.toBeInTheDocument();
-  });
-
-  test('busy response links to a waiting task', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
-    const waiting = fake.seedTask({ title: '等待处理的任务', status: 'waiting' });
-    const task = fake.seedTask({ title: '稍后执行' }); fake.workspace.busy = true; fake.rejectWhenBusy = true;
-    await mount(fake, task.id);
-    await userEvent.type(await screen.findByLabelText('任务消息'), '保留草稿');
-    await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(waiting.title);
-    await userEvent.click(screen.getByRole('button', { name: '查看正在执行的任务' }));
-    expect(await screen.findByLabelText('任务标题')).toHaveValue(waiting.title);
+    expect(input).toHaveValue('不能丢的草稿');
   });
 
   test('running stop control calls cancelTask', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '执行中', status: 'running' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '执行中', status: 'running' });
     await mount(fake, task.id);
     await screen.findByLabelText('任务消息');
     await userEvent.click(screen.getByRole('button', { name: '停止' }));
@@ -473,7 +535,7 @@ describe('WALLA workbench', () => {
   });
 
   test('archived task can be restored but cannot send before restoration', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '已归档', archivedAt: at });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '已归档', archivedAt: at });
     await mount(fake, task.id);
     expect(await screen.findByText('恢复归档后可继续')).toBeInTheDocument();
     expect(await screen.findByLabelText('任务消息')).toBeDisabled();
@@ -484,7 +546,7 @@ describe('WALLA workbench', () => {
   });
 
   test('normal sends reject whitespace and overlong content', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '验证长度' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '验证长度' });
     await mount(fake, task.id);
     const input = await screen.findByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '  ' } });
@@ -498,7 +560,7 @@ describe('WALLA workbench', () => {
   });
 
   test('Composer 超过 80% 才显示计数，并按内容增高后限制滚动', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '输入体验' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '输入体验' });
     await mount(fake, task.id);
     const input = await screen.findByLabelText('任务消息');
     let scrollHeight = 40;
@@ -521,10 +583,10 @@ describe('WALLA workbench', () => {
   });
 
   test('未配置模型时设置入口优先于 Intervention 主操作', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID();
     const task = fake.seedTask({ pending: [
-      { sessionId, agentName: 'WALLA', request: null, plan: { planId, revision: 1, change: 'initial', summary: '待批准方案', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } },
+      { sessionId, agentName: 'Wick', request: null, plan: { planId, revision: 1, change: 'initial', summary: '待批准方案', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } },
     ] });
     await mount(fake, task.id);
     expect(screen.getByRole('button', { name: '配置模型' })).toHaveClass('bg-[var(--accent-solid)]');
@@ -533,9 +595,9 @@ describe('WALLA workbench', () => {
   });
 
   test('高危审批在工作台展示目标与风险，批准不再提供永久免批', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const approvalId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', request: null, plan: null,
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', request: null, plan: null,
       approval: { approvalId, phase: 'requested', capability: 'desktop_click', actionSummary: '点击「发送」',
         targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单' } }] });
     await mount(fake, task.id);
@@ -552,9 +614,9 @@ describe('WALLA workbench', () => {
   });
 
   test('Folder Grant 审批在工作台展示详情与告警，并透传长期授权范围', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const approvalId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', request: null, plan: null,
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', request: null, plan: null,
       approval: { approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/项目',
         targetApp: 'Finder', riskReason: '需要写入用户目录',
         detailLines: ['路径：~/Documents/项目', '可写范围：项目目录及其子目录'],
@@ -572,11 +634,11 @@ describe('WALLA workbench', () => {
   });
 
   test('a rejected plan and an option answer preserve exact identities', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const planId = crypto.randomUUID(); const requestId = crypto.randomUUID();
     const task = fake.seedTask({ pending: [
-      { sessionId, agentName: 'WALLA', request: null, plan: { planId, revision: 3, change: 'material', summary: '待选方案', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } },
-      { sessionId, agentName: 'WALLA', plan: null, request: { kind: 'choice', requestId, prompt: '请选择', options: [{ id: 'a', label: '选项甲' }, { id: 'b', label: '选项乙' }] } },
+      { sessionId, agentName: 'Wick', request: null, plan: { planId, revision: 3, change: 'material', summary: '待选方案', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } },
+      { sessionId, agentName: 'Wick', plan: null, request: { kind: 'choice', requestId, prompt: '请选择', options: [{ id: 'a', label: '选项甲' }, { id: 'b', label: '选项乙' }] } },
     ] });
     await mount(fake, task.id);
     await userEvent.click(screen.getByRole('button', { name: '暂不采用' }));
@@ -587,7 +649,7 @@ describe('WALLA workbench', () => {
   });
 
   test('a corrupt screenshot becomes an individual error without crashing', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ title: '损坏截图' });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '损坏截图' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '截图', exitCode: 0,
       browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'bad.png' } }];
@@ -602,9 +664,9 @@ describe('WALLA workbench', () => {
 
 
   test('empty permanent state has no starter cards or duplicate browser entry, while new draft still opens', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
-    expect(screen.getByRole('heading', { name: 'WALLA · 专属对话' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Wick · 专属对话' })).toBeInTheDocument();
     expect(screen.queryByText('整理信息')).not.toBeInTheDocument();
     expect(screen.queryByText('调研网页')).not.toBeInTheDocument();
     expect(screen.queryByText('梳理计划')).not.toBeInTheDocument();
@@ -616,7 +678,7 @@ describe('WALLA workbench', () => {
   });
 
   test('任务详情输入区切换模型携带当前 taskId', async () => {
-    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+    const fake = new FakeWickBridge(); configureCatalog(fake);
     const task = fake.seedTask({ title: '任务级模型' });
     await mount(fake, task.id);
     await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
@@ -630,7 +692,7 @@ describe('WALLA workbench', () => {
   });
 
   test('P2：模型选择器支持方向键在选项间移动', async () => {
-    const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+    const fake = new FakeWickBridge(); configureCatalog(fake);
     const task = fake.seedTask({ title: '键盘模型' });
     await mount(fake, task.id);
     await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
@@ -653,8 +715,8 @@ describe('WALLA workbench', () => {
   });
 
   test('pending input blocks normal sending until the user answers', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId, prompt: '补充内容', options: [] } }] });
+    const fake = new FakeWickBridge(); configure(fake); const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', plan: null, request: { kind: 'input', requestId, prompt: '补充内容', options: [] } }] });
     await mount(fake, task.id);
     expect(await screen.findByText('请先处理上方待办。')).toBeInTheDocument();
     expect(await screen.findByLabelText('任务消息')).toBeDisabled();
@@ -665,7 +727,7 @@ describe('WALLA workbench', () => {
 
 
   test('reviewed historical uncertainty does not re-block a task', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID(); const run = reviewRun(sessionId);
     const task = fake.seedTask({ primarySessionId: sessionId, latestRun: run, browserOutcomeUncertain: true, browserOutcomeReviewedRunId: run.id });
     await mount(fake, task.id);
@@ -675,7 +737,7 @@ describe('WALLA workbench', () => {
   });
 
   test('paused intervention sends with a unique request identity', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({ status: 'paused', paused: true });
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ status: 'paused', paused: true });
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '调整方向');
     await userEvent.click(screen.getByRole('button', { name: '发送介入指令' }));
@@ -683,7 +745,7 @@ describe('WALLA workbench', () => {
   });
 
   test('manual retry after an unconfirmed send uses the same request identity', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const task = fake.seedTask({});
+    const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({});
     fake.submission = 'not-applied'; fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '响应丢失' });
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '重试内容');
@@ -695,15 +757,15 @@ describe('WALLA workbench', () => {
   });
 
   test('confirmation requests can be declined without submitting empty answers', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake); const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', plan: null, request: { kind: 'confirmation', requestId, prompt: '是否继续', options: [] } }] });
+    const fake = new FakeWickBridge(); configure(fake); const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', plan: null, request: { kind: 'confirmation', requestId, prompt: '是否继续', options: [] } }] });
     await mount(fake, task.id);
     await userEvent.click(screen.getByRole('button', { name: '暂不确认' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: task.id, sessionId, requestId, answer: { confirmed: false } }]));
   });
 
   test('localized execution trace renders Chinese labels and archived view hides active alerts', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID();
     fake.seedTask({ title: '活跃待办', primarySessionId: sessionId, latestRun: reviewRun(sessionId), browserOutcomeUncertain: true });
     const archivedTask = fake.seedTask({ title: '历史执行', archivedAt: at });
@@ -721,7 +783,7 @@ describe('WALLA workbench', () => {
   });
 
   test('companion handoff routes draft to explicit target taskId without overwriting active task draft', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
     const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
     await mount(fake, taskA.id);
@@ -746,13 +808,13 @@ describe('WALLA workbench', () => {
   });
 
   test('伴侣纯文本交接重建常驻草稿', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const home = fake.workspace.home!;
     await mount(fake);
     act(() => fake.emitCompanionEvent({
       kind: 'navigate', view: 'workbench', handoff: { text: '只交接这一条文字', taskId: null },
     }));
-    expect(await screen.findByLabelText('WALLA 消息')).toHaveValue('只交接这一条文字');
+    expect(await screen.findByLabelText('Wick 消息')).toHaveValue('只交接这一条文字');
     await userEvent.click(screen.getByRole('button', { name: /^发送$/ }));
     await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({ text: '只交接这一条文字' });
@@ -760,7 +822,7 @@ describe('WALLA workbench', () => {
   });
 
   test('P1-B：伴侣“新建独立任务”交接打开新任务输入框，不覆盖当前任务草稿', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '原任务', status: 'succeeded' });
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '原任务草稿');
@@ -782,7 +844,7 @@ describe('WALLA workbench', () => {
   });
 
   test('伴侣 handoff 把已暂存文件 Context 也 adopt 到目标草稿', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     const staged = await fake.stageFileContext({ scope: 'companion', paths: ['/tmp/handoff-notes.md'] });
     const fileId = staged.items[0]!.id;
@@ -801,7 +863,7 @@ describe('WALLA workbench', () => {
   });
 
   test('P1-B：伴侣空草稿选择新建任务时打开空白新任务输入框', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     act(() => fake.emitCompanionEvent({
       kind: 'navigate', view: 'workbench',
@@ -814,9 +876,9 @@ describe('WALLA workbench', () => {
   });
 
   test('P1-C：常驻已有草稿时伴侣交接先确认，保留与替换都不丢文字和附件', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
-    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '我自己的草稿' } });
+    fireEvent.change(screen.getByLabelText('Wick 消息'), { target: { value: '我自己的草稿' } });
     seedScopeImage('permanent', 'img-mine', '我的图.png');
     expect(await screen.findByLabelText('预览图片 我的图.png')).toBeInTheDocument();
 
@@ -829,7 +891,7 @@ describe('WALLA workbench', () => {
 
     const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
     expect(within(banner).getByText(/岛上的草稿/)).toBeInTheDocument();
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('我自己的草稿');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('我自己的草稿');
     expect(screen.getByLabelText('预览图片 我的图.png')).toBeInTheDocument();
     expect(fake.recordCalls('adoptStagedImages')).toHaveLength(0);
     expect(fake.recordCalls('acknowledgeCompanionHandoff')).toHaveLength(0);
@@ -838,7 +900,7 @@ describe('WALLA workbench', () => {
     await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
       { handoffId: firstHandoffId, ok: false },
     ]));
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('我自己的草稿');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('我自己的草稿');
     expect(screen.getByLabelText('预览图片 我的图.png')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).not.toBeInTheDocument();
 
@@ -855,15 +917,15 @@ describe('WALLA workbench', () => {
     await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
       { handoffId: secondHandoffId, ok: true },
     ]));
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('第二次交接');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('第二次交接');
     expect(screen.getByLabelText('预览图片 第二张交接图.png')).toBeInTheDocument();
     expect(screen.queryByLabelText('预览图片 我的图.png')).not.toBeInTheDocument();
   });
 
   test('P1-C：已有文字时仅附件交接也要先确认，替换才清空文字并换图', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
-    fireEvent.change(screen.getByLabelText('WALLA 消息'), { target: { value: '不能丢的文字' } });
+    fireEvent.change(screen.getByLabelText('Wick 消息'), { target: { value: '不能丢的文字' } });
     seedScopeImage('permanent', 'img-mine', '我的图.png');
     expect(await screen.findByLabelText('预览图片 我的图.png')).toBeInTheDocument();
 
@@ -876,7 +938,7 @@ describe('WALLA workbench', () => {
 
     const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
     expect(within(banner).getByText('含 1 个附件')).toBeInTheDocument();
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('不能丢的文字');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('不能丢的文字');
     expect(fake.recordCalls('adoptStagedImages')).toHaveLength(0);
 
     await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
@@ -886,12 +948,12 @@ describe('WALLA workbench', () => {
     await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
       { handoffId, ok: true },
     ]));
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('');
     expect(screen.getByLabelText('预览图片 只有图.png')).toBeInTheDocument();
   });
 
   test('P1-C：新的交接到来时旧确认项自动放弃且不残留', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
     const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
     await mount(fake, taskA.id);
@@ -922,7 +984,7 @@ describe('WALLA workbench', () => {
   });
 
   test('ArtifactGallery preserves in-flight screenshot load when newer screenshots arrive', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '截图并发任务', status: 'running' });
     const event1 = {
       id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change' as const, text: '首张截图', exitCode: 0,
@@ -968,7 +1030,7 @@ describe('WALLA workbench', () => {
   });
 
   test('TaskSidebar 行快捷菜单支持重命名、归档与确认删除', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '旧名称任务', status: 'succeeded' });
     await mount(fake);
 
@@ -994,9 +1056,9 @@ describe('WALLA workbench', () => {
   });
 
   test('TaskDetail 手动展开 55 条执行记录保留阅读位置，新消息仅在贴底时自动跟随', async () => {
-    const fake = new FakeGoalLeadBridge(); configure(fake);
+    const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '长执行记录任务', status: 'succeeded' });
-    const messageMeta = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null };
+    const messageMeta = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
     const messages = [
       { ...messageMeta, id: crypto.randomUUID(), role: 'user' as const, text: '请执行多步检查' },
       { ...messageMeta, id: crypto.randomUUID(), role: 'assistant' as const, text: '已完成全部检查项。' },
@@ -1086,7 +1148,7 @@ describe('WALLA workbench', () => {
 });
 
 test('纯文本伴侣交接不会清空已暂存的截图', async () => {
-  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const fake = new FakeWickBridge(); configure(fake);
   const task = fake.seedTask({ title: '交接任务' });
   await mount(fake, task.id);
 
@@ -1103,7 +1165,7 @@ test('纯文本伴侣交接不会清空已暂存的截图', async () => {
 });
 
 test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId 对账，换图也不串号', async () => {
-  const fake = new FakeGoalLeadBridge(); configureCatalog(fake);
+  const fake = new FakeWickBridge(); configureCatalog(fake);
   fake.agentState.settings.agent = { provider: 'example', model: 'vision-model', thinkingLevel: 'medium' };
   await mount(fake);
   await userEvent.click(screen.getByTestId('create-task'));
@@ -1119,7 +1181,7 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
     });
   });
 
-  const sent: Parameters<FakeGoalLeadBridge['sendTaskMessage']>[0][] = [];
+  const sent: Parameters<FakeWickBridge['sendTaskMessage']>[0][] = [];
   const original = fake.sendTaskMessage.bind(fake);
   fake.sendTaskMessage = async (input) => {
     sent.push(input);
@@ -1144,7 +1206,7 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
 });
 
 test('建任务期间草稿被同文交接替换时，旧 taskId 不得并进新草稿', async () => {
-  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const fake = new FakeWickBridge(); configure(fake);
   await mount(fake);
   await userEvent.click(screen.getByTestId('create-task'));
 
@@ -1181,26 +1243,33 @@ test('建任务期间草稿被同文交接替换时，旧 taskId 不得并进新
   expect(sends[1]?.[0].taskId).not.toBe(sends[0]?.[0].taskId);
 });
 
-test('后台有任务运行时，工作台新建草稿仍可提交并进入队列', async () => {
-  const fake = new FakeGoalLeadBridge(); configure(fake);
-  fake.seedTask({ title: '运行中的后台任务', status: 'running' });
+test('后台有任务运行时，工作台新建草稿仍可并发提交并进入运行态', async () => {
+  const fake = new FakeWickBridge(); configure(fake);
+  const running = fake.seedTask({ title: '运行中的后台任务', status: 'running' });
   await mount(fake);
-  expect(useAppStore.getState().workspace?.busy).toBe(true);
+  expect(useAppStore.getState().workspace?.tasks.filter(task => task.status === 'running').map(task => task.id)).toEqual([running.id]);
 
   await userEvent.click(screen.getByTestId('create-task'));
-  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '排队执行的新草稿任务' } });
+  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '并发执行的新草稿任务' } });
   const sendButton = screen.getByRole('button', { name: '发送' });
   expect(sendButton).not.toBeDisabled();
   await userEvent.click(sendButton);
 
   await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
   await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '排队执行的新草稿任务' });
-  await waitFor(() => expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '排队执行的新草稿任务')?.status).toBe('queued'));
+  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '并发执行的新草稿任务' });
+  await waitFor(() => {
+    const runningIds = useAppStore.getState().workspace?.tasks
+      .filter(item => item.status === 'running')
+      .map(item => item.id) ?? [];
+    expect(runningIds).toHaveLength(2);
+    expect(runningIds).toContain(running.id);
+    expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '并发执行的新草稿任务')?.status).toBe('running');
+  });
 });
 
 test('C07-2 工作台只上报当前查看的任务，窗口聚焦与卸载都按逐条已读处理', async () => {
-  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const fake = new FakeWickBridge(); configure(fake);
   const taskA = fake.seedTask({ title: '任务 A', status: 'succeeded' });
   const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
   uninstall = fake.installAsWindowGlobal();

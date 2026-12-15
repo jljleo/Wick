@@ -8,7 +8,7 @@ import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import type { VoiceTranscriptDraftEvent } from '../../src/electron/contract.ts';
 import type { VoiceStateSnapshot } from '../../src/voice/voice-contract.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -22,30 +22,30 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function boot(fake: FakeGoalLeadBridge) {
+async function boot(fake: FakeWickBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
 }
 
-async function setVoice(fake: FakeGoalLeadBridge, patch: Partial<VoiceStateSnapshot>) {
+async function setVoice(fake: FakeWickBridge, patch: Partial<VoiceStateSnapshot>) {
   await act(async () => {
     (fake as unknown as { patchVoiceState(next: Partial<VoiceStateSnapshot>): void }).patchVoiceState(patch);
   });
 }
 
 let draftSeq = 0;
-async function emitDraft(fake: FakeGoalLeadBridge, draft: Omit<VoiceTranscriptDraftEvent, 'draftId'>) {
+async function emitDraft(fake: FakeWickBridge, draft: Omit<VoiceTranscriptDraftEvent, 'draftId'>) {
   await act(async () => { fake.emitVoiceDraft({ draftId: `draft-${++draftSeq}`, ...draft }); });
 }
 
-function configure(fake: FakeGoalLeadBridge) {
+function configure(fake: FakeWickBridge) {
   fake.setAgentState({
     available: true,
     settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 },
   });
 }
 
-async function mountCompanion(fake: FakeGoalLeadBridge) {
+async function mountCompanion(fake: FakeWickBridge) {
   if (fake.companionState.surface === 'idle') {
     fake.companionState.surface = 'input';
     fake.companionState.drawerOpen = true;
@@ -54,7 +54,7 @@ async function mountCompanion(fake: FakeGoalLeadBridge) {
   render(<CompanionRoot />);
 }
 
-async function mountWorkbench(fake: FakeGoalLeadBridge, initial: string | null = null) {
+async function mountWorkbench(fake: FakeWickBridge, initial: string | null = null) {
   await boot(fake);
   function Wrapper() {
     const [selected, setSelected] = useState(initial);
@@ -70,7 +70,7 @@ function barHeights(): string[] {
 
 describe('island voice listening surface', () => {
   test('notch form keeps the hardware safe zone centred between symmetric wings', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await setVoice(fake, { phase: 'listening', partialTranscript: '明天下午三点' });
     render(<IslandVoiceListening form="notch" reduceMotion={false} />);
@@ -91,7 +91,7 @@ describe('island voice listening surface', () => {
   });
 
   test('pill form hides the safe zone and keeps the compact bar', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await setVoice(fake, { phase: 'starting' });
     render(<IslandVoiceListening form="pill" reduceMotion={false} />);
@@ -102,7 +102,7 @@ describe('island voice listening surface', () => {
   });
 
   test('waveform bars follow audioLevel and freeze when reduced motion or transcribing', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await setVoice(fake, { phase: 'listening', audioLevel: 0.9 });
     render(<IslandVoiceListening form="notch" reduceMotion={false} />);
@@ -128,7 +128,7 @@ describe('island voice listening surface', () => {
   });
 
   test('submit and cancel wings call the capture controls and Esc cancels immediately', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await setVoice(fake, { phase: 'listening' });
     render(<IslandVoiceListening form="notch" reduceMotion />);
@@ -151,7 +151,7 @@ describe('island voice listening surface', () => {
   });
 
   test('error banner routes each guidance action to its exact destination', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await setVoice(fake, {
       phase: 'error',
@@ -187,11 +187,11 @@ describe('island voice listening surface', () => {
 
 describe('voice entrypoints outside the island wings', () => {
   test('S09-3：语音启动失败会把错误抛给宿主，不再静默吞掉', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await boot(fake);
     render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
-    fake.startVoiceCapture = () => Promise.reject(Object.assign(new Error('麦克风被系统禁用。'), { code: 'GOALLEAD_409' }));
+    fake.startVoiceCapture = () => Promise.reject(Object.assign(new Error('麦克风被系统禁用。'), { code: 'WICK_409' }));
 
     const mic = await screen.findByRole('button', { name: '语音输入' });
     await userEvent.click(mic);
@@ -200,7 +200,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('S09-3：语音错误由灵动岛展示引导且恢复正常后清理遗留的 voice 全局错误', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.companionState.surface = 'voice_listening';
     await boot(fake);
@@ -223,7 +223,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('pointerdown outside the island shell dismisses voice errors immediately without cancelling active listening', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await boot(fake);
     render(<CompanionRoot />);
@@ -254,7 +254,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('hover peek microphone starts a home capture', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.surface = 'hover_peek';
     await boot(fake);
     render(<CompanionRoot />);
@@ -264,7 +264,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('island drawer microphone targets home or the attached task and the Wave 1 notice is gone', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     expect(screen.queryByText('语音交互将在 Wave 2 接入')).not.toBeInTheDocument();
@@ -287,7 +287,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('island drawer speaker interrupts playback while speaking and toggles ttsEnabled when idle', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
@@ -304,7 +304,7 @@ describe('voice entrypoints outside the island wings', () => {
   });
 
   test('island drawer fills matching voice drafts and keeps unrelated destinations untouched', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '别的任务' });
     fake.companionState.commandTaskId = task.id;
@@ -335,7 +335,7 @@ describe('voice entrypoints outside the island wings', () => {
 
 describe('workbench voice entrypoints', () => {
   test('home and task composers route capture to their own targets', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake);
     await userEvent.click(await screen.findByRole('button', { name: '语音输入' }));
@@ -351,7 +351,7 @@ describe('workbench voice entrypoints', () => {
   });
 
   test('speaking turns the composer microphone into an interrupt control', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountWorkbench(fake);
     await setVoice(fake, { phase: 'speaking', activeTtsTier: 'local' });
@@ -363,7 +363,7 @@ describe('workbench voice entrypoints', () => {
   });
 
   test('composers append review and send_failed drafts without crossing tasks', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '目标工作' });
     const other = fake.seedTask({ title: '无关工作' });
@@ -390,14 +390,14 @@ describe('workbench voice entrypoints', () => {
 
     await remount(fake);
     await mountWorkbench(fake);
-    const home = await screen.findByLabelText('WALLA 消息');
+    const home = await screen.findByLabelText('Wick 消息');
     await userEvent.type(home, '首页已有');
     await emitDraft(fake, { text: '首页语音', target: { kind: 'home' }, reason: 'review' });
     expect(home).toHaveValue('首页已有 首页语音');
   });
 });
 
-async function remount(fake: FakeGoalLeadBridge) {
+async function remount(fake: FakeWickBridge) {
   cleanup();
   unsubscribe?.();
   unsubscribe = undefined;
@@ -406,7 +406,7 @@ async function remount(fake: FakeGoalLeadBridge) {
 
 describe('voice draft delivery', () => {
   test('多个语音草稿按序排队，只消费匹配项且保留其余草稿（V10）', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     const task = fake.seedTask({ title: '目标语音任务' });
 
@@ -422,7 +422,7 @@ describe('voice draft delivery', () => {
   });
 
   test('voice-submitted 事件把图片提交归属写回对应屏幕上下文（V13）', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await boot(fake);
     await act(async () => {
       fake.emitCompanionEvent({

@@ -10,7 +10,7 @@ import { DESKTOP_TOOL_IDS } from '../storage/workspace-contract.ts';
 export { DESKTOP_TOOL_IDS };
 
 /** Static routing guidance: fetch first, then the connected browser, then L2.5, then L3. */
-export const DESKTOP_PROMPT = `桌面工具（仅后台任务）：按 web_fetch > 已连接的 Chrome 扩展标签页 > L2.5（desktop_observe/desktop_open/desktop_ax_action）> L3（desktop_click/desktop_type/desktop_scroll）的顺序选择最轻的手段，能读网页就不要操控桌面。desktop_observe 返回前台应用的可访问性元素（ref）与截图像素坐标基准；desktop_click/desktop_scroll 的 x/y 必须是该截图内的像素坐标。优先用 desktop_ax_action 点按 ref 而不是盲点坐标；不要重复点击、不要在未观察前猜坐标。桌面操控期间用户会看到灵动岛急停条并可能在任意时刻接管键鼠：一旦工具返回 user_takeover 或 run 被停止，立即停止操控并如实说明当前状态，绝不静默重试。对外部应用的不可逆写入（发送消息、提交表单、删除、购买、覆盖保存）必须传 requiresApproval: true 与 riskReason，由用户批准后才执行。`;
+export const DESKTOP_PROMPT = `桌面工具（仅 Home 前台）：按 web_fetch > 已连接的 Chrome 扩展标签页 > L2.5（desktop_observe/desktop_open/desktop_ax_action）> L3（desktop_click/desktop_type/desktop_scroll）的顺序选择最轻的手段，能读网页就不要操控桌面。desktop_observe 返回前台应用的可访问性元素（ref）与截图像素坐标基准；desktop_click/desktop_scroll 的 x/y 必须是该截图内的像素坐标。优先用 desktop_ax_action 点按 ref 而不是盲点坐标；不要重复点击、不要在未观察前猜坐标。桌面操控期间用户会看到灵动岛急停条并可能在任意时刻接管键鼠：一旦工具返回 user_takeover 或 run 被停止，立即停止操控并如实说明当前状态，绝不静默重试。对外部应用的不可逆写入（发送消息、提交表单、删除、购买、覆盖保存）必须传 requiresApproval: true 与 riskReason，由用户批准后才执行。`;
 
 
 const rawObjectSchema = z.record(z.string(), z.unknown()).refine(value => !('tool' in value));

@@ -160,7 +160,7 @@ export function ScreenSettingsSection() {
         className="space-y-4"
       >
         <p className="m-0 max-w-[620px] text-[12px] leading-relaxed text-[var(--text-secondary)]">
-          看屏需要「屏幕录制」，桌面操控还需要「辅助功能」。在 macOS 系统设置中授权后需重启 WALLA 生效；macOS 15 起系统可能每月再次确认录屏权限，确认后同样需要重启。
+          看屏需要「屏幕录制」，桌面操控还需要「辅助功能」。在 macOS 系统设置中授权后需重启 Wick 生效；macOS 15 起系统可能每月再次确认录屏权限，确认后同样需要重启。
         </p>
         <div className="flex flex-wrap gap-2 pt-0.5">
           <Button type="button" variant="secondary" size="sm" disabled={loading || saving} onClick={() => void refresh()}>

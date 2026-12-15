@@ -1,11 +1,11 @@
 ---
 name: proactivity-lifecycle
-description: Exhaustively model-check WALLA's Stage C proactivity gate lifecycle (one-off CommitmentDue gate, post-await stale-state guard, suspend/disable/shutdown abort, daily attempt budget, mute gate, zero-model sweep) with TLA+/TLC. Use whenever changing src/core/proactivity-module.ts, src/storage/proactivity-store.ts, src/electron/proactivity-scheduler.ts, or HostApp's proactivity enable/disable/shutdown wiring.
+description: Exhaustively model-check Wick's Stage C proactivity gate lifecycle (one-off CommitmentDue gate, post-await stale-state guard, suspend/disable/shutdown abort, daily attempt budget, mute gate, zero-model sweep) with TLA+/TLC. Use whenever changing src/core/proactivity-module.ts, src/storage/proactivity-store.ts, src/electron/proactivity-scheduler.ts, or HostApp's proactivity enable/disable/shutdown wiring.
 ---
 
 # Proactivity Gate Lifecycle Formal Verification
 
-Checks every interleaving of WALLA's **one-off Commitment gate** (`ProactivityModule.evaluateTrigger` → `#commitmentDue`), user cancellation (`cancelCommitment`), matched `Mute Rule`, daily `proactivity:gate` attempt budget, `SystemUnlocked` sweep, `ProactivityScheduler` tick/queue, and suspend/disable/shutdown abort paths.
+Checks every interleaving of Wick's **one-off Commitment gate** (`ProactivityModule.evaluateTrigger` → `#commitmentDue`), user cancellation (`cancelCommitment`), matched `Mute Rule`, daily `proactivity:gate` attempt budget, `SystemUnlocked` sweep, `ProactivityScheduler` tick/queue, and suspend/disable/shutdown abort paths.
 
 ## Covered code & sync commit
 
@@ -32,7 +32,7 @@ git diff 0382b6f -- src/core/proactivity-module.ts src/storage/proactivity-store
 | --- | --- | --- |
 | `CancelledNeverOffered` | A Commitment cancelled while its gate call is in flight is never overwritten with a verdict or given an `Offer`. | "取消" loses the race: the card/offer appears anyway and the cancelled row changes behind the user's back. |
 | `NoOfferForCancelled` | No active `Offer` exists for a commitment the user cancelled. | A cancelled follow-up keeps nagging from the island. |
-| `AbortedStaysPending` | A gate aborted by suspend, global disable, or shutdown leaves the row `pending` (or later `cancelled`/`expired`); the abandoned verdict is never written. | Sleeping/reopening WALLA silently resolves or offers stale material. |
+| `AbortedStaysPending` | A gate aborted by suspend, global disable, or shutdown leaves the row `pending` (or later `cancelled`/`expired`); the abandoned verdict is never written. | Sleeping/reopening Wick silently resolves or offers stale material. |
 | `BudgetBound` | Failed and successful gate calls both count; `attempts <= maxGateCallsPerDay` on every path. | Retry storms or repeated failures bypass the daily token cap. |
 | `GateCallOnlyWhenAllowed` | No in-flight gate call survives disable, suspend, or shutdown (`gate ≠ idle` ⇒ enabled ∧ awake ∧ within cap). | Turning proactivity off or closing the lid still spends tokens in the background. |
 | `OffersOnlyForOffered` | An active Offer always belongs to a commitment in `offered`. | UI/sweep sees an offer with no owning commitment, breaking invalidation and cancellation. |

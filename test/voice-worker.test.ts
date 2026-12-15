@@ -636,7 +636,7 @@ module.exports = { Vad, OfflineRecognizer, OfflineTts };
   }
 });
 
-test('voice-worker 失败时将脱敏诊断写入 GOALLEAD_LOG_FILE 而不泄漏语音正文', { timeout: 30000 }, async () => {
+test('voice-worker 失败时将脱敏诊断写入 WICK_LOG_FILE 而不泄漏语音正文', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-log-'));
   const fakeModule = join(directory, 'sherpa-fake.cjs');
   const hook = join(directory, 'redirect.cjs');
@@ -675,7 +675,7 @@ module.exports = { Vad, OfflineRecognizer, OfflineTts };
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_OPTIONS: `--require ${hook}`,
-    GOALLEAD_LOG_FILE: logFile,
+    WICK_LOG_FILE: logFile,
   };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = fork(join(dist, 'voice-worker.mjs'), [], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });

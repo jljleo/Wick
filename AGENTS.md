@@ -1,4 +1,4 @@
-# WALLA 协作入口
+# Wick 协作入口
 
 - 职责单一、不重复建账：产品边界看 [PRODUCT](PRODUCT.md)，视觉交互基线看 [DESIGN](DESIGN.md)，实现架构与数据字典看 [docs/architecture.md](docs/architecture.md)，进度路线与延后债务看 [tasks/todo.md](tasks/todo.md)。
 

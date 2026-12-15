@@ -226,7 +226,7 @@ export function TaskDetail({
                 sideOffset={4}
                 className="grid min-w-[160px] gap-0.5 p-1"
               >
-                {(task.status === 'running' || task.status === 'queued') && (
+                {task.status === 'running' && (
                   <PopoverMenuItem
                     disabled={working}
                     onClick={() => {
@@ -235,7 +235,7 @@ export function TaskDetail({
                     }}
                   >
                     <Stop size={12} aria-hidden="true" />
-                    <span>{task.status === 'queued' ? '取消排队' : '停止任务'}</span>
+                    <span>停止任务</span>
                   </PopoverMenuItem>
                 )}
                 <PopoverMenuItem
@@ -361,13 +361,13 @@ export function TaskDetail({
                 ))}
                 {detail.messages.length === 0 && (
                   <p className="workbench-muted py-10 text-center text-[var(--text-muted)]">
-                    告诉 WALLA 你想完成什么。
+                    告诉 Wick 你想完成什么。
                   </p>
                 )}
                 {task.status === 'running' && (
                   <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
                     <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
-                    <span>WALLA 正在执行…</span>
+                    <span>Wick 正在执行…</span>
                   </div>
                 )}
               </div>
@@ -409,7 +409,6 @@ export function TaskDetail({
         <TaskComposer
           task={task}
           detail={detail}
-          onSelectTask={onSelectTask}
           draft={draft}
           onDraftChange={onDraftChange}
           submissions={submissions}

@@ -16,11 +16,11 @@ async function until(predicate: () => boolean) {
 }
 
 async function startMain(profile: string, options: { rendererUrl?: string; packaged?: boolean } = {}) {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-profile-'));
+  const root = await mkdtemp(join(tmpdir(), 'wick-profile-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
-  const previousProfile = process.env.GOALLEAD_USER_DATA_DIR;
+  const previousProfile = process.env.WICK_USER_DATA_DIR;
   const previousRendererUrl = process.env.ELECTRON_RENDERER_URL;
-  process.env.GOALLEAD_USER_DATA_DIR = profile;
+  process.env.WICK_USER_DATA_DIR = profile;
   if (options.rendererUrl) process.env.ELECTRON_RENDERER_URL = options.rendererUrl;
   else delete process.env.ELECTRON_RENDERER_URL;
   const app = new EventEmitter();
@@ -49,7 +49,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     options: Record<string, unknown>;
     bounds: { x: number; y: number; width: number; height: number };
     webContents = Object.assign(new EventEmitter(), {
-      mainFrame: { url: 'goallead://app/index.html' },
+      mainFrame: { url: 'wick://app/index.html' },
       setWindowOpenHandler() {},
       isDevToolsFocused: () => false,
       isDestroyed: () => false,
@@ -106,7 +106,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
         thumbnail: { toPNG: () => Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z9ZkAAAAASUVORK5CYII=', 'base64') },
       }];
       return [
-        { id: 'window-self', name: 'WALLA', thumbnail: { toDataURL: () => 'data:image/png;base64,AA==' } },
+        { id: 'window-self', name: 'Wick', thumbnail: { toDataURL: () => 'data:image/png;base64,AA==' } },
         { id: 'window-other', name: '其他应用', thumbnail: { toDataURL: () => 'data:image/png;base64,AA==' } },
       ];
     } },
@@ -124,7 +124,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
       isPackaged: options.packaged ?? false,
       setName() {},
       setPath(name: string, value: string) { harness.paths[name] = value; },
-      getPath: () => profile,
+      getPath: (name: string) => harness.paths[name] ?? profile,
       getAppPath: () => root,
       requestSingleInstanceLock: () => true,
       whenReady: async () => {},
@@ -188,8 +188,8 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     async close() {
       harness.app.emit('before-quit', { preventDefault() {} });
       await until(() => harness.quit);
-      if (previousProfile === undefined) delete process.env.GOALLEAD_USER_DATA_DIR;
-      else process.env.GOALLEAD_USER_DATA_DIR = previousProfile;
+      if (previousProfile === undefined) delete process.env.WICK_USER_DATA_DIR;
+      else process.env.WICK_USER_DATA_DIR = previousProfile;
       if (previousRendererUrl === undefined) delete process.env.ELECTRON_RENDERER_URL;
       else process.env.ELECTRON_RENDERER_URL = previousRendererUrl;
       await rm(root, { recursive: true, force: true });
@@ -197,14 +197,14 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   };
 }
 
-test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'goallead-absolute-profile-'));
+test('WICK_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wick-absolute-profile-'));
   const profile = join(root, 'isolated');
   const session = await startMain(profile);
   try {
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
-    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
+    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
     assert.equal(session.harness.windows[0]?.maximized, false);
     assert.equal(session.harness.windows[0]?.options.alwaysOnTop, true);
     assert.equal(session.harness.windows[0]?.options.frame, false);
@@ -215,7 +215,7 @@ test('GOALLEAD_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', 
     assert.equal(existsSync(logFile), true);
     const logs = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.ok(logs.some(entry => entry.service === 'main' && entry.event === 'app.ready'));
-    assert.equal(process.env.GOALLEAD_USER_DATA_DIR, profile);
+    assert.equal(process.env.WICK_USER_DATA_DIR, profile);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
@@ -290,11 +290,11 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
     const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
     assert.equal((await handler(event)).ok, true);
-    for (const url of ['http://localhost:5174/', 'http://127.0.0.1:5173/', 'http://user:pass@localhost:5173/', 'https://evil.example/', 'goallead://app/index.html']) {
+    for (const url of ['http://localhost:5174/', 'http://127.0.0.1:5173/', 'http://user:pass@localhost:5173/', 'https://evil.example/', 'wick://app/index.html']) {
       window.webContents.mainFrame.url = url;
       const result = await handler(event);
       assert.equal(result.ok, false, url);
-      if (!result.ok) assert.equal(result.error.code, 'GOALLEAD_403', url);
+      if (!result.ok) assert.equal(result.error.code, 'WICK_403', url);
       let prevented = false;
       window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, url);
       assert.equal(prevented, true, url);
@@ -318,17 +318,17 @@ test('开发窗口加载配置的服务，IPC 和导航只信任该来源及主 
       window.webContents.mainFrame.url = 'https://evil.example/';
       const blocked = await chHandler(event, input);
       assert.equal(blocked.ok, false, channel);
-      if (!blocked.ok) assert.equal(blocked.error.code, 'GOALLEAD_403', channel);
+      if (!blocked.ok) assert.equal(blocked.error.code, 'WICK_403', channel);
     }
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('GOALLEAD_USER_DATA_DIR 拒绝相对路径且保留启动错误', async () => {
+test('WICK_USER_DATA_DIR 拒绝相对路径且保留启动错误', async () => {
   const session = await startMain('relative-profile');
   try {
     await until(() => session.harness.quit);
     assert.equal(session.harness.ready, false);
-    assert.ok(session.harness.errors.some(error => error.includes('GOALLEAD_USER_DATA_DIR 必须是绝对路径')));
+    assert.ok(session.harness.errors.some(error => error.includes('WICK_USER_DATA_DIR 必须是绝对路径')));
   } finally { await session.close(); }
 });
 
@@ -364,45 +364,70 @@ test('打包窗口忽略开发服务环境变量并拒绝其 IPC 和导航', asy
     await until(() => session.harness.ready || session.harness.quit);
     assert.deepEqual(session.harness.errors, []);
     const window = session.harness.windows[0]; assert.ok(window);
-    assert.equal(window.webContents.mainFrame.url, 'goallead://app/index.html?window=companion');
+    assert.equal(window.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
     const handler = session.harness.handlers.get('workspace:get'); assert.ok(handler);
     window.webContents.mainFrame.url = rendererUrl;
     const result = await handler({ sender: window.webContents, senderFrame: window.webContents.mainFrame });
     assert.equal(result.ok, false);
-    if (!result.ok) assert.equal(result.error.code, 'GOALLEAD_403');
+    if (!result.ok) assert.equal(result.error.code, 'WICK_403');
     let prevented = false;
     window.webContents.emit('will-navigate', { preventDefault() { prevented = true; } }, rendererUrl);
     assert.equal(prevented, true);
   } finally { await session.close(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('resolveLegacyUserDataDir: 空 WALLA 目录不遮蔽含数据的旧 GoalLead 目录', async () => {
-  const appData = await mkdtemp(join(tmpdir(), 'walla-legacy-resolve-'));
+test('resolveLegacyUserDataDir: 三级兼容链 Wick ← WALLA ← GoalLead 覆盖全部 6 种组合且零搬移', async () => {
+  const appData = await mkdtemp(join(tmpdir(), 'wick-legacy-resolve-'));
   try {
-    const legacy = join(appData, 'GoalLead');
+    const wick = join(appData, 'Wick');
     const walla = join(appData, 'WALLA');
-    // Case 1: legacy has tasks.sqlite, WALLA exists with only empty / Cache dir
-    await mkdir(join(legacy, 'data'), { recursive: true });
-    await writeFile(join(legacy, 'data', 'tasks.sqlite'), 'stub');
-    await mkdir(join(walla, 'Cache'), { recursive: true });
-    assert.equal(resolveLegacyUserDataDir(appData), legacy);
+    const legacy = join(appData, 'GoalLead');
 
-    // Case 2: legacy has only pi/auth.json, WALLA exists empty
-    await rm(join(legacy, 'data', 'tasks.sqlite'));
-    await mkdir(join(legacy, 'data', 'pi'), { recursive: true });
-    await writeFile(join(legacy, 'data', 'pi', 'auth.json'), '{}');
-    assert.equal(resolveLegacyUserDataDir(appData), legacy);
-
-    // Case 3: WALLA already has real data -> do not fall back to legacy
-    await mkdir(join(walla, 'data'), { recursive: true });
-    await writeFile(join(walla, 'data', 'tasks.sqlite'), 'new');
+    // 1. 全空返回 null
     assert.equal(resolveLegacyUserDataDir(appData), null);
 
-    // Case 4: fresh install -> neither has data -> null
+    // 2. 仅 GoalLead 含持久化数据（即使 Wick/WALLA 有空 Cache 目录）→ 返回 GoalLead
+    await mkdir(join(legacy, 'data', 'pi'), { recursive: true });
+    await writeFile(join(legacy, 'data', 'pi', 'auth.json'), '{"legacy":true}');
+    await mkdir(join(walla, 'Cache'), { recursive: true });
+    await mkdir(join(wick, 'Cache'), { recursive: true });
+    assert.equal(resolveLegacyUserDataDir(appData), legacy);
+
+    // 3. WALLA + GoalLead 同在 → 优先返回 WALLA，且不动 GoalLead 原文件
+    await mkdir(join(walla, 'data'), { recursive: true });
+    await writeFile(join(walla, 'data', 'tasks.sqlite'), 'walla-db');
+    assert.equal(resolveLegacyUserDataDir(appData), walla);
+    assert.equal(await readFile(join(legacy, 'data', 'pi', 'auth.json'), 'utf8'), '{"legacy":true}');
+
+    // 4. 仅 WALLA 含数据（删 GoalLead）→ 返回 WALLA
     await rm(legacy, { recursive: true, force: true });
+    assert.equal(resolveLegacyUserDataDir(appData), walla);
+
+    // 5. Wick + WALLA 同在 → 优先 Wick（返回 null），且不动 WALLA 原文件
+    await mkdir(join(wick, 'data', 'pi'), { recursive: true });
+    await writeFile(join(wick, 'data', 'pi', 'settings.json'), '{"version":3}');
+    assert.equal(resolveLegacyUserDataDir(appData), null);
+    assert.equal(await readFile(join(walla, 'data', 'tasks.sqlite'), 'utf8'), 'walla-db');
+
+    // 6. 仅 Wick 含数据 → 返回 null
     await rm(walla, { recursive: true, force: true });
     assert.equal(resolveLegacyUserDataDir(appData), null);
   } finally {
     await rm(appData, { recursive: true, force: true });
+  }
+});
+
+test('D2 Contract：仅使用 WICK_USER_DATA_DIR 与 wick:// 协议加载窗口', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wick-env-contract-'));
+  const wickProfile = join(root, 'wick-dir');
+  const session = await startMain(wickProfile);
+  try {
+    await until(() => session.harness.ready);
+    assert.equal(session.harness.paths.userData, wickProfile);
+    assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
+    assert.equal(existsSync(join(wickProfile, 'data', 'tasks.sqlite')), true);
+  } finally {
+    await session.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

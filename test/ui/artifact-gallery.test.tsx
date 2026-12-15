@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { TaskDetail } from '../../src/storage/workspace-contract.ts';
 import { ArtifactGallery } from '../../src/renderer/workbench/ArtifactGallery.tsx';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 const at = '2026-01-01T00:00:00.000Z';
 let uninstall: (() => void) | undefined;
@@ -12,7 +12,7 @@ afterEach(() => {
   uninstall?.(); uninstall = undefined;
 });
 
-async function seedGallery(fake: FakeGoalLeadBridge): Promise<TaskDetail> {
+async function seedGallery(fake: FakeWickBridge): Promise<TaskDetail> {
   const id = crypto.randomUUID();
   const sessionId = crypto.randomUUID();
   const runId = crypto.randomUUID();
@@ -58,7 +58,7 @@ async function seedGallery(fake: FakeGoalLeadBridge): Promise<TaskDetail> {
 }
 
 test('ArtifactGallery 同时展示截图、受管新文件与已修改授权文件，排除已删除项', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const detail = await seedGallery(fake);
   uninstall = fake.installAsWindowGlobal();
   render(<ArtifactGallery detail={detail} />);
@@ -82,7 +82,7 @@ test('ArtifactGallery 同时展示截图、受管新文件与已修改授权文�
 });
 
 test('一键恢复改前版本调用备份 IPC 并给出清晰反馈', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const detail = await seedGallery(fake);
   uninstall = fake.installAsWindowGlobal();
   render(<ArtifactGallery detail={detail} />);
@@ -93,7 +93,7 @@ test('一键恢复改前版本调用备份 IPC 并给出清晰反馈', async () 
 });
 
 test('切换任务后迟到的恢复反馈不落到新任务，忙碌态也随任务重置', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const detail = await seedGallery(fake);
   let resolveRestore!: (value: { path: string; sizeBytes: number; restoredAt: string }) => void;
   const restore = vi.spyOn(fake, 'restoreFileBackup').mockImplementation(() =>
@@ -127,10 +127,10 @@ test('切换任务后迟到的恢复反馈不落到新任务，忙碌态也随�
 });
 
 test('恢复失败时显示可操作的错误而不是静默失败', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const detail = await seedGallery(fake);
   fake.setNextCallError('restoreFileBackup', {
-    code: 'GOALLEAD_403', message: '备份目标已不在有效文件夹授权范围内。',
+    code: 'WICK_403', message: '备份目标已不在有效文件夹授权范围内。',
   });
   uninstall = fake.installAsWindowGlobal();
   render(<ArtifactGallery detail={detail} />);

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { z } from 'zod';
 import {
@@ -21,7 +23,7 @@ import { createLocalFileTool } from '../src/pi/pi-local-files.ts';
 import { createSkillTool } from '../src/pi/agent-skills.ts';
 import { loadSkillActionSchema } from '../src/local/skill-contract.ts';
 import {
-  BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
+  BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS, DESKTOP_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
   browserAgentSnapshotSchema, type TaskOutcomeSnapshot,
 } from '../src/storage/workspace-contract.ts';
 import { agentOpenSchema, HOME_ORCHESTRATION_TOOL_IDS, peerActionSchema, peerResultSchema } from '../src/core/agent-contract.ts';
@@ -212,9 +214,9 @@ test('browserAgentSnapshotSchema 接受动态 skillIds/toolIds，历史 Browser 
   const instructions = '执行当前任务。';
   const dynamicTools = Array.from({ length: 30 }, (_, index) => `mcp__server__tool-${index}`);
   const dynamic = browserAgentSnapshotSchema.parse({
-    name: 'WALLA', instructions, model, toolIds: dynamicTools, skillIds: ['browser-use', 'team-skill'],
+    name: 'Wick', instructions, model, toolIds: dynamicTools, skillIds: ['browser-use', 'team-skill'],
   });
-  assert.deepEqual(dynamic.toolIds, dynamicTools, 'WALLA 快照不得把动态工具过滤回静态列表');
+  assert.deepEqual(dynamic.toolIds, dynamicTools, 'Wick 快照不得把动态工具过滤回静态列表');
   assert.deepEqual(dynamic.skillIds, ['browser-use', 'team-skill']);
 
   const legacyBrowser = browserAgentSnapshotSchema.parse({
@@ -224,24 +226,24 @@ test('browserAgentSnapshotSchema 接受动态 skillIds/toolIds，历史 Browser 
   assert.deepEqual(legacyBrowser.toolIds, [...BROWSER_AGENT_TOOL_IDS]);
 
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model, toolIds: [], skillIds: [],
+    name: 'Wick', instructions, model, toolIds: [], skillIds: [],
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model, toolIds: [''],
+    name: 'Wick', instructions, model, toolIds: [''],
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model, toolIds: ['x'.repeat(161)],
+    name: 'Wick', instructions, model, toolIds: ['x'.repeat(161)],
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model,
+    name: 'Wick', instructions, model,
     toolIds: Array.from({ length: 129 }, (_, index) => `tool-${index}`),
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model, toolIds: ['web_fetch'],
+    name: 'Wick', instructions, model, toolIds: ['web_fetch'],
     skillIds: Array.from({ length: 129 }, (_, index) => `skill-${index}`),
   }).success, false);
   assert.equal(browserAgentSnapshotSchema.safeParse({
-    name: 'WALLA', instructions, model, toolIds: ['web_fetch'], skillIds: [''],
+    name: 'Wick', instructions, model, toolIds: ['web_fetch'], skillIds: [''],
   }).success, false);
 });
 
@@ -517,4 +519,25 @@ test('list_tasks 结果必须携带有界 outcomeSummary 与非负 artifactCount
   assert.equal(parse(base), false, '缺少结论摘要与产物数量时必须拒绝');
   assert.equal(parse({ ...base, outcomeSummary: 'x'.repeat(401), artifactCount: 0 }), false);
   assert.equal(parse({ ...base, outcomeSummary: '已完成核对。', artifactCount: -1 }), false);
+});
+
+test('src/storage 不得从 src/core 导入任何值或类型（消除存储与核心循环依赖）', async () => {
+  const storageDir = join(process.cwd(), 'src/storage');
+  const entries = await readdir(storageDir);
+  const violations: string[] = [];
+  for (const name of entries) {
+    if (!name.endsWith('.ts')) continue;
+    const source = await readFile(join(storageDir, name), 'utf8');
+    if (/from\s+['"]\.\.\/core\//.test(source)) violations.push(name);
+  }
+  assert.deepEqual(violations, []);
+});
+
+test('ADR-0006 前后台工具边界：Home 独占浏览器与桌面工具，Task 彻底剥离前台工具', () => {
+  for (const id of [...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS]) {
+    assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), `Home 缺少前台工具 ${id}`);
+    assert.equal((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), false, `Task 绝不能装配前台工具 ${id}`);
+  }
+  assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('load_skill'), false, 'Home 不装配 load_skill');
+  assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('run_command'), false, 'Home 不装配 run_command');
 });

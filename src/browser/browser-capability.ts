@@ -7,7 +7,7 @@ import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
 import type { CapabilityAdapter, CapabilityOutcome, CapabilityRun, CapabilityRunSettlement, CapabilitySession } from '../core/capability-hub.ts';
 import { browserActionSchema } from './browser-bridge-contract.ts';
 import { classifyBrowserError, summarizeBrowserAction, type BrowserPeer } from './browser-peer.ts';
-import type { BrowserAction, BrowserResultData } from './browser-bridge-contract.ts';
+import type { BrowserAction, BrowserResultData, BrowserTreeSnapshot, FocusBrowserTabInput } from './browser-bridge-contract.ts';
 
 export interface BrowserTargetContext {
   browserId: string;
@@ -78,6 +78,23 @@ export interface ActiveForegroundTab {
   url: string;
 }
 
+/** Resolve a lightweight renderer/voice target against the latest live browser tree. */
+export function resolveBrowserTargetContext(
+  tree: BrowserTreeSnapshot | undefined,
+  target: FocusBrowserTabInput,
+): BrowserTargetContext {
+  const browser = tree?.browsers.find(item => item.browserId === target.browserId);
+  const tab = browser?.tabs.find(item => item.tabId === target.tabId);
+  if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
+  return {
+    browserId: browser.browserId,
+    browserName: browser.browserName,
+    tabId: tab.tabId,
+    title: tab.title,
+    url: tab.url,
+  };
+}
+
 /** First capability adapter: the user's daily browser. Never closes the user's browser or tabs. */
 export class BrowserCapability implements CapabilityAdapter {
   readonly id = 'browser';
@@ -104,6 +121,9 @@ export class BrowserCapability implements CapabilityAdapter {
     const action = browserActionSchema.parse(payload);
     run.signal.throwIfAborted();
     if (!run.active()) throw new UserError('当前任务已结束。', 409);
+    if (run.role !== 'home') {
+      throw new UserError('日常浏览器操控仅限专属对话在前台执行，后台任务无权调用。', 403);
+    }
     const target = action;
     try {
       const data = await this.#peer(run.session).execute(target);
@@ -198,7 +218,8 @@ export class BrowserCapability implements CapabilityAdapter {
     return browserOutcomeUncertain(run, events);
   }
 
-  async runtimeContext(sessionId: string): Promise<string | null> {
+  async runtimeContext(sessionId: string, role: 'home' | 'task'): Promise<string | null> {
+    if (role !== 'home') return null;
     const tab = await this.activeForegroundTab(sessionId);
     return tab ? `当前 Chrome 前台标签页：${tab.title.slice(0, 120)} — ${tab.url.slice(0, 512)}` : null;
   }

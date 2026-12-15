@@ -288,6 +288,7 @@ class CoupledDesktopSystem {
       session: { sessionId: session, directory: '/tmp' },
       taskId: `00000000-0000-4000-8000-${session === 's1' ? '000000000001' : '000000000002'}`,
       runId: `run-${++this.runSeq}`,
+      role: 'home',
       signal: ac.signal,
       active: () => !ac.signal.aborted,
     };

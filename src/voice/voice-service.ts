@@ -213,7 +213,7 @@ export class VoiceService {
     const microphone = await this.#ensureMicrophone();
     if (session !== this.#session) return;
     if (microphone !== 'granted') {
-      this.#fail('microphone_denied', '麦克风权限未开启，请在系统设置中允许 WALLA 使用麦克风。', 'open_mic_settings');
+      this.#fail('microphone_denied', '麦克风权限未开启，请在系统设置中允许 Wick 使用麦克风。', 'open_mic_settings');
       return;
     }
 

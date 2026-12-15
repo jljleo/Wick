@@ -225,7 +225,7 @@ class CognitionModuleCore implements CognitionModule {
   applyUserAction(cmd: unknown): CognitionActionResult {
     const command = cognitionActionSchema.parse(cmd);
     if (!this.#settings().enabled) {
-      return this.#fail('disabled', '个人认知已关闭，请先在「WALLA 眼中的我」中开启。');
+      return this.#fail('disabled', '个人认知已关闭，请先在「Wick 眼中的我」中开启。');
     }
     const nowIso = this.#nowIso();
     switch (command.action) {
@@ -532,7 +532,7 @@ class CognitionModuleCore implements CognitionModule {
     tombstones: RetractionTombstone[],
   ) {
     const systemPrompt = [
-      '你是 WALLA 的空闲整理器（Dreamer）。你只能从【新增对话】中用户明确表达的内容提炼稳定的个人偏好，并输出严格 JSON。',
+      '你是 Wick 的空闲整理器（Dreamer）。你只能从【新增对话】中用户明确表达的内容提炼稳定的个人偏好，并输出严格 JSON。',
       '规则：',
       '1. 只提炼会跨轮次复用的偏好、纠正或工作方式；一次性要求、临时措辞、单次任务细节不得记为偏好。',
       '2. 绝不把助手自己的建议、网页摘录、翻译原文或选中文本当作事实或偏好。',

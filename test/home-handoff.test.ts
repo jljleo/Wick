@@ -7,6 +7,9 @@ import { taskOutcomeSnapshotSchema } from '../src/storage/workspace-contract.ts'
 import { UserError } from '../src/storage/domain.ts';
 import { fixture, FakeRuntime } from './agent-fixture.ts';
 import type { PeerResult } from '../src/core/agent-contract.ts';
+import { BrowserCapability } from '../src/browser/browser-capability.ts';
+import type { BrowserPeer } from '../src/browser/browser-peer.ts';
+import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 
 const model = { provider: 'fixture', model: 'model', thinkingLevel: 'medium' as const };
 
@@ -268,6 +271,184 @@ test('H01-7 list_tasks 与 inspect_task 零副作用：不新增 Run、不改任
     await f.lead.sendHomeMessage({ text: '昨晚怎么样？' });
     assert.deepEqual(snapshot(), before);
     assert.equal(taskRuns.length, 1, '只读查看绝不能启动后台 Task 的新 Run');
+  } finally {
+    await f.close();
+  }
+});
+
+test('ADR-0006：Home 可直接执行浏览器与桌面操控且不创建 Task，保留审批与急停，Task 双层 403 拒绝', async () => {
+  const browserCalls: string[] = [];
+  let browserClosedTabs = 0;
+  let desktopClicks = 0;
+  let desktopAborted = 0;
+  let releaseClickWait!: () => void;
+  const clickWaitReady = new Promise<void>(resolve => { releaseClickWait = resolve; });
+
+  const browserPeer = () => ({
+    async execute(action: { name: string }) {
+      browserCalls.push(action.name);
+      return { tree: { running: true, port: 1, error: null, browsers: [] } };
+    },
+    async close() {},
+    async closeCreatedTabs() { browserClosedTabs += 1; },
+  }) as unknown as BrowserPeer;
+
+  const desktopPort: DesktopOsPort = {
+    async getPermissions() { return { screenRecording: 'granted', accessibility: 'granted' }; },
+    async openAccessibilitySettings() {},
+    async getFrontmostContext() { return null; },
+    async captureScreen() {
+      return {
+        mimeType: 'image/png' as const,
+        dataBase64: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z9ZkAAAAASUVORK5CYII=', 'base64').toString('base64'),
+        imageWidth: 100, imageHeight: 100, logicalBounds: { x: 0, y: 0, width: 100, height: 100 }, scaleFactor: 1,
+        appName: 'Notes', bundleId: 'com.apple.Notes', windowTitle: 'Note', windowId: null,
+      };
+    },
+    async observeAx() {
+      return {
+        appName: 'Notes', bundleId: 'com.apple.Notes', pid: 77, windowTitle: 'Note',
+        logicalBounds: { x: 0, y: 0, width: 100, height: 100 }, elements: [],
+      };
+    },
+    async openTarget() { return { opened: true, appName: 'Notes' }; },
+    async performAxAction() {},
+    async click() { desktopClicks += 1; },
+    async type() { return { method: 'cgevent' as const }; },
+    async scroll() {},
+    async setTakeoverSentinel() {},
+    async abortControl() { desktopAborted += 1; },
+    onUserTakeover() { return () => {}; },
+  };
+
+  const taskErrors: unknown[] = [];
+  const homeResults: PeerResult[] = [];
+  let mode: 'browser_and_approval_reject' | 'emergency_stop' = 'browser_and_approval_reject';
+  const runtime = new FakeRuntime(async (turn, agent) => {
+    if (agent.role === 'task') {
+      await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } })
+        .catch(err => taskErrors.push(err));
+      await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_observe' } })
+        .catch(err => taskErrors.push(err));
+      return { text: '后台任务无法调用前台工具。' };
+    }
+    if (mode === 'browser_and_approval_reject') {
+      homeResults.push(await turn.onPeerAction({
+        kind: 'capability', capability: 'browser', action: { name: 'list_tabs' },
+      }));
+      homeResults.push(await turn.onPeerAction({
+        kind: 'capability', capability: 'desktop', action: { tool: 'desktop_observe' },
+      }));
+      homeResults.push(await turn.onPeerAction({
+        kind: 'capability', capability: 'desktop',
+        action: { tool: 'desktop_click', x: 20, y: 20, requiresApproval: true, riskReason: '点击发送' },
+      }));
+      return { text: '已在 Home 当面完成。' };
+    }
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_observe' } });
+    await turn.onPeerAction({ kind: 'capability', capability: 'desktop', action: { tool: 'desktop_click', x: 20, y: 20 } });
+    releaseClickWait();
+    await new Promise<void>((_, reject) => {
+      turn.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
+    return { text: '不应到达' };
+  });
+
+  const f = await fixture(runtime, 600000, { browser: browserPeer, desktopPort });
+  try {
+    // 1. Direct BrowserCapability role guard rejects task role with 403.
+    const directBrowser = new BrowserCapability(browserPeer);
+    await assert.rejects(
+      () => directBrowser.execute({
+        session: { sessionId: f.sessionId, directory: f.root },
+        runId: randomUUID(), taskId: f.task.id, role: 'task',
+        signal: new AbortController().signal, active: () => true,
+      }, { name: 'list_tabs' }),
+      (err: unknown) => err instanceof UserError && err.status === 403,
+    );
+
+    // 2. Workbench Task role gets 403 for both browser and desktop with zero side effects.
+    f.lead.sendTaskMessage({ taskId: f.task.id, text: '尝试前台工具' });
+    await f.lead.wait(f.sessionId);
+    assert.equal(taskErrors.length, 2);
+    assert.ok(taskErrors.every(err => err instanceof UserError && err.status === 403));
+    assert.deepEqual(browserCalls, []);
+    assert.equal(desktopClicks, 0);
+
+    // 3. Home executes browser + desktop directly without creating any new Task; Approval reject does not kill Home.
+    const workCountBefore = f.store.workspace.workTasks().length;
+    const home = f.lead.ensureHome();
+    const homePromise = f.lead.sendHomeMessage({ text: '帮我看一下当前页面并点击按钮' });
+    // Wait for desktop approval on Home session and reject it.
+    let approvalId = '';
+    for (let i = 0; i < 80; i += 1) {
+      const pending = f.store.agents.pending([home.primarySessionId]).find(e => e.approval?.phase === 'requested');
+      if (pending?.approval) { approvalId = pending.approval.approvalId; break; }
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(approvalId, 'Home 高风险桌面操控必须触发 Approval');
+    await f.lead.answerTaskApproval({
+      taskId: home.id, sessionId: home.primarySessionId, approvalId, approved: false,
+    });
+    const homeReply = await homePromise;
+    assert.equal(homeReply.dispatchedTaskIds.length, 0);
+    assert.equal(f.store.workspace.workTasks().length, workCountBefore, 'Home 前台操作不得创建新 Task');
+    assert.deepEqual(browserCalls, ['list_tabs']);
+    assert.equal(browserClosedTabs, 1);
+    assert.equal(desktopClicks, 0, '审批拒绝不得执行点击');
+    const clickOutcome = homeResults[2];
+    assert.ok(clickOutcome?.kind === 'capability' && clickOutcome.ok === false && clickOutcome.error?.code === 'approval_rejected');
+
+    // 4. Emergency stop (Option+Esc / user_takeover) aborts in-flight Home desktop control cleanly.
+    mode = 'emergency_stop';
+    const emergencyPromise = f.lead.sendHomeMessage({ text: '直接点击' });
+    await clickWaitReady;
+    assert.equal(desktopClicks, 1);
+    assert.equal(await f.lead.emergencyStopDesktopControl('hotkey'), true);
+    await assert.rejects(emergencyPromise);
+    assert.ok(desktopAborted >= 1);
+    assert.equal(f.store.workspace.workTasks().length, workCountBefore);
+  } finally {
+    await f.close();
+  }
+});
+
+test('ADR-0006：sendHomeMessage 携带有效 BrowserTargetContext 注入上下文，后台 Task 绑定 target 返 403', async () => {
+  const seenPrompts: Array<string | undefined> = [];
+  const runtime = new FakeRuntime(async turn => {
+    seenPrompts.push(turn.contextPrompt);
+    return { text: '已读取标签页。' };
+  });
+  const f = await fixture(runtime);
+  try {
+    await f.lead.sendHomeMessage({
+      text: '总结这个标签页',
+      target: {
+        browserId: 'chrome-1',
+        browserName: 'Chrome',
+        tabId: 8,
+        title: '测试页',
+        url: 'https://example.com/demo',
+      },
+    });
+    assert.equal(seenPrompts.length, 1);
+    assert.match(seenPrompts[0] ?? '', /<untrusted_browser_target_metadata>/);
+    assert.match(seenPrompts[0] ?? '', /https:\/\/example\.com\/demo/);
+
+    assert.throws(
+      () => f.lead.sendTaskMessage({
+        taskId: f.task.id,
+        text: '后台不许绑前台标签',
+        target: {
+          browserId: 'chrome-1',
+          browserName: 'Chrome',
+          tabId: 8,
+          title: '测试页',
+          url: 'https://example.com/demo',
+        },
+      }),
+      (error: unknown) => error instanceof UserError && error.status === 403,
+    );
   } finally {
     await f.close();
   }

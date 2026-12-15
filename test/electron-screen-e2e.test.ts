@@ -95,7 +95,7 @@ async function createHarness() {
     options: Record<string, unknown>;
     webContents = Object.assign(new EventEmitter(), {
       id: windows.length + 1,
-      mainFrame: { url: 'goallead://app/index.html' },
+      mainFrame: { url: 'wick://app/index.html' },
       setWindowOpenHandler() {},
       isDestroyed: () => this.destroyed,
       isDevToolsFocused: () => false,
@@ -315,8 +315,8 @@ async function createHarness() {
   const runtime = new FixtureRuntime();
   const host = createHostApp(hostOs, {
     env: {
-      GOALLEAD_USER_DATA_DIR: profile,
-      GOALLEAD_BRIDGE_PORT: '0',
+      WICK_USER_DATA_DIR: profile,
+      WICK_BRIDGE_PORT: '0',
       ELECTRON_RENDERER_URL: undefined,
     },
     createAgentRuntime: () => runtime,
@@ -499,6 +499,29 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     assert.equal(harness.screenCaptureCalls(), 1);
     assert.equal(new Set([screen.id, pasted.id, dropped.id]).size, 3);
 
+    // ADR-0006: 后台 Task 拒绝绑定前台浏览器标签，前台网页目标由 Home 专属对话承载。
+    const rejectedTaskTarget = await harness.rejected('tasks:send', {
+      taskId: persistedTask.id,
+      text: '后台任务不应绑定前台标签',
+      requestId: randomUUID(),
+      target: { browserId: 'fixture-browser', tabId: 17 },
+    });
+    assert.equal(rejectedTaskTarget?.code, 'WICK_403');
+
+    harness.runtime.faux!.setResponses([context => {
+      const user = context.messages.findLast(message => message.role === 'user');
+      const content = user?.role === 'user' && Array.isArray(user.content) ? user.content : [];
+      const text = content.find(block => block.type === 'text');
+      assert.ok(text?.type === 'text');
+      assert.match(text.text, /<untrusted_browser_target_metadata>/);
+      assert.match(text.text, /https:\/\/example\.test\/review/);
+      return reply('前台网页目标已由 Home 处理。');
+    }]);
+    await harness.value('home:send', {
+      text: '结合当前网页作答',
+      target: { browserId: 'fixture-browser', tabId: 17 },
+    });
+
     harness.runtime.faux!.setResponses([context => {
       const user = context.messages.findLast(message => message.role === 'user');
       const content = user?.role === 'user' && Array.isArray(user.content) ? user.content : [];
@@ -509,15 +532,13 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
       );
       const text = content.find(block => block.type === 'text');
       assert.ok(text?.type === 'text');
-      assert.match(text.text, /<untrusted_browser_target_metadata>/);
-      assert.match(text.text, /https:\/\/example\.test\/review/);
-      return reply('网页与三张图片已一起处理。');
+      assert.match(text.text, /结合三张图片作答/);
+      return reply('三张图片已一起处理。');
     }]);
     await harness.value('tasks:send', {
       taskId: persistedTask.id,
-      text: '结合当前网页与三张图片作答',
+      text: '结合三张图片作答',
       requestId: randomUUID(),
-      target: { browserId: 'fixture-browser', tabId: 17 },
       stagedImageIds: [screen.id, pasted.id, dropped.id],
     });
     await harness.settled(persistedTask.id);

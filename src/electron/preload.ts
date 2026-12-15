@@ -1,11 +1,15 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import type { GoalLeadApi, BridgeResult, CompanionEvent, AppTheme, ProactivityActiveState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from './contract.ts';
+import type { WickApi, BridgeResult, CompanionEvent, AppTheme, ProactivityActiveState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from './contract.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcChannel, IpcMethod, IpcPackArgs } from './ipc-manifest.ts';
 
-const cspNonce = process.argv.find(value => value.startsWith('--goallead-csp-nonce='))
-  ?.slice('--goallead-csp-nonce='.length) ?? '';
-const themeArg = process.argv.find(value => value.startsWith('--goallead-initial-theme='))?.slice('--goallead-initial-theme='.length);
+function readArg(prefix: string): string | undefined {
+  const match = process.argv.find(value => value.startsWith(prefix));
+  return match !== undefined ? match.slice(prefix.length) : undefined;
+}
+
+const cspNonce = readArg('--wick-csp-nonce=') ?? '';
+const themeArg = readArg('--wick-initial-theme=');
 const initialTheme: AppTheme = themeArg === 'light' ? 'light' : 'dark';
 
 async function call<T>(channel: IpcChannel, input?: unknown): Promise<T> {
@@ -31,11 +35,11 @@ function packArguments(packArgs: IpcPackArgs, args: unknown[]): unknown {
   }
 }
 
-type ApiMethod = Exclude<keyof GoalLeadApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>;
+type ApiMethod = Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>;
 const invoke = <T>(method: IpcMethod) => (...args: unknown[]): Promise<T> =>
   call(IPC_MANIFEST[method].channel as IpcChannel, packArguments(IPC_MANIFEST[method].packArgs, args));
 
-const api = {
+const api = Object.freeze({
   cspNonce, initialTheme,
   ...Object.fromEntries((Object.keys(IPC_MANIFEST) as ApiMethod[]).map(method => [method, invoke(method)])),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -75,6 +79,6 @@ const api = {
       ipcRenderer.removeListener(IPC_EVENTS.proactivityChanged, wrapped);
     };
   },
-} as GoalLeadApi & { cspNonce: string; initialTheme: AppTheme };
+}) as WickApi & { cspNonce: string; initialTheme: AppTheme };
 
-contextBridge.exposeInMainWorld('goallead', api);
+contextBridge.exposeInMainWorld('wick', api);

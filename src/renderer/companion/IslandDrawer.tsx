@@ -20,7 +20,7 @@ import {
   VolumeHigh,
   X,
 } from 'reicon-react';
-import type { VoiceTarget } from '../../electron/contract.ts';
+import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
 import type { IslandProjection } from '../../electron/island-projector.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
@@ -40,6 +40,7 @@ import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
 import { FileContextBar } from '../components/FileContextBar.tsx';
+import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
 import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -69,6 +70,7 @@ type ChatDestination = typeof HOME_VALUE | typeof NEW_TASK_VALUE | string;
 type PendingHandoff = {
   id: string;
   text: string;
+  target: BrowserTarget | null;
   imageIds: string[];
   fileContextIds: string[];
   destination: ChatDestination;
@@ -86,8 +88,14 @@ export type DrawerRequestRef = {
   requestId: string;
   taskId?: string;
   text: string;
+  target?: BrowserTarget;
   stagedImageIds: string[];
 } | null;
+
+function sameBrowserTarget(left: BrowserTarget | null, right: BrowserTarget | null): boolean {
+  return left === right
+    || (left !== null && right !== null && left.browserId === right.browserId && left.tabId === right.tabId);
+}
 
 export interface IslandDrawerProps {
   draft: string;
@@ -261,6 +269,7 @@ export function IslandDrawer({
 
   const [tab, setTab] = useState<DrawerTab>(companionState?.drawerTab ?? 'chat');
   const [destination, setDestination] = useState<ChatDestination>(() => commandTask?.id ?? HOME_VALUE);
+  const [browserTarget, setBrowserTarget] = useState<BrowserTarget | null>(null);
   const homeRunning = destination === HOME_VALUE && homeTask?.status === 'running';
   const [error, setError] = useState<DrawerError | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -280,6 +289,7 @@ export function IslandDrawer({
   // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
   const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
+  const [browserPickerOpen, setBrowserPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
 
@@ -293,7 +303,7 @@ export function IslandDrawer({
   )?.model;
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || stagedImages.length || stagedFileContextIds.length);
+  const dirty = Boolean(draft.length || stagedImages.length || stagedFileContextIds.length || browserTarget);
   dirtyRef.current = dirty;
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
@@ -307,10 +317,12 @@ export function IslandDrawer({
   const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
 
   const stateRef = useRef({
-    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+    draft, destination, browserTarget,
+    imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
   });
   stateRef.current = {
-    draft, destination, imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
+    draft, destination, browserTarget,
+    imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
   };
 
   useEffect(() => {
@@ -380,6 +392,7 @@ export function IslandDrawer({
     if (!consumed) return;
     const merged = appendVoiceTranscript(stateRef.current.draft, consumed.text);
     setDraft(merged);
+    setBrowserTarget(draftTarget.kind === 'home' ? consumed.browserTarget ?? null : null);
     // 自动发送失败后原样重试：沿用失败投递的 requestId，避免同一句话被当成新消息。
     const failedRequestId = consumed.reason === 'send_failed' ? consumed.requestId : undefined;
     const reusableRequestId = failedRequestId
@@ -393,6 +406,7 @@ export function IslandDrawer({
         requestId: reusableRequestId,
         ...(consumed.target.kind === 'task' ? { taskId: consumed.target.taskId } : {}),
         text: consumed.text,
+        ...(consumed.browserTarget ? { target: consumed.browserTarget } : {}),
         stagedImageIds: stateRef.current.imageIds,
       }
       : null;
@@ -416,6 +430,7 @@ export function IslandDrawer({
     void getDesktopApi().startVoiceCapture({
       target: voiceTarget,
       triggerMode: 'hands_free',
+      ...(voiceTarget.kind === 'home' && browserTarget ? { browserTarget } : {}),
       ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
     }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
   };
@@ -481,19 +496,22 @@ export function IslandDrawer({
     const exactContent = current.draft === pending.text
       && sameStagedImageIds(current.imageIds, pending.imageIds)
       && sameStagedImageIds(current.fileContextIds, pending.fileContextIds)
-      && current.destination === pending.destination;
+      && current.destination === pending.destination
+      && sameBrowserTarget(current.browserTarget, pending.target);
     setDraft(value => value === pending.text ? '' : value);
     setDestination(value => value === pending.destination ? HOME_VALUE : value);
+    setBrowserTarget(value => sameBrowserTarget(value, pending.target) ? null : value);
     clearStagedImagesForScope(scope, pending.imageIds);
     clearFileContextsForScope(scope, pending.fileContextIds);
     clearOfferRefine();
     if (exactContent) request.current = null;
     const remainingImages = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
     const remainingFiles = stateRef.current.fileContextIds.filter(id => !pending.fileContextIds.includes(id));
+    const remainingTarget = sameBrowserTarget(current.browserTarget, pending.target) ? null : current.browserTarget;
     void getDesktopApi().setCompanionDraftDirty({
       dirty: Boolean(
         (current.draft === pending.text ? '' : current.draft)
-        || remainingImages.length || remainingFiles.length,
+        || remainingImages.length || remainingFiles.length || remainingTarget,
       ),
     }).catch(() => {});
   }, [clearFileContextsForScope, clearOfferRefine, clearStagedImagesForScope, request, scope, setDraft]);
@@ -525,7 +543,8 @@ export function IslandDrawer({
         const inFlight = pendingHandoff.current;
         const hasNewImages = current.imageIds.some(id => !late.imageIds.includes(id));
         const hasNewFiles = current.fileContextIds.some(id => !late.fileContextIds.includes(id));
-        const sameContent = current.draft === late.text && current.destination === late.destination;
+        const sameContent = current.draft === late.text && current.destination === late.destination
+          && sameBrowserTarget(current.browserTarget, late.target);
         if (!inFlight && !hasNewImages && !hasNewFiles && sameContent) {
           // Nothing was added after the timeout: the whole stale draft is now duplicated in the
           // workbench, so clear text, destination, images and file Context together.
@@ -541,8 +560,9 @@ export function IslandDrawer({
         clearFileContextsForScope(scope, adoptedFileIds);
         const remainingImages = current.imageIds.filter(id => !adoptedIds.includes(id));
         const remainingFiles = current.fileContextIds.filter(id => !adoptedFileIds.includes(id));
+        const remainingTarget = sameBrowserTarget(current.browserTarget, late.target) ? null : current.browserTarget;
         void getDesktopApi().setCompanionDraftDirty({
-          dirty: Boolean(current.draft || remainingImages.length || remainingFiles.length),
+          dirty: Boolean(current.draft || remainingImages.length || remainingFiles.length || remainingTarget),
         }).catch(() => {});
       }
     });
@@ -604,6 +624,7 @@ export function IslandDrawer({
 
   const chooseDestination = (next: ChatDestination) => {
     setDestination(next);
+    if (next !== HOME_VALUE) setBrowserTarget(null);
     request.current = null;
     setError(null);
     void getDesktopApi().setCompanionSurface({
@@ -631,6 +652,7 @@ export function IslandDrawer({
     await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
     setDraft('');
     setDestination(HOME_VALUE);
+    setBrowserTarget(null);
     request.current = null;
     // A refined Offer was consumed by the send: converge it server-side so its card cannot re-pop.
     if (refine) {
@@ -664,6 +686,7 @@ export function IslandDrawer({
       requestId: crypto.randomUUID(),
       ...(existingTaskId ? { taskId: existingTaskId } : {}),
       text,
+      ...(browserTarget ? { target: browserTarget } : {}),
       stagedImageIds: imageIds,
     };
     const current = request.current;
@@ -677,13 +700,14 @@ export function IslandDrawer({
           requestId: current.requestId,
           ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
           ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
+          ...(browserTarget ? { target: browserTarget } : {}),
         });
         await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
         return;
       } else if (destination === NEW_TASK_VALUE) {
         if (!current.taskId) {
           current.taskId = (await api.createTask({
-            title: text.slice(0, 60) || 'WALLA 新任务',
+            title: text.slice(0, 60) || 'Wick 新任务',
             operationId: current.operationId,
           })).id;
         }
@@ -730,18 +754,17 @@ export function IslandDrawer({
           }
         } catch { /* Keep the draft when reconciliation is unavailable. */ }
       }
-      // 专属对话本身也可能占着执行槽，归因范围要包含 homeTask。
-      const allTasks = homeTask && !tasks.some(task => task.id === homeTask.id) ? [homeTask, ...tasks] : tasks;
-      const runningTask = allTasks.find(task => task.status === 'running');
-      const waitingTask = allTasks.find(task => task.status === 'waiting');
+      // 阶段 D 后台任务不限并发，灵动岛发送到 Home 时只有 Home 自身执行/等待才会阻塞本槽；
+      // 绝不把无关后台任务错当成 Home 冲突，也不掩盖模型/配置锁定错误。
+      const homeRunning = homeTask?.status === 'running';
+      const homeWaiting = homeTask?.status === 'waiting';
       const authOrConfigLock = unconfigured
-        || (failure.code === 'GOALLEAD_409' && !runningTask && !waitingTask && /模型|提供商|配置|登录|认证/.test(failure.message));
-      // 只有 running 才是“正在执行”；waiting 的任务不该被说成占用执行槽。
-      const busyTask = !authOrConfigLock && failure.code === 'GOALLEAD_409' ? runningTask : undefined;
+        || (failure.code === 'WICK_409' && !homeRunning && !homeWaiting && /模型|提供商|配置|登录|认证/.test(failure.message));
+      const busyHome = !authOrConfigLock && failure.code === 'WICK_409' && homeRunning ? homeTask : undefined;
       setError({
-        message: busyTask ? '已有任务正在执行，请在工作台查看。' : failure.message,
+        message: busyHome ? '专属对话正在执行，请稍后再试。' : failure.message,
         settings: authOrConfigLock,
-        runningTaskId: busyTask?.id,
+        runningTaskId: busyHome?.id,
       });
     } finally {
       setSubmitting(false);
@@ -750,7 +773,7 @@ export function IslandDrawer({
 
   const onSectionKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (escapeFromLayer.current || modelPickerOpen || windowPickerOpen || previewOpen
+    if (escapeFromLayer.current || modelPickerOpen || windowPickerOpen || browserPickerOpen || previewOpen
       || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
     event.preventDefault();
     if (!dirty) {
@@ -767,7 +790,7 @@ export function IslandDrawer({
   const openHandoff = () => {
     if (pendingHandoff.current) return;
     const isNewTask = destination === NEW_TASK_VALUE;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length);
+    const hasHandoff = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length || browserTarget);
     // 新任务意图即使没有文字也必须交给工作台，否则会退回当前任务或 Home。
     if (!isNewTask && !hasHandoff) {
       void getDesktopApi().openMainWindow({
@@ -794,6 +817,7 @@ export function IslandDrawer({
       pendingHandoff.current = {
         id: handoffId,
         text: draft,
+        target: browserTarget,
         imageIds: stagedImages.map(image => image.id),
         fileContextIds: stagedFileContextIds,
         destination,
@@ -807,6 +831,7 @@ export function IslandDrawer({
         text: draft,
         taskId: selectedTask?.id ?? null,
         ...(isNewTask ? { newTask: true } : {}),
+        ...(browserTarget ? { target: browserTarget } : {}),
         ...(handoffId ? { handoffId } : {}),
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
         ...(stagedFileContextIds.length ? { stagedFileContextIds } : {}),
@@ -860,7 +885,7 @@ export function IslandDrawer({
     <section
       ref={sectionRef}
       className="island-drawer"
-      aria-label="WALLA 灵动岛抽屉"
+      aria-label="Wick 灵动岛抽屉"
       tabIndex={-1}
       onKeyDown={onSectionKeyDown}
       onBlur={scheduleBlurCollapse}
@@ -973,13 +998,13 @@ export function IslandDrawer({
                 homeMessages.length ? (
                   homeMessages.map(message => (
                     <div className="island-home-message" key={message.id}>
-                      <span className="island-home-speaker">{message.role === 'user' ? '你' : 'WALLA'}</span>
+                      <span className="island-home-speaker">{message.role === 'user' ? '你' : 'Wick'}</span>
                       <span className="island-home-text">{message.text}</span>
                     </div>
                   ))
                 ) : (
                   <p className="island-empty-copy">
-                    {homeTask ? '专属对话还没有消息，直接输入即可继续。' : '直接与 WALLA 对话，发送首条消息时自动开启专属对话。'}
+                    {homeTask ? '专属对话还没有消息，直接输入即可继续。' : '直接与 Wick 对话，发送首条消息时自动开启专属对话。'}
                   </p>
                 )
               ) : null}
@@ -1089,6 +1114,17 @@ export function IslandDrawer({
 
           <div className="island-composer">
             <div className="island-context-panel">
+              {destination === HOME_VALUE && (
+                <BrowserTargetPicker
+                  value={browserTarget}
+                  disabled={submitting}
+                  onOpenChange={setBrowserPickerOpen}
+                  onChange={target => {
+                    setBrowserTarget(target);
+                    request.current = null;
+                  }}
+                />
+              )}
               <ImageContextBar
                 scope={scope}
                 compact
@@ -1106,9 +1142,9 @@ export function IslandDrawer({
             <textarea
               ref={inputRef}
               data-testid="companion-command-input"
-              aria-label={selectedTask ? `继续追问：${selectedTask.title}` : '告诉 WALLA 你想做什么'}
+              aria-label={selectedTask ? `继续追问：${selectedTask.title}` : '告诉 Wick 你想做什么'}
               disabled={submitting}
-              placeholder={selectedTask ? `继续追问「${selectedTask.title}」…` : '告诉 WALLA 你想做什么…'}
+              placeholder={selectedTask ? `继续追问「${selectedTask.title}」…` : '告诉 Wick 你想做什么…'}
               maxLength={draftLimit}
               rows={1}
               value={draft}

@@ -246,7 +246,7 @@ test('Tier 1 git 真实仓库：diff/log/status 不执行 textconv、external di
   try {
     await runGit('init', '-q', '.');
     await runGit('config', 'user.email', 'test@example.com');
-    await runGit('config', 'user.name', 'WALLA Test');
+    await runGit('config', 'user.name', 'Wick Test');
     await writeFile(join(f.artifactDir, '.gitattributes'), '*.txt diff=tc\n');
     await writeFile(join(f.artifactDir, 'file.txt'), 'before\n');
     await runGit('add', '.');
@@ -316,7 +316,7 @@ test('Tier 1 git 分隔值全局参数（-C/--namespace/--git-dir/--work-tree）
   try {
     await runGit('init', '-q', '.');
     await runGit('config', 'user.email', 'test@example.com');
-    await runGit('config', 'user.name', 'WALLA Test');
+    await runGit('config', 'user.name', 'Wick Test');
     await writeFile(join(f.artifactDir, 'tracked.txt'), 'committed\n');
     await runGit('add', '.');
     await runGit('commit', '-qm', 'init');
@@ -1011,5 +1011,143 @@ test('Workbench：取消 Run 会终止整棵命令进程组，无孤儿残留', 
   } finally {
     if (parentPid) { try { process.kill(-Number(parentPid), 'SIGKILL'); } catch { /* gone */ } }
     await f.close();
+  }
+});
+
+test('Tier 2 可写受控命令与 LocalFileCapability 共锁 Folder Grant（审批不持锁、私有 artifact 不阻塞），Tier 1 持读锁', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wick-command-path-lock-'));
+  const data = join(root, 'data');
+  const home = join(root, 'home');
+  const grantDir = join(root, 'grant');
+  await mkdir(data, { recursive: true });
+  await mkdir(home, { recursive: true });
+  await mkdir(grantDir, { recursive: true });
+  const sharedFile = join(grantDir, 'shared.txt');
+  const gateFile = join(grantDir, 'release.flag');
+  const startedFile = join(grantDir, 'started.flag');
+  await writeFile(sharedFile, 'initial');
+
+  const guard = new PathBoundaryGuard({ dataDirectory: data, homeDirectory: home });
+  const preferences = new LocalCapabilitiesPreferences(data);
+  const local = new LocalFileCapability({ dataDirectory: data, guard, preferences });
+  await local.addFolderGrant(grantDir);
+  const commands = new CommandCapability({
+    dataDirectory: data,
+    guard,
+    preferences,
+    boundaries: local,
+    sandbox: new FakeUnavailableSandbox(false),
+  });
+
+  const taskA = '11111111-1111-4111-8111-111111111111';
+  const taskB = '22222222-2222-4222-8222-222222222222';
+  const taskC = '33333333-3333-4333-8333-333333333333';
+  const makeRun = (taskId: string, signal = new AbortController().signal): CapabilityRun => ({
+    session: { sessionId: taskId, directory: join(data, 'browser-tasks', taskId), taskId },
+    runId: crypto.randomUUID(),
+    taskId,
+    role: 'task',
+    fileContextIds: [],
+    signal,
+    active: () => true,
+  });
+
+  let releaseApproval!: () => void;
+  const approvalEntered = new Promise<void>(resolve => {
+    commands.setApprovalHandler(async () => {
+      resolve();
+      await new Promise<void>(done => { releaseApproval = done; });
+      return { approved: true };
+    });
+  });
+
+  try {
+    // 1. Start Tier 2 command on grantDir: waits in approval first.
+    const cmdPromise = commands.execute(makeRun(taskA), {
+      name: 'run_command',
+      shell: true,
+      writable: true,
+      cwd: grantDir,
+      command: `echo started > "${startedFile}"; while [ ! -f "${gateFile}" ]; do sleep 0.02; done; echo from-cmd > "${sharedFile}"`,
+    });
+    await approvalEntered;
+
+    // While awaiting approval, taskB can freely write to grantDir (approval never holds path lock).
+    await local.execute(makeRun(taskB), {
+      name: 'fs_write', path: sharedFile, content: 'written-during-approval',
+    });
+    assert.equal(await readFile(sharedFile, 'utf8'), 'written-during-approval');
+
+    // Approve command and wait until child process is running inside the write lock.
+    releaseApproval();
+    await until(async () => await readFile(startedFile, 'utf8').catch(() => '') !== '', 'command started');
+
+    // While Tier 2 command holds write lock on grantDir, taskB fs_read & fs_write on grantDir must wait.
+    let taskBReadDone = false;
+    const taskBRead = local.execute(makeRun(taskB), { name: 'fs_read', path: sharedFile }).then(res => {
+      taskBReadDone = true;
+      return res;
+    });
+    const abortCtrl = new AbortController();
+    const taskBAbortedWrite = local.execute(makeRun(taskB, abortCtrl.signal), {
+      name: 'fs_write', path: join(grantDir, 'aborted.txt'), content: 'nope',
+    });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(taskBReadDone, false, 'Tier 2 命令持写锁期间，另一任务对同授权目录的 fs_read 必须排队');
+
+    // Unrelated taskC writing to its own private data/artifacts/<taskC>/ must NOT be blocked.
+    const artifactWrite = await local.execute(makeRun(taskC), {
+      name: 'fs_write', path: 'private.txt', content: 'private-ok',
+    });
+    assert.equal((artifactWrite.data as { scope: string }).scope, 'artifact');
+
+    // Aborting taskB's waiting write immediately cancels it without waiting for the command.
+    abortCtrl.abort(new Error('abort-waiting-fs-write'));
+    await assert.rejects(taskBAbortedWrite, /abort-waiting-fs-write/);
+
+    // Release the command: command finishes writing 'from-cmd', then taskBRead observes 'from-cmd'.
+    await writeFile(gateFile, 'go');
+    await cmdPromise;
+    const readRes = await taskBRead;
+    assert.equal((readRes.data as { content: string }).content.trim(), 'from-cmd');
+
+    // 2. Tier 1 read-only command shares read lock with concurrent readers and waits behind a write lock.
+    let releaseRead!: () => void;
+    const readHeld = new Promise<void>(resolve => { releaseRead = resolve; });
+    const readStarted = new Promise<void>(resolve => {
+      void local.pathLocks.acquire([{ path: sharedFile, mode: 'read' }], async () => {
+        resolve();
+        await readHeld;
+      });
+    });
+    await readStarted;
+    const tier1WhileRead = await commands.execute(makeRun(taskA), {
+      name: 'run_command', executable: 'cat', args: [sharedFile],
+    });
+    assert.match((tier1WhileRead.data as { output: string }).output, /from-cmd/);
+    releaseRead();
+
+    let releaseWrite!: () => void;
+    const writeHeld = new Promise<void>(resolve => { releaseWrite = resolve; });
+    const writeStarted = new Promise<void>(resolve => {
+      void local.pathLocks.acquire([{ path: sharedFile, mode: 'write' }], async () => {
+        resolve();
+        await writeHeld;
+      });
+    });
+    await writeStarted;
+    let tier1Finished = false;
+    const tier1BehindWrite = commands.execute(makeRun(taskA), {
+      name: 'run_command', executable: 'cat', args: [sharedFile],
+    }).then(res => { tier1Finished = true; return res; });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(tier1Finished, false, 'Tier 1 只读命令必须等待重叠写锁释放');
+    releaseWrite();
+    await tier1BehindWrite;
+    assert.equal(tier1Finished, true);
+  } finally {
+    commands.shutdown();
+    local.shutdown();
+    await rm(root, { recursive: true, force: true });
   }
 });

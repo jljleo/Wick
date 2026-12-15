@@ -85,8 +85,8 @@ test('唤起只记录前台应用身份，零像素', async () => {
   assert.equal(capture.captureFrame, 0);
 });
 
-test('WALLA 自己是前台时不记为目标', async () => {
-  const { port } = desktopPort({ getFrontmostContext: async () => frontmostContext({ appName: 'WALLA', pid: SELF_PID }) });
+test('Wick 自己是前台时不记为目标', async () => {
+  const { port } = desktopPort({ getFrontmostContext: async () => frontmostContext({ appName: 'Wick', pid: SELF_PID }) });
   const { instance } = coordinator({ desktop: port });
   assert.equal(await instance.noteSummonTarget(), null);
 });

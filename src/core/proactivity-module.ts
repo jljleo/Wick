@@ -330,7 +330,7 @@ class ProactivityModuleCore implements ProactivityModule {
     const actions: OfferAction[] = [
       { id: 'open', label: '查看任务', kind: 'open_workbench', taskId: trigger.taskId },
       {
-        id: 'ask', label: trigger.pendingReason ? '让 WALLA 继续处理' : '问问 WALLA', kind: 'dispatch_home',
+        id: 'ask', label: trigger.pendingReason ? '让 Wick 继续处理' : '问问 Wick', kind: 'dispatch_home',
         prompt: slice(
           trigger.pendingReason
             ? `任务「${trigger.title}」停在：${trigger.pendingReason}。请帮我判断下一步。`
@@ -381,7 +381,7 @@ class ProactivityModuleCore implements ProactivityModule {
         reason: slice(candidate.reason, 2000),
         preview: slice(candidate.evidenceRef ?? candidate.reason, 2000),
         actions: [{
-          id: 'ask', label: '让 WALLA 看看', kind: 'dispatch_home',
+          id: 'ask', label: '让 Wick 看看', kind: 'dispatch_home',
           prompt: slice(`有个可能的关注点：${candidate.title}。原因：${candidate.reason}。请帮我判断是否需要处理。`, 4000),
         }],
         invalidation: { expiresAt: new Date(now.getTime() + OFFER_TTL_MS).toISOString() },
@@ -419,7 +419,7 @@ class ProactivityModuleCore implements ProactivityModule {
       reason: slice(trigger.summary || trigger.label, 2000),
       preview: slice(trigger.summary, 2000),
       actions: [{
-        id: 'ask', label: '让 WALLA 看看', kind: 'dispatch_home',
+        id: 'ask', label: '让 Wick 看看', kind: 'dispatch_home',
         prompt: slice(`外部只读信号「${trigger.label}」变化：${trigger.summary}。请帮我判断是否需要处理。`, 4000),
       }],
       invalidation: { expiresAt: new Date(now.getTime() + OFFER_TTL_MS).toISOString() },
@@ -650,7 +650,7 @@ class ProactivityModuleCore implements ProactivityModule {
   #commitmentPrompt(commitment: CommitmentRecord, trigger: CommitmentDueTrigger) {
     const summary = trigger.evidence.summary?.trim() || '（无摘要）';
     const systemPrompt = [
-      '你是 WALLA 的一次性守约核查器。只判断给出的只读证据是否已经让守约条件不再成立。',
+      '你是 Wick 的一次性守约核查器。只判断给出的只读证据是否已经让守约条件不再成立。',
       '只输出严格 JSON，不要 Markdown：',
       '{"outcome":"resolved"|"needs_offer"|"unverifiable","summary":"不超过120字的结论","reason":"可选原因"}',
       'resolved = 条件已满足，可以静默归档；needs_offer = 仍需要用户决定；',

@@ -91,7 +91,7 @@ const screenPort: ScreenOsPort = {
       fetchWindowIcons: false,
     });
     return sources
-      .filter(source => !ownWindowIds.has(source.id) && !/^(WALLA|GoalLead)$/i.test(source.name))
+      .filter(source => !ownWindowIds.has(source.id) && !/^(Wick|WALLA|GoalLead)$/i.test(source.name))
       .map(source => ({
         id: source.id,
         name: source.name || '未命名窗口',

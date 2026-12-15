@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { SafeMarkdown } from '../../src/renderer/components/SafeMarkdown.tsx';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let cleanupBridge: (() => void) | undefined;
 afterEach(() => {
@@ -12,7 +12,7 @@ afterEach(() => {
 
 test('安全链接支持弹出确认打开默认浏览器或复制到剪贴板', async () => {
   const user = userEvent.setup();
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   cleanupBridge = fake.installAsWindowGlobal();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   render(<SafeMarkdown content={'[查看资料](https://example.org/report)'} />);
@@ -80,7 +80,7 @@ test('已知语言显示语法 token，未知语言回退且复制保留完整�
 
 test('长文顶部外链的操作栏锚定于触发链接的弹层中，而非追加在全文末尾', async () => {
   const user = userEvent.setup();
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   cleanupBridge = fake.installAsWindowGlobal();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   const { container } = render(

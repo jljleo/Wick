@@ -102,7 +102,7 @@ export class WindowShell {
       { label: stealth ? '退出专注/投屏隐身' : '专注/投屏隐身', click: () => { void companion?.setStealth(!stealth); } },
       { label: '偏好设置', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
       { type: 'separator' },
-      { label: '退出 WALLA', click: () => this.#host.os.app.quit() },
+      { label: '退出 Wick', click: () => this.#host.os.app.quit() },
     ]));
   }
 
@@ -119,17 +119,17 @@ export class WindowShell {
     ];
     const template: HostMenuItem[] = [
       ...(isMac ? [{
-        label: 'WALLA',
+        label: 'Wick',
         submenu: [
-          { role: 'about', label: '关于 WALLA' },
+          { role: 'about', label: '关于 Wick' },
           { type: 'separator' },
           { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
           { type: 'separator' },
-          { role: 'hide', label: '隐藏 WALLA' },
+          { role: 'hide', label: '隐藏 Wick' },
           { role: 'hideOthers', label: '隐藏其他' },
           { role: 'unhide', label: '全部显示' },
           { type: 'separator' },
-          { role: 'quit', label: '退出 WALLA' },
+          { role: 'quit', label: '退出 Wick' },
         ],
       }] : []),
       { label: '编辑', submenu: [
@@ -150,7 +150,7 @@ export class WindowShell {
     const { os } = this.#host;
     try {
       this.#tray = os.createTray(this.createTrayIcon());
-      this.#tray.setToolTip('WALLA 桌面助手');
+      this.#tray.setToolTip('Wick 桌面助手');
       this.updateTrayMenu();
       if (os.platform !== 'darwin') this.#tray.on('click', () => this.summonCompanion());
     } catch (error) {
@@ -192,8 +192,8 @@ export class WindowShell {
     return {
       preload: join(os.app.getAppPath(), 'dist', 'electron', 'preload.cjs'),
       additionalArguments: [
-        `--goallead-csp-nonce=${this.#host.cspNonce()}`,
-        `--goallead-initial-theme=${this.#host.companion()?.getState().theme ?? 'dark'}`,
+        `--wick-csp-nonce=${this.#host.cspNonce()}`,
+        `--wick-initial-theme=${this.#host.companion()?.getState().theme ?? 'dark'}`,
       ],
       nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
     };
@@ -204,7 +204,7 @@ export class WindowShell {
     const companion = this.#host.companion();
     if (!companion || windows.companion || this.#host.isClosed()) return;
     const appWindow = os.createWindow({
-      ...companion.getInitialCompanionBounds(), title: 'WALLA', frame: false, transparent: true,
+      ...companion.getInitialCompanionBounds(), title: 'Wick', frame: false, transparent: true,
       hasShadow: false, backgroundColor: '#00000000', enableLargerThanScreen: true, hiddenInMissionControl: true,
       alwaysOnTop: true, maximizable: false, fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
       ...(os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
@@ -258,7 +258,7 @@ export class WindowShell {
     if (!companion || windows.main || this.#host.isClosed()) return;
     const appWindow = os.createWindow({
       ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
-      title: 'WALLA', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
+      title: 'Wick', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
       ...(os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
       maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
     });

@@ -73,7 +73,7 @@ propTest(
     .cover('full', 20),
 );
 
-const statusGen = gen.constantFrom('idle', 'running', 'waiting', 'queued', 'succeeded', 'failed') as Gen<IslandTaskSnapshot['status']>;
+const statusGen = gen.constantFrom('idle', 'running', 'waiting', 'succeeded', 'failed') as Gen<IslandTaskSnapshot['status']>;
 const pendingGen: Gen<IslandTaskSnapshot['pending']> = gen.oneOf(
   gen.constant([] as IslandTaskSnapshot['pending']),
   gen.constant([{ approval: { approvalId: 'a-1', capability: 'desktop_click', actionSummary: 'x', targetApp: 'Notes', riskReason: 'r', phase: 'requested' as const } }] as IslandTaskSnapshot['pending']),
@@ -122,7 +122,7 @@ propTest(
       collect(obs.unreadIds.length ? 'has-unread' : 'no-unread');
       const env = summarizeIslandEnvironment(curr, homeTaskId);
       const activeWork = curr.filter(t => !t.archivedAt && t.id !== homeTaskId);
-      assert.equal(env.hasActiveTasks, activeWork.some(t => t.status === 'running' || t.status === 'waiting' || t.status === 'queued'));
+      assert.equal(env.hasActiveTasks, activeWork.some(t => t.status === 'running' || t.status === 'waiting'));
       assert.equal(env.hasPendingIntervention, env.pendingInterventionKey !== null);
 
       const projection = projectIslandSurface({

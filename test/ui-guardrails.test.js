@@ -116,13 +116,13 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     await writeFile(
       join(root, 'src/renderer/lib-ok.ts'),
       [
-        "import type { GoalLeadApi } from '../electron/contract.ts';",
+        "import type { WickApi } from '../electron/contract.ts';",
         "import type { ScreenSettings } from '../../screen/screen-contract.ts';",
         'import type {',
         '  TaskDetail,',
         '  TaskSummary,',
         "} from '../../storage/workspace-contract.ts';",
-        'export type { GoalLeadApi, ScreenSettings, TaskDetail, TaskSummary };',
+        'export type { WickApi, ScreenSettings, TaskDetail, TaskSummary };',
       ].join('\n'),
     );
     await writeFile(
@@ -520,9 +520,9 @@ test('S10-2 & S10-6：macOS 权限三分、helper 单独签名与 asar 去重', 
 test('S10-2：wrapOptionsForFile 只为原生 helper 注入麦克风权限', async () => {
   const { wrapOptionsForFile } = await import('../scripts/mac-sign.mjs');
   const optionsForFile = wrapOptionsForFile(filePath => ({ entitlements: `base:${filePath}` }), '/tmp/helper.plist');
-  const app = 'release/mac-arm64/GoalLead.app/Contents/MacOS/GoalLead';
-  const framework = 'release/mac-arm64/GoalLead.app/Contents/Frameworks/Electron Framework.framework/Electron Framework';
-  const helper = 'release/mac-arm64/GoalLead.app/Contents/Resources/native/walla-helper';
+  const app = 'release/mac-arm64/Wick.app/Contents/MacOS/Wick';
+  const framework = 'release/mac-arm64/Wick.app/Contents/Frameworks/Electron Framework.framework/Electron Framework';
+  const helper = 'release/mac-arm64/Wick.app/Contents/Resources/native/wick-helper';
   assert.deepEqual(optionsForFile(app), { entitlements: `base:${app}` });
   assert.deepEqual(optionsForFile(framework), { entitlements: `base:${framework}` });
   assert.deepEqual(optionsForFile(helper), { entitlements: '/tmp/helper.plist', hardenedRuntime: true });

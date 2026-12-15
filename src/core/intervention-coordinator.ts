@@ -11,8 +11,23 @@ export type ApprovalDecision = { approved: boolean; grantScope?: GrantScope; can
 
 type WaiterResult = PeerResult | ApprovalDecision;
 
+export type LiveInterventionSnapshot = {
+  taskId: string;
+  sessionId: string;
+  runId: string;
+  kind: InterventionKind;
+  arrivalSeq: number;
+  occurredAt: string;
+  interventionKey: string;
+  summary: string;
+};
+
 type Waiter = InterventionContext & {
   kind: InterventionKind;
+  arrivalSeq: number;
+  occurredAt: string;
+  interventionKey: string;
+  summary: string;
   plan: PlanEvent | null;
   request: UserRequest | null;
   approval: ApprovalEvent | null;
@@ -41,6 +56,7 @@ export type InterventionDeps = {
 export class InterventionCoordinator {
   #deps: InterventionDeps;
   #waiting = new Map<string, Waiter>();
+  #nextArrivalSeq = 0;
 
   constructor(deps: InterventionDeps) {
     this.#deps = deps;
@@ -49,6 +65,22 @@ export class InterventionCoordinator {
   isSessionWaiting(sessionId: string): boolean {
     for (const waiter of this.#waiting.values()) if (waiter.sessionId === sessionId) return true;
     return false;
+  }
+
+  /** Returns all currently live blocking interventions sorted strictly oldest-first by arrivalSeq. */
+  liveInterventions(): LiveInterventionSnapshot[] {
+    return [...this.#waiting.values()]
+      .sort((left, right) => left.arrivalSeq - right.arrivalSeq)
+      .map(waiter => ({
+        taskId: waiter.taskId,
+        sessionId: waiter.sessionId,
+        runId: waiter.runId,
+        kind: waiter.kind,
+        arrivalSeq: waiter.arrivalSeq,
+        occurredAt: waiter.occurredAt,
+        interventionKey: waiter.interventionKey,
+        summary: waiter.summary,
+      }));
   }
 
   // A minor revision is recorded and accepted immediately; only blocking plans register a waiter.
@@ -284,7 +316,10 @@ export class InterventionCoordinator {
     }
   }
 
-  #wait<T>(key: string, waiter: Omit<Waiter, 'resolve' | 'reject'>): Promise<T> {
+  #wait<T>(
+    key: string,
+    waiter: Omit<Waiter, 'resolve' | 'reject' | 'arrivalSeq' | 'occurredAt' | 'interventionKey' | 'summary'>,
+  ): Promise<T> {
     if (this.#waiting.has(key)) throw new UserError('相同人工请求已经存在。', 409);
     const active = this.#deps.active(waiter.sessionId);
     if (!active) throw new UserError('当前任务已结束，不能创建人工请求。', 409);
@@ -312,9 +347,28 @@ export class InterventionCoordinator {
         kind: 'status', text: '高危操作待批准', exitCode: null, approval: waiter.approval,
       });
     }
+    const arrivalSeq = ++this.#nextArrivalSeq;
+    const occurredAt = new Date().toISOString();
+    const interventionKey = waiter.approval
+      ? `${waiter.taskId}:approval:${waiter.approval.approvalId}`
+      : waiter.request
+        ? `${waiter.taskId}:request:${waiter.request.requestId}`
+        : `${waiter.taskId}:plan:${waiter.plan!.planId}:${waiter.plan!.revision}`;
+    const summary = waiter.approval?.actionSummary?.trim()
+      || waiter.request?.prompt?.trim()
+      || waiter.plan?.summary?.trim()
+      || '等待你的处理。';
     active.pause();
     return new Promise<T>((resolve, reject) => {
-      this.#waiting.set(key, { ...waiter, resolve: resolve as unknown as (result: WaiterResult) => void, reject });
+      this.#waiting.set(key, {
+        ...waiter,
+        arrivalSeq,
+        occurredAt,
+        interventionKey,
+        summary,
+        resolve: resolve as unknown as (result: WaiterResult) => void,
+        reject,
+      });
       this.#deps.onWaiting?.(waiter.sessionId);
       this.#deps.onChange(true);
     }).finally(() => {

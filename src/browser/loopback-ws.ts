@@ -128,7 +128,7 @@ export class LoopbackWsServer {
         this.server = null;
         this.boundPort = null;
         if (error.code === 'EADDRINUSE') {
-          reject(new UserError(`浏览器桥接端口 ${this.requestedPort} 已被占用，可设置 GOALLEAD_BRIDGE_PORT 更改端口。`, 409));
+          reject(new UserError(`浏览器桥接端口 ${this.requestedPort} 已被占用，可设置 WICK_BRIDGE_PORT 更改端口。`, 409));
           return;
         }
         reject(error);

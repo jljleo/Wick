@@ -238,9 +238,9 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
     <div className="cognition-panel flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-app)]">
       <div className="mx-auto flex w-full max-w-[768px] flex-col gap-7 px-6 py-7">
         <header className="flex flex-col gap-1.5">
-          <h1 className="m-0 text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">WALLA 眼中的我</h1>
+          <h1 className="m-0 text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">Wick 眼中的我</h1>
           <p className="m-0 text-[12px] leading-5 text-[var(--text-secondary)]">
-            这些是 WALLA 会带进日常对话的偏好与关注。你告诉我的会立即生效；我推测的来自空闲整理，随时可以修改或撤回。
+            这些是 Wick 会带进日常对话的偏好与关注。你告诉我的会立即生效；我推测的来自空闲整理，随时可以修改或撤回。
           </p>
         </header>
 
@@ -290,7 +290,7 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
           {preferences.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-6 text-center">
               <p className="m-0 text-[14px] text-[var(--text-secondary)]">还没有记住任何偏好。</p>
-              <p className="m-0 mt-1 text-[12px] text-[var(--text-muted)]">平时在对话或灵动岛里说一句「以后…」，WALLA 就会记住；也可以点右上角手动新增。</p>
+              <p className="m-0 mt-1 text-[12px] text-[var(--text-muted)]">平时在对话或灵动岛里说一句「以后…」，Wick 就会记住；也可以点右上角手动新增。</p>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
@@ -336,7 +336,7 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
         <SettingSection title="你还在替我留意什么">
           {attentions.length === 0 ? (
             <p className="m-0 rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-4 text-center text-[12px] text-[var(--text-muted)]">
-              目前没有需要持续留意的事。你说「帮我盯着…」时，WALLA 会放在这里。
+              目前没有需要持续留意的事。你说「帮我盯着…」时，Wick 会放在这里。
             </p>
           ) : (
             <div className="flex flex-col gap-2">
@@ -437,7 +437,7 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
           <AlertDialogHeader>
             <AlertDialogTitle>停止使用这条偏好？</AlertDialogTitle>
             <AlertDialogDescription>
-              WALLA 会立即停止在后续对话中使用它，并写入一条撤回记录，避免从历史回答里重新学回来。
+              Wick 会立即停止在后续对话中使用它，并写入一条撤回记录，避免从历史回答里重新学回来。
               原始对话记录仍会保留；当前版本只提供 L1「停止使用」，不会删除原文。
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -465,7 +465,7 @@ export function CognitionPanel({ onSelectTask }: { onSelectTask: (taskId: string
           <AlertDialogHeader>
             <AlertDialogTitle>清空所有推测偏好？</AlertDialogTitle>
             <AlertDialogDescription>
-              「你明确告诉我的」偏好不受影响。清空只停止使用 WALLA 从协作中推测的条目，原始对话记录仍会保留。
+              「你明确告诉我的」偏好不受影响。清空只停止使用 Wick 从协作中推测的条目，原始对话记录仍会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="dialog-actions">

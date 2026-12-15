@@ -14,6 +14,7 @@ import type {
   CapabilitySession,
 } from '../core/capability-hub.ts';
 import type { PathBoundaryGuard } from './path-boundary.ts';
+import { PathPrefixLockManager, type PathLockManager, type PathLockRequest } from './path-lock.ts';
 import type { LocalCapabilitiesPreferences } from './local-preferences.ts';
 import {
   COMMAND_CAPABILITY_ID,
@@ -438,6 +439,7 @@ export async function classifyCommand(
 
 /** App-layer boundaries owned by the ticket 03 local file capability. */
 export type CommandBoundarySource = {
+  readonly pathLocks?: PathLockManager;
   resolveTaskBoundaries(taskId: string, sessionId: string): Promise<{
     artifactDir: string;
     writableGrants: string[];
@@ -449,6 +451,7 @@ export type CommandCapabilityOptions = {
   dataDirectory: string;
   guard: PathBoundaryGuard;
   boundaries: CommandBoundarySource;
+  pathLocks?: PathLockManager;
   preferences?: LocalCapabilitiesPreferences | null;
   sandbox?: CommandSandboxPort;
 };
@@ -549,6 +552,7 @@ export class CommandCapability implements CapabilityAdapter {
   readonly #dataDirectory: string;
   readonly #guard: PathBoundaryGuard;
   readonly #boundaries: CommandBoundarySource;
+  readonly #pathLocks: PathLockManager;
   readonly #preferences: LocalCapabilitiesPreferences | null;
   readonly #sandbox: CommandSandboxPort;
   readonly #activeGroups = new Set<number>();
@@ -558,6 +562,7 @@ export class CommandCapability implements CapabilityAdapter {
     this.#dataDirectory = input.dataDirectory;
     this.#guard = input.guard;
     this.#boundaries = input.boundaries;
+    this.#pathLocks = input.pathLocks ?? input.boundaries.pathLocks ?? new PathPrefixLockManager();
     this.#preferences = input.preferences ?? null;
     this.#sandbox = input.sandbox ?? new SeatbeltSandbox();
   }
@@ -643,11 +648,62 @@ export class CommandCapability implements CapabilityAdapter {
         writableGrants: latestBoundaries.writableGrants,
         readableContexts: latestBoundaries.readableContexts,
       });
-      return this.#spawnCommand(run, latestClassification, latestBoundaries.artifactDir,
-        latestBoundaries.writableGrants, sandboxState);
+      const lockRequests = await this.#lockRequestsForCommand(
+        latestClassification,
+        action.args ?? [],
+        latestBoundaries,
+      );
+      return this.#pathLocks.acquire(
+        lockRequests,
+        () => this.#spawnCommand(run, latestClassification, latestBoundaries.artifactDir,
+          latestBoundaries.writableGrants, sandboxState),
+        { signal: run.signal },
+      );
     }
 
-    return this.#spawnCommand(run, classification, boundaries.artifactDir, boundaries.writableGrants, sandboxState);
+    const lockRequests = await this.#lockRequestsForCommand(classification, action.args ?? [], boundaries);
+    return this.#pathLocks.acquire(
+      lockRequests,
+      () => this.#spawnCommand(run, classification, boundaries.artifactDir, boundaries.writableGrants, sandboxState),
+      { signal: run.signal },
+    );
+  }
+
+  async #lockRequestsForCommand(
+    command: ClassifiedCommand,
+    rawArgs: readonly string[],
+    boundaries: { artifactDir: string; writableGrants: string[]; readableContexts: string[] },
+  ): Promise<PathLockRequest[]> {
+    const requests: PathLockRequest[] = [];
+    const inArtifact = (path: string) => this.#guard.isWithinRoot(path, boundaries.artifactDir);
+    if (command.tier === 2) {
+      // Seatbelt allows writes to every shared Folder Grant (plus the Task-private artifactDir).
+      // Lock all shared Folder Grants for write while explicitly excluding the Task's private artifactDir.
+      for (const grant of boundaries.writableGrants) {
+        if (!inArtifact(grant)) requests.push({ path: grant, mode: 'write' });
+      }
+      if (!inArtifact(command.cwd)
+        && boundaries.readableContexts.some(root => this.#guard.isWithinRoot(command.cwd, root))) {
+        requests.push({ path: command.cwd, mode: 'read' });
+      }
+      return requests;
+    }
+
+    const sharedRoots = [...boundaries.writableGrants, ...boundaries.readableContexts];
+    if (!inArtifact(command.cwd) && sharedRoots.some(root => this.#guard.isWithinRoot(command.cwd, root))) {
+      requests.push({ path: command.cwd, mode: 'read' });
+    }
+    for (const raw of pathCandidates([...rawArgs])) {
+      const token = expandHome(raw, this.#guard);
+      if (!tokenLooksLikePath(raw, this.#guard) && !tokenLooksLikePath(token, this.#guard)) continue;
+      const absolute = isAbsolute(token) ? token : resolve(command.cwd, token);
+      const canonical = await this.#guard.canonicalizeTarget(absolute);
+      if (inArtifact(canonical.canonicalPath)) continue;
+      if (sharedRoots.some(root => this.#guard.isWithinRoot(canonical.canonicalPath, root))) {
+        requests.push({ path: canonical.canonicalPath, mode: 'read' });
+      }
+    }
+    return requests;
   }
 
   async resolveArtifactPath(input: {

@@ -20,6 +20,12 @@ export type ScheduledRun = {
 
 export type ResidentProcess = { ready: Promise<unknown>; run: AgentProcess['run'] };
 
+export type ExecutionSchedulerClock = {
+  now: () => number;
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (timer: ReturnType<typeof setTimeout>) => void;
+};
+
 export type ExecutionSchedulerDeps = {
   settings: () => PiSettings;
   /** Blocking human intervention: the single timeout never counts that wait. */
@@ -32,6 +38,7 @@ export type ExecutionSchedulerDeps = {
   recycleResident: (sessionId: string) => Promise<void>;
   residentIds: () => string[];
   idleMs?: number;
+  clock?: ExecutionSchedulerClock;
 };
 
 export type ExecutionLane = 'home' | 'task';
@@ -47,18 +54,26 @@ type ActiveRun = {
   done: Promise<void>;
 };
 
+const DEFAULT_CLOCK: ExecutionSchedulerClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: timer => clearTimeout(timer),
+};
+
 /**
- * Single authority for Run serialization, resident process recycling and the one
- * `timeoutMinutes` clock. Nothing is executing when no Run is registered, so an
- * idle cached worker never locks model configuration.
+ * Single authority for per-session Run concurrency, resident idle recycling and
+ * the remaining-budget `timeoutMinutes` clock. Home owns one foreground lane;
+ * distinct background Task sessions run concurrently without a global task slot.
  */
 export class ExecutionScheduler {
   #deps: ExecutionSchedulerDeps;
+  #clock: ExecutionSchedulerClock;
   #active = new Map<string, ActiveRun>();
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(deps: ExecutionSchedulerDeps) {
     this.#deps = deps;
+    this.#clock = deps.clock ?? DEFAULT_CLOCK;
   }
 
   hasRunningRun(): boolean {
@@ -72,10 +87,6 @@ export class ExecutionScheduler {
   hasTaskRun(): boolean {
     return [...this.#active.values()].some(active => active.lane === 'task'
       && !this.#deps.isSessionWaiting(active.sessionId));
-  }
-
-  hasTaskSlot(): boolean {
-    return !this.hasTaskRun();
   }
 
   runId(sessionId: string): string | undefined {
@@ -106,33 +117,64 @@ export class ExecutionScheduler {
       onPeerAction: (action: PeerAction) => Promise<PeerResult>;
     };
   }): ScheduledRun {
-    if (input.lane === 'home' ? this.hasHomeRun() : this.hasTaskRun()) {
-      throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+    if (input.lane === 'home' && this.hasHomeRun()) {
+      throw new UserError('专属对话正在执行中，请等待完成或先停止。', 409);
+    }
+    if (this.#active.has(input.sessionId) || this.#deps.isSessionWaiting(input.sessionId)) {
+      throw new UserError('当前任务正在执行或等待处理，请完成后重试。', 409);
     }
     const resident = this.#deps.resident(input.sessionId);
+    // Validate settings eagerly at dispatch without arming the deadline timer before resident.ready.
+    this.#deps.settings();
     this.#clearIdle(input.sessionId);
     const controller = new AbortController();
     const deadline = new AbortController();
+    const signal = AbortSignal.any([controller.signal, deadline.signal]);
     let timedOut = false;
+    let ready = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const pause = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    let activeSince: number | null = null;
+    let elapsedMs = 0;
+
+    const pause = () => {
+      if (activeSince !== null) {
+        elapsedMs += Math.max(0, this.#clock.now() - activeSince);
+        activeSince = null;
+      }
+      if (timer) {
+        this.#clock.clearTimeout(timer);
+        timer = null;
+      }
+    };
     const resume = () => {
       pause();
-      if (this.#deps.isSessionWaiting(input.sessionId)) return;
-      timer = setTimeout(() => {
+      if (!ready || signal.aborted || this.#deps.isSessionWaiting(input.sessionId)) return;
+      const totalMs = this.#deps.settings().timeoutMinutes * 60_000;
+      const remainingMs = Math.max(1, totalMs - elapsedMs);
+      activeSince = this.#clock.now();
+      timer = this.#clock.setTimeout(() => {
+        timer = null;
+        if (activeSince !== null) {
+          elapsedMs += Math.max(0, this.#clock.now() - activeSince);
+          activeSince = null;
+        }
+        if (signal.aborted) return;
         timedOut = true;
         deadline.abort();
-      }, this.#deps.settings().timeoutMinutes * 60_000);
-      timer.unref();
+      }, remainingMs);
+      timer.unref?.();
     };
-    const signal = AbortSignal.any([controller.signal, deadline.signal]);
-    resume();
+    signal.addEventListener('abort', pause, { once: true });
+
     const { onEvent, onPeerAction } = input.handlers(signal);
     const result = Promise.resolve().then(async () => {
       await resident.ready;
       signal.throwIfAborted();
+      ready = true;
+      resume();
       const runtimeContext = typeof input.runtimeContext === 'function'
         ? await input.runtimeContext() : input.runtimeContext;
+      signal.throwIfAborted();
       return resident.run({ id: input.runId, text: input.text, contextPrompt: input.contextPrompt,
         runtimeContext,
         maxTurns: this.#deps.settings().maxTurns, signal, onEvent, onPeerAction });
@@ -159,12 +201,12 @@ export class ExecutionScheduler {
   recycleIdle(sessionId: string) {
     this.#clearIdle(sessionId);
     if (this.#active.has(sessionId)) return;
-    const timer = setTimeout(() => {
+    const timer = this.#clock.setTimeout(() => {
       this.#idleTimers.delete(sessionId);
       if (this.#active.has(sessionId)) return;
       void this.#deps.recycleResident(sessionId).catch(() => {});
     }, this.#deps.idleMs ?? 10 * 60_000);
-    timer.unref();
+    timer.unref?.();
     this.#idleTimers.set(sessionId, timer);
   }
 
@@ -180,7 +222,7 @@ export class ExecutionScheduler {
 
   #clearIdle(sessionId: string) {
     const timer = this.#idleTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
+    if (timer) this.#clock.clearTimeout(timer);
     this.#idleTimers.delete(sessionId);
   }
 }

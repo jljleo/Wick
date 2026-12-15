@@ -228,10 +228,10 @@ export async function createProactivityHostHarness() {
 
   const env: Record<string, string | undefined> = { ...process.env };
   delete env.ELECTRON_RENDERER_URL;
-  delete env.GOALLEAD_DESKTOP_SMOKE_MOCK;
-  delete env.GOALLEAD_VOICE_SMOKE_MOCK;
-  env.GOALLEAD_BRIDGE_PORT = '0';
-  env.GOALLEAD_USER_DATA_DIR = profile;
+  delete env.WICK_DESKTOP_SMOKE_MOCK;
+  delete env.WICK_VOICE_SMOKE_MOCK;
+  env.WICK_BRIDGE_PORT = '0';
+  env.WICK_USER_DATA_DIR = profile;
 
   const hostApp = createHostApp(hostOs, {
     env,

@@ -383,7 +383,7 @@ test('LoopbackWsServer 并发启动一致、冲突后可恢复、长中文关闭
     conflict.start(),
     (error: unknown) => error instanceof UserError
       && error.message.includes(String(p1))
-      && error.message.includes('GOALLEAD_BRIDGE_PORT'),
+      && error.message.includes('WICK_BRIDGE_PORT'),
   );
   await conflict.close();
 
@@ -999,10 +999,10 @@ test('BrowserBridgeServer focusTab 与 openTab 执行安全校验、转发与超
     });
     await bridge.openTab('chrome-1', 'https://example.com/background', { background: false });
     assert.equal((chrome.received.at(-1) as { background?: boolean }).background, false);
-    await bridge.openTab('chrome-1', 'https://example.com/background', { background: true, groupTitle: 'WALLA' });
+    await bridge.openTab('chrome-1', 'https://example.com/background', { background: true, groupTitle: 'Wick' });
     assert.deepEqual(
       { background: (chrome.received.at(-1) as { background?: boolean }).background, groupTitle: (chrome.received.at(-1) as { groupTitle?: string }).groupTitle },
-      { background: true, groupTitle: 'WALLA' },
+      { background: true, groupTitle: 'Wick' },
     );
     await bridge.closeTab('chrome-1', 99);
     assert.equal((chrome.received.at(-1) as { type: string }).type, 'close_tab');
@@ -1419,14 +1419,14 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     assert.equal(calls.tabCreates[0]?.url, 'https://www.baidu.com/s?wd=weather');
     assert.equal(calls.tabCreates[0]?.active, true, '未传 background 的历史调用保持前台打开');
 
-    // S04-9：后台建标签不抢焦点，并归入同窗口彩色 WALLA 标签组；同组复用而非重复创建
-    const background = await bridge.openTab(browserId, 'https://example.com/background', { background: true, groupTitle: 'WALLA' });
+    // S04-9：后台建标签不抢焦点，并归入同窗口彩色 Wick 标签组；同组复用而非重复创建
+    const background = await bridge.openTab(browserId, 'https://example.com/background', { background: true, groupTitle: 'Wick' });
     assert.equal(calls.tabCreates.at(-1)?.active, false);
-    assert.deepEqual(tabGroups, [{ id: 1, windowId: 1, title: 'WALLA', color: 'orange' }]);
+    assert.deepEqual(tabGroups, [{ id: 1, windowId: 1, title: 'Wick', color: 'orange' }]);
     assert.deepEqual(calls.groupMoves, [{ tabIds: [background.tabId], groupId: 1 }]);
-    const background2 = await bridge.openTab(browserId, 'https://example.com/background-2', { background: true, groupTitle: 'WALLA' });
+    const background2 = await bridge.openTab(browserId, 'https://example.com/background-2', { background: true, groupTitle: 'Wick' });
     assert.deepEqual(calls.groupMoves.at(-1), { tabIds: [background2.tabId], groupId: 1 });
-    assert.equal(tabGroups.length, 1, '同窗口已有 WALLA 组时必须复用');
+    assert.equal(tabGroups.length, 1, '同窗口已有 Wick 组时必须复用');
 
     // tabGroups 不可用时静默降级为普通后台标签，不失败
     const tabGroupsMock = (chromeMock as { tabGroups?: unknown }).tabGroups;
@@ -1481,7 +1481,7 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     assert.equal(storageData.pairingToken, '');
     assert.equal(storageData.pairingBlocked, 'revoked');
     await waitUntil(() => calls.debuggerDetaches.filter(id => id === 101).length === detachesBeforeReconnect + 2);
-    await onAlarm.emit({ name: 'codelead-bridge-keepalive' });
+    await onAlarm.emit({ name: 'wick-bridge-keepalive' });
     await onStartup.emit();
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(bridge.getTree().pendingPairings.length, 0, '取消授权后 alarm/startup 不得自动重新申请');
@@ -1492,7 +1492,7 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     assert.ok(pushedStatuses.some(s => s.status === 'pending_approval' && /^\d{4}$/.test(s.verificationCode ?? '')));
     await bridge.respondPairing(bridge.getTree().pendingPairings[0]!.requestId, false);
     await waitUntil(() => pushedStatuses.some(s => s.status === 'rejected'));
-    await onAlarm.emit({ name: 'codelead-bridge-keepalive' });
+    await onAlarm.emit({ name: 'wick-bridge-keepalive' });
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(bridge.getTree().pendingPairings.length, 0, '拒绝后不得自动循环申请');
 
@@ -1500,7 +1500,7 @@ test('真实 MV3 background.js 旧凭证升级与 BrowserBridgeServer 回环集�
     await chromeSend({ type: 'reconnect' });
     await waitUntil(() => bridge.getTree().pendingPairings.length === 1);
     await waitUntil(() => pushedStatuses.some(s => s.status === 'expired'));
-    await onAlarm.emit({ name: 'codelead-bridge-keepalive' });
+    await onAlarm.emit({ name: 'wick-bridge-keepalive' });
     await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(bridge.getTree().pendingPairings.length, 0, '超时后不得自动循环申请');
 
@@ -1679,13 +1679,13 @@ test('BrowserBridgeServer onTabUpserted 透传 openerTabId、保留谱系并隔�
   }
 });
 
-test('扩展弹窗与引导文案统一使用 WALLA 品牌名且不泄漏 GoalLead 或 CodeLead', async () => {
+test('扩展弹窗与引导文案统一使用 Wick 品牌名且不泄漏 WALLA、GoalLead 或 CodeLead', async () => {
   const popupHtml = await readFile(new URL('../extensions/chromium/popup.html', import.meta.url), 'utf8');
   const popupJs = await readFile(new URL('../extensions/chromium/popup.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(popupHtml, /GoalLead|CodeLead/);
-  assert.doesNotMatch(popupJs, /GoalLead|CodeLead/);
-  assert.match(popupHtml, /WALLA/);
-  assert.match(popupJs, /WALLA/);
+  assert.doesNotMatch(popupHtml, /WALLA|GoalLead|CodeLead/);
+  assert.doesNotMatch(popupJs, /WALLA|GoalLead|CodeLead/);
+  assert.match(popupHtml, /Wick/);
+  assert.match(popupJs, /Wick/);
 });
 
 test('S04-1：同一连接多次配对请求只保留最新一条，断开后不留幽灵待审批', async () => {
@@ -1850,6 +1850,8 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
   const storageData: Record<string, unknown> = { port, manualDisconnect: true };
   const browserIdWrites: string[] = [];
   const alarmCreates: string[] = [];
+  const alarmClears: string[] = [];
+  const tabGroupTitles: string[] = [];
   const detaches: number[] = [];
   const onMessage = createEvent();
   const previousChrome = Reflect.get(globalThis, 'chrome');
@@ -1868,7 +1870,11 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
         },
       },
     },
-    alarms: { create(name: string) { alarmCreates.push(name); }, async clear() { return true; }, onAlarm: createEvent() },
+    alarms: {
+      create(name: string) { alarmCreates.push(name); },
+      async clear(name?: string) { if (name) alarmClears.push(name); return true; },
+      onAlarm: createEvent(),
+    },
     runtime: {
       onInstalled: createEvent(),
       onStartup: createEvent(),
@@ -1877,6 +1883,10 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
         if (message && typeof message === 'object' && (message as { type?: string }).type === 'bridge_status') return undefined;
         return new Promise(resolve => { void onMessage.emit(message, {}, resolve); });
       },
+    },
+    tabGroups: {
+      async query() { return []; },
+      async update(_groupId: number, props: { title?: string }) { if (props.title) tabGroupTitles.push(props.title); },
     },
     tabs: {
       async query() { return [{ id: 101, windowId: 1, title: 'Tab', url: 'https://example.com/', active: true, pinned: false }]; },
@@ -1887,6 +1897,7 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
       },
       async update(tabId: number) { return { id: tabId, windowId: 1, title: 'Tab', url: 'https://example.com/' }; },
       async create(props: Record<string, unknown>) { return { id: 103, windowId: 1, title: 'New', url: String(props.url) }; },
+      async group() { return 7; },
       onCreated: createEvent(), onUpdated: createEvent(), onActivated: createEvent(), onRemoved: createEvent(),
     },
     windows: { async getLastFocused() { return { id: 1 }; }, async update() {}, onFocusChanged: createEvent() },
@@ -1906,7 +1917,7 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
   try {
     await import(`../extensions/chromium/background.js?test=s04-5-${Date.now()}`);
     await new Promise(resolve => setTimeout(resolve, 150));
-    assert.deepEqual(alarmCreates, [], '手动断开状态冷启动不得重建保活闹钟');
+    assert.equal(alarmCreates.length, 0, '手动断开状态冷启动不得重建保活闹钟');
     assert.equal(bridge.getTree().pendingPairings.length, 0, '手动断开状态冷启动不得自动申请连接');
 
     const [first, second] = await Promise.all([
@@ -1924,23 +1935,31 @@ test('S04-5：扩展冷启动配置单飞、手动断开不自动重连、端口
     const saved = await chromeSend({ type: 'save_port', port });
     assert.equal(saved?.port, port);
     await waitUntil(() => bridge.getTree().pendingPairings.length === 1);
-    assert.deepEqual(alarmCreates, ['codelead-bridge-keepalive']);
+    assert.deepEqual(alarmCreates, ['wick-bridge-keepalive']);
     await bridge.respondPairing(bridge.getTree().pendingPairings[0]!.requestId, true);
     await waitUntil(() => bridge.getTree().browsers[0]?.tabs.length === 1);
+
+    // D2 Compat：onInstalled 显式清理旧 codelead-bridge-keepalive 并注册 wick-bridge-keepalive
+    alarmClears.splice(0);
+    alarmCreates.splice(0);
+    const runtimeEvents = Reflect.get(globalThis, 'chrome') as {
+      runtime: { onInstalled: { emit(): Promise<unknown> }; onStartup: { emit(): Promise<unknown> } };
+    };
+    await runtimeEvents.runtime.onInstalled.emit();
+    await waitUntil(() => alarmCreates.includes('wick-bridge-keepalive'));
+    assert.equal(alarmClears.includes('codelead-bridge-keepalive'), true, 'onInstalled 必须清理旧 codelead-bridge-keepalive 闹钟');
 
     const browserId = String(saved?.browserId);
     storageData.pairingBlocked = 'revoked';
     storageData.manualDisconnect = false;
     alarmCreates.length = 0;
-    const runtimeEvents = Reflect.get(globalThis, 'chrome') as {
-      runtime: { onStartup: { emit(): Promise<unknown> } };
-    };
     await runtimeEvents.runtime.onStartup.emit();
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.deepEqual(alarmCreates, [], '被吊销的扩展冷启动不得重建保活闹钟');
 
-    const raceTab = await bridge.openTab(browserId, 'https://example.com/race');
+    const raceTab = await bridge.openTab(browserId, 'https://example.com/race', { background: true });
     await waitUntil(() => bridge.getTree().browsers[0]?.tabs.some(tab => tab.tabId === raceTab.tabId) === true);
+    assert.deepEqual(tabGroupTitles, ['Wick'], '新建标签默认分组标题必须为 Wick');
     await assert.rejects(bridge.attachDebugger(browserId, 101), /No tab with id 101/);
     assert.deepEqual(detaches, [101], '附加后自检失败必须立刻解除调试器占用');
 

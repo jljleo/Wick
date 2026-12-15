@@ -35,7 +35,7 @@ test('主进程构建产物及其共享 chunk 不包含 Pi SDK 运行时依赖',
 
 async function runFixture(entry) {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-worker-runtime-'));
-  const env = { ...process.env, GOALLEAD_USER_DATA_DIR: join(directory, 'profile') };
+  const env = { ...process.env, WICK_USER_DATA_DIR: join(directory, 'profile') };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawn(electron, [fixture, directory, entry], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '';

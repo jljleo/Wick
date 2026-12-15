@@ -25,21 +25,17 @@ export type PendingSubmission = {
 export function TaskComposer({
   task,
   detail,
-  onSelectTask,
   draft,
   onDraftChange,
   submissions,
 }: {
   task: TaskSummary;
   detail: TaskDetail;
-  onSelectTask: (id: string | null) => void;
   draft: ComposerDraft;
   onDraftChange: (draft: ComposerDraft) => void;
   submissions: RefObject<Record<string, PendingSubmission | undefined>>;
 }) {
   const agent = useAppStore(state => state.agentState);
-  const tasks = useAppStore(state => state.workspace?.tasks ?? []);
-  const homeTaskId = useAppStore(state => state.companionState?.homeTaskId ?? null);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
@@ -66,7 +62,6 @@ export function TaskComposer({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
-  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const paused = task.status === 'paused';
   const needsReview = needsBrowserOutcomeReview(task);
   const blocked = Boolean(task.archivedAt) || needsReview || task.pending.length > 0;
@@ -75,7 +70,6 @@ export function TaskComposer({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
   const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
-  const busyTask = busyTaskId ? tasks.find(item => item.id === busyTaskId) : undefined;
 
   useEffect(() => {
     if (!blocked && !busy && task.status !== 'running') textareaRef.current?.focus();
@@ -98,7 +92,6 @@ export function TaskComposer({
     onDraftChange(next);
     delete submissions.current[task.id];
     setNotice('');
-    setBusyTaskId(null);
   };
 
   const refresh = async () => {
@@ -149,7 +142,6 @@ export function TaskComposer({
     let committed = false;
     setBusy(true);
     setNotice('');
-    setBusyTaskId(null);
     try {
       const input = {
         taskId: task.id,
@@ -210,12 +202,6 @@ export function TaskComposer({
         } catch {
           setNotice('暂时无法确认发送结果，草稿已保留，请核对后手动重试。');
         }
-      } else if (failure.code === 'GOALLEAD_409') {
-        const active = tasks.find(
-          item => item.id !== task.id && item.id !== homeTaskId && (item.status === 'running' || item.status === 'waiting'),
-        );
-        setBusyTaskId(active?.id ?? null);
-        setNotice(active ? `“${active.title}”正在执行，请稍后重试。` : failure.message);
       } else {
         setNotice(failure.message);
       }
@@ -258,7 +244,7 @@ export function TaskComposer({
                   ? '输入介入指令…'
                   : task.status === 'running'
                     ? '任务正在执行，可暂停或停止后再输入…'
-                    : '告诉 WALLA 你想做什么…'
+                    : '告诉 Wick 你想做什么…'
             }
             value={draft.text}
             disabled={busy || blocked}
@@ -290,27 +276,6 @@ export function TaskComposer({
           {notice && (
             <p role="alert" className="workbench-error mt-1.5 mb-0 flex flex-wrap items-center gap-2 text-[12px] text-[var(--status-red)]">
               <span>{notice}</span>
-              {busyTaskId && (
-                <Button type="button" variant="secondary" size="xs" onClick={() => onSelectTask(busyTaskId)}>
-                  查看正在执行的任务
-                </Button>
-              )}
-              {busyTask?.status === 'running' && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  disabled={busy}
-                  onClick={() =>
-                    void control(async () => {
-                      await getDesktopApi().cancelTask({ taskId: busyTask.id });
-                      await refreshWorkspace();
-                    })
-                  }
-                >
-                  停止当前任务
-                </Button>
-              )}
             </p>
           )}
 

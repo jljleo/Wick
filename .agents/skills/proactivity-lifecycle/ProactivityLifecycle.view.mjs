@@ -1,4 +1,4 @@
-export const title = 'WALLA Proactivity Gate Lifecycle';
+export const title = 'Wick Proactivity Gate Lifecycle';
 
 const commitment = (v) => {
   if (v.status1 === 'pending') return 'Pending';
@@ -60,9 +60,9 @@ export function step(action, from, to) {
     case 'Cancel': return 'the user cancels the commitment';
     case 'Disable': return 'the user disables proactivity';
     case 'Enable': return 'the user re-enables proactivity';
-    case 'Suspend': return 'the Mac suspends or WALLA shuts down';
+    case 'Suspend': return 'the Mac suspends or Wick shuts down';
     case 'Unlock': return 'the Mac wakes';
-    case 'Stop': return 'WALLA shuts down';
+    case 'Stop': return 'Wick shuts down';
     case 'MarkOverdue': return 'the commitment window passes';
     case 'Sweep': return 'a zero-model sweep expires it';
     case 'Mute': return 'a matching mute rule turns on';

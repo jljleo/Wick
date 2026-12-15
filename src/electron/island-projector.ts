@@ -47,7 +47,9 @@ export type IslandPendingIntervention = {
   title: string;
   summary: string;
   interventionKey: string;
-  /** ISO timestamp used for newest-first ordering; falls back to the owning task's updatedAt. */
+  /** Strictly monotonic live arrival sequence; lowest (oldest) wins FIFO focus. */
+  arrivalSeq?: number;
+  /** ISO fallback timestamp for persisted pre-restart interventions without a live sequence. */
   occurredAt?: string;
 };
 
@@ -124,6 +126,8 @@ export type IslandProjectorInput = {
   workbenchFocused?: boolean;
   collapsedOfferIds?: readonly string[];
   dismissedInterventionKey?: string | null;
+  /** Currently focused approval card key; keeps focus pinned on arrival of newer interventions. */
+  currentFocusInterventionKey?: string | null;
   homeTaskId?: string | null;
   /** Explicit live-task hint for callers that only track booleans (legacy controller environment). */
   hasActiveTasks?: boolean;
@@ -134,7 +138,7 @@ export type IslandProjectorInput = {
 
 export type DeliveryKeys = { review: boolean; pendingKeys: string[] };
 
-const ACTIVE_STATUSES = new Set<TaskStatus>(['running', 'waiting', 'queued']);
+const ACTIVE_STATUSES = new Set<TaskStatus>(['running', 'waiting']);
 
 function reviewRequired(item: IslandTaskSnapshot): boolean {
   return item.browserOutcomeUncertain
@@ -233,8 +237,74 @@ function approvalSummary(entry: PendingAction): string {
     || '等待你的处理。';
 }
 
+function comparePendingInterventions(left: IslandPendingIntervention, right: IslandPendingIntervention): number {
+  const leftSeq = left.arrivalSeq;
+  const rightSeq = right.arrivalSeq;
+  if (leftSeq !== undefined || rightSeq !== undefined) {
+    if (leftSeq === undefined) return 1;
+    if (rightSeq === undefined) return -1;
+    if (leftSeq !== rightSeq) return leftSeq - rightSeq;
+  }
+  const leftAt = left.occurredAt ?? '';
+  const rightAt = right.occurredAt ?? '';
+  if (leftAt !== rightAt) return leftAt.localeCompare(rightAt);
+  return left.interventionKey.localeCompare(right.interventionKey);
+}
+
+/**
+ * Merge live FIFO waiters with persisted Plan/Input/review cards. Live arrival order is authoritative;
+ * persisted entries retain the original event timestamp instead of the task's latest mutation time.
+ */
+export function mergeIslandPendingInterventions(input: {
+  tasks: readonly IslandTaskSnapshot[];
+  liveInterventions: readonly IslandPendingIntervention[];
+}): IslandPendingIntervention[] {
+  const pending: IslandPendingIntervention[] = [];
+  const seenKeys = new Set<string>();
+  for (const live of input.liveInterventions) {
+    if (seenKeys.has(live.interventionKey)) continue;
+    seenKeys.add(live.interventionKey);
+    pending.push({ ...live });
+  }
+  for (const task of input.tasks) {
+    if (task.archivedAt) continue;
+    for (const entry of task.pending) {
+      if (!entry.approval && !entry.request && !entry.plan) continue;
+      const keyTail = entry.approval
+        ? `approval:${entry.approval.approvalId}`
+        : entry.request
+          ? `request:${entry.request.requestId}`
+          : `plan:${entry.plan!.planId}:${entry.plan!.revision}`;
+      const interventionKey = `${task.id}:${keyTail}`;
+      if (seenKeys.has(interventionKey)) continue;
+      seenKeys.add(interventionKey);
+      pending.push({
+        taskId: task.id,
+        title: task.title,
+        summary: approvalSummary(entry),
+        interventionKey,
+        occurredAt: entry.occurredAt ?? task.updatedAt,
+      });
+    }
+    if (reviewRequired(task) && task.latestRun) {
+      const interventionKey = `${task.id}:review:${task.latestRun.id}`;
+      if (seenKeys.has(interventionKey)) continue;
+      seenKeys.add(interventionKey);
+      pending.push({
+        taskId: task.id,
+        title: task.title,
+        summary: '浏览器执行结果需要核对。',
+        interventionKey,
+        occurredAt: task.latestRun.finishedAt ?? task.latestRun.startedAt,
+      });
+    }
+  }
+  return pending;
+}
+
 function derivedApprovals(workTasks: readonly IslandTaskSnapshot[]): IslandApprovalCard[] {
-  const sorted = [...workTasks].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const sorted = [...workTasks].sort((left, right) =>
+    left.updatedAt.localeCompare(right.updatedAt) || left.id.localeCompare(right.id));
   const cards: IslandApprovalCard[] = [];
   const seen = new Set<string>();
   for (const task of sorted) {
@@ -362,7 +432,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
 
   const approvals: IslandApprovalCard[] = input.pendingInterventions?.length
     ? [...input.pendingInterventions]
-      .sort((left, right) => (right.occurredAt ?? '').localeCompare(left.occurredAt ?? '') || right.interventionKey.localeCompare(left.interventionKey))
+      .sort(comparePendingInterventions)
       .map(item => ({
         kind: 'approval' as const,
         taskId: item.taskId,
@@ -400,8 +470,12 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   else surface = 'idle';
 
   let focusCard: IslandFocusCard | null = null;
-  if (surface === 'approval') focusCard = visibleApprovals[0] ?? null;
-  else if (surface === 'delivery') focusCard = deliveries[0] ?? null;
+  if (surface === 'approval') {
+    const pinned = input.currentFocusInterventionKey
+      ? visibleApprovals.find(card => card.interventionKey === input.currentFocusInterventionKey) ?? null
+      : null;
+    focusCard = pinned ?? visibleApprovals[0] ?? null;
+  } else if (surface === 'delivery') focusCard = deliveries[0] ?? null;
   else if (surface === 'offer' && uncollapsedOffer) focusCard = { kind: 'offer', offer: uncollapsedOffer };
 
   const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;

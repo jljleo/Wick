@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from 'react';
 import { Sparkles, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import type { CompanionHandoff, SettingsSection } from '../../electron/contract.ts';
+import type { BrowserTarget, CompanionHandoff, SettingsSection } from '../../electron/contract.ts';
 import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
 import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
@@ -15,7 +15,7 @@ import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { TaskSidebar } from './TaskSidebar.tsx';
 import { TaskDetail } from './TaskDetail.tsx';
 import { CognitionPanel } from './CognitionPanel.tsx';
-import { PermanentChatView, type PermanentDraftState } from './PermanentChatView.tsx';
+import { PermanentChatView, type PermanentDraftState, type PermanentOperationState } from './PermanentChatView.tsx';
 import type { ComposerDraft, PendingSubmission } from './TaskComposer.tsx';
 
 type LocalDraftTask = {
@@ -37,7 +37,13 @@ type PendingHandoff = { handoff: CompanionHandoff; target: HandoffTarget; origin
 // 待确认条要让用户核对交接的文字与附件，两类都要显示。
 function describeHandoff(handoff: CompanionHandoff): string {
   const count = (handoff.stagedImageIds?.length ?? 0) + (handoff.stagedFileContextIds?.length ?? 0);
-  return [handoff.text.trim(), count > 0 ? `含 ${count} 个附件` : ''].filter(Boolean).join(' · ');
+  return [handoff.text.trim(), handoff.target ? '浏览器标签' : '', count > 0 ? `含 ${count} 个附件` : '']
+    .filter(Boolean).join(' · ');
+}
+
+function sameBrowserTarget(left: BrowserTarget | null, right: BrowserTarget | null): boolean {
+  return left === right
+    || (left !== null && right !== null && left.browserId === right.browserId && left.tabId === right.tabId);
 }
 
 export interface WorkbenchViewProps {
@@ -83,10 +89,10 @@ export function WorkbenchView({
 
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const submissions = useRef<Record<string, PendingSubmission | undefined>>({});
-  const permanentOperationRef = useRef<{ operationId: string; requestId: string; text: string; stagedImageIds: string[]; taskId?: string } | null>(null);
+  const permanentOperationRef = useRef<PermanentOperationState>(null);
   const [permanentDraft, setPermanentDraft] = useState<PermanentDraftState>({
     text: '',
-    targetId: null,
+    target: null,
     todo: false,
   });
   const [localDraft, setLocalDraft] = useState<LocalDraftTask | null>(null);
@@ -128,6 +134,8 @@ export function WorkbenchView({
   };
 
   const resolveHandoffTarget = (handoff: CompanionHandoff): HandoffTarget => {
+    // A browser tab is foreground Context and always belongs to Home, even if a legacy handoff also names a Task.
+    if (handoff.target) return { kind: 'permanent' };
     if (handoff.newTask) return { kind: 'new_task' };
     const taskId = handoff.taskId !== undefined ? handoff.taskId : selectedTaskId;
     return taskId ? { kind: 'task', taskId } : { kind: 'permanent' };
@@ -185,7 +193,7 @@ export function WorkbenchView({
       permanentOperationRef.current = null;
       setPermanentDraft({
         text: handoff.text,
-        targetId: null,
+        target: handoff.target ?? null,
         todo: incomingIds.length > 0 || incomingFileIds.length > 0,
       });
     } else if (target.kind === 'task') {
@@ -244,17 +252,20 @@ export function WorkbenchView({
     const targetText = targetDraftText(target);
     const incomingImages = handoff.stagedImageIds?.length ?? 0;
     const incomingFiles = handoff.stagedFileContextIds?.length ?? 0;
+    const incomingTarget = handoff.target ?? null;
     const targetImages = useAppStore.getState().screenContexts[handoffScope(target)]?.stagedImages.length ?? 0;
     const targetFiles = useAppStore.getState().fileContexts[handoffScope(target)]?.items.length ?? 0;
-    // 交接带来的附件会顶掉现有附件；文字相同或目标为空时也要先确认，不能静默换附件。
+    const currentTarget = target.kind === 'permanent' ? permanentDraft.target : null;
+    // 交接带来的附件或标签会顶掉现有选择；文字相同或目标为空时也要先确认，不能静默覆盖。
     const textConflict = Boolean(
       targetText.trim()
       && handoff.text !== targetText
-      && (handoff.text !== '' || incomingImages > 0 || incomingFiles > 0),
+      && (handoff.text !== '' || incomingImages > 0 || incomingFiles > 0 || incomingTarget),
     );
     const imageConflict = Boolean(incomingImages && targetImages);
     const fileConflict = Boolean(incomingFiles && targetFiles);
-    if (textConflict || imageConflict || fileConflict) {
+    const targetConflict = currentTarget !== null && !sameBrowserTarget(currentTarget, incomingTarget);
+    if (textConflict || imageConflict || fileConflict || targetConflict) {
       const pending = { handoff, target, originScope: visibleScope };
       pendingHandoffRef.current = pending;
       setPendingHandoff(pending);
@@ -349,7 +360,7 @@ export function WorkbenchView({
     let taskId = localDraft.taskId;
     try {
       if (!taskId) {
-        const task = await getDesktopApi().createTask({ title: text.slice(0, 60) || 'WALLA 新任务', operationId: draftOperationId });
+        const task = await getDesktopApi().createTask({ title: text.slice(0, 60) || 'Wick 新任务', operationId: draftOperationId });
         taskId = task.id;
         // 建任务期间草稿可能已被新交接替换：taskId 只能并回同一次草稿操作。
         setLocalDraft(current => (current?.operationId === draftOperationId ? { ...current, taskId } : current));
@@ -437,7 +448,7 @@ export function WorkbenchView({
           >
             <div className="flex items-center gap-2 font-medium">
               <Sparkles size={15} aria-hidden="true" />
-              <span>配置模型后，WALLA 就可以开始工作。</span>
+              <span>配置模型后，Wick 就可以开始工作。</span>
             </div>
             <Button type="button" variant={localDraft || selected ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenSettings('model-usage')}>
               配置模型
@@ -530,7 +541,7 @@ export function WorkbenchView({
                   <PromptInputTextarea
                     ref={localInputRef}
                     aria-label="任务消息"
-                    placeholder="告诉 WALLA 要做什么…"
+                    placeholder="告诉 Wick 要做什么…"
                     value={localDraft.text}
                     disabled={creating}
                     onChange={event => setLocalDraft(current => (current ? {

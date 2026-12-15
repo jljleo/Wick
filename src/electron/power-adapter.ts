@@ -12,7 +12,7 @@ export type PowerMonitorPort = {
 const DEFAULT_IDLE_THRESHOLD_SECONDS = 60;
 
 /**
- * macOS sleep/lock adapter. It only *observes* power state: WALLA never wakes a Mac or fights
+ * macOS sleep/lock adapter. It only *observes* power state: Wick never wakes a Mac or fights
  * lid-close sleep with `powerSaveBlocker`; missed windows simply defer to the next idle period.
  */
 export class ElectronPowerAdapter implements SystemPowerPort {

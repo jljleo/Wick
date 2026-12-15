@@ -14,8 +14,8 @@ const sources = readdirSync(sourceDir)
   .map(name => resolve(sourceDir, name));
 // tccd checks the helper binary's own __TEXT,__info_plist section, not the .app's.
 const infoPlist = resolve(root, 'native/macos-helper/Info.plist');
-const target = resolve(root, 'dist/native/walla-helper');
-const force = process.env.GOALLEAD_FORCE_HELPER_BUILD === '1';
+const target = resolve(root, 'dist/native/wick-helper');
+const force = process.env.WICK_FORCE_HELPER_BUILD === '1';
 const current = existsSync(target) ? statSync(target) : null;
 const plistStat = statSync(infoPlist);
 const sourceMtime = Math.max(...sources.map(file => statSync(file).mtimeMs), plistStat.mtimeMs);
@@ -43,7 +43,7 @@ const bridgingModuleMap = '/Library/Developer/CommandLineTools/usr/include/swift
 let moduleMapArgs = [];
 let overlayDir;
 if (existsSync(legacyModuleMap) && existsSync(bridgingModuleMap)) {
-  overlayDir = mkdtempSync(resolve(tmpdir(), 'walla-swift-modules-'));
+  overlayDir = mkdtempSync(resolve(tmpdir(), 'wick-swift-modules-'));
   const emptyModuleMap = resolve(overlayDir, 'empty.modulemap');
   const overlay = resolve(overlayDir, 'overlay.json');
   writeFileSync(emptyModuleMap, '');

@@ -1,7 +1,7 @@
-// GoalLead OAuth page; installed by install-oauth-page.mjs.
+// Wick OAuth page; installed by install-oauth-page.mjs.
 
 function escapeHtml(value) {
-  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
@@ -14,7 +14,7 @@ function renderPage(failed, message, details) {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>${heading} · CodeLead</title>
+  <title>${heading} · Wick</title>
   <style>
     :root { color-scheme: light; --ink: #24352f; --muted: #626b62; --paper: #f7f8f2; --line: #e6e8df; }
     * { box-sizing: border-box; }
@@ -35,7 +35,7 @@ function renderPage(failed, message, details) {
 <body>
   <main>
     <h1>${heading}</h1>
-    <p>${failed ? '请返回 CodeLead 重新发起连接。' : '请返回 CodeLead 查看连接结果。'}</p>
+    <p>${failed ? '请返回 Wick 重新发起连接。' : '请返回 Wick 查看连接结果。'}</p>
     <p class="hint">你可以关闭此页面。</p>
     ${failed ? `<details><summary>查看错误详情</summary><pre>${escapeHtml(message)}${details ? `\n${escapeHtml(details)}` : ''}</pre></details>` : ''}
   </main>

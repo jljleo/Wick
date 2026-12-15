@@ -22,8 +22,8 @@ export function wrapOptionsForFile(previous, entitlementsPath = helperEntitlemen
   return filePath => {
     const options = previous?.(filePath) ?? {};
     const segments = filePath.split('/');
-    const isHelper = segments.at(-1) === 'walla-helper'
-      && segments.slice(-4).join('/') === 'Contents/Resources/native/walla-helper';
+    const isHelper = segments.at(-1) === 'wick-helper'
+      && segments.slice(-4).join('/') === 'Contents/Resources/native/wick-helper';
     return isHelper ? { ...options, entitlements: entitlementsPath, hardenedRuntime: true } : options;
   };
 }

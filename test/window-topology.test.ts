@@ -80,7 +80,7 @@ test('island surface arbitration keeps all ten levels of the projector priority'
   );
   const approvalInputs = projectionInput({
     tasks: [{ id: 'approval-task', title: '审批任务', updatedAt: '', action: '', error: null, archivedAt: null, status: 'waiting',
-      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      pending: [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
         approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
         targetApp: 'Notes', riskReason: 'r',
       } }], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null }],
@@ -1323,12 +1323,12 @@ test('delivery observation tracks unread ids per item and never clears everythin
   assert.deepEqual(collectUnreadDeliveryIds([running], [failed], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([running], [failed], 'work'), []);
   assert.deepEqual(collectUnreadDeliveryIds([running], [{ ...running, status: 'waiting' }], null), ['work']);
-  const pending: IslandTaskSnapshot = { ...running, pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
+  const pending: IslandTaskSnapshot = { ...running, pending: [{ sessionId: 'session', agentName: 'Wick', plan: null, request: { kind: 'input' as const, requestId: 'request', prompt: '需要确认', options: [] } }] };
   assert.deepEqual(collectUnreadDeliveryIds([running], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([], [pending], null), ['work']);
   assert.deepEqual(collectUnreadDeliveryIds([pending], [pending], null), []);
   const approvalPending: IslandTaskSnapshot = { ...running, id: 'approval', status: 'waiting' as const,
-    pending: [{ sessionId: 'session', agentName: 'WALLA', request: null, plan: null,
+    pending: [{ sessionId: 'session', agentName: 'Wick', request: null, plan: null,
       approval: { approvalId: 'approval-1', phase: 'requested' as const, capability: 'desktop_click',
         actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] };
   assert.deepEqual(collectUnreadDeliveryIds([running], [approvalPending], null), ['approval'], '高危审批同样触发预警');
@@ -1358,7 +1358,7 @@ test('island environment counts review and pending work but excludes home and ar
     ...running,
     id: 'pending',
     status: 'waiting',
-    pending: [{ sessionId: 'session', agentName: 'WALLA', plan: null,
+    pending: [{ sessionId: 'session', agentName: 'Wick', plan: null,
       request: { kind: 'input', requestId: 'request', prompt: '需要确认', options: [] } }],
   };
   const review: IslandTaskSnapshot = {
@@ -1376,7 +1376,7 @@ test('island environment counts review and pending work but excludes home and ar
   assert.equal(environment.hasPendingIntervention, true);
   assert.match(environment.pendingInterventionKey ?? '', /pending:request:request/);
   const approvalEnvironment = summarizeIslandEnvironment([{ ...pending, id: 'approval', pending: [{ sessionId: 'session',
-    agentName: 'WALLA', request: null, plan: null, approval: { approvalId: 'approval-1', phase: 'requested',
+    agentName: 'Wick', request: null, plan: null, approval: { approvalId: 'approval-1', phase: 'requested',
       capability: 'desktop_click', actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] }], null);
   assert.equal(approvalEnvironment.hasPendingIntervention, true);
   assert.equal(approvalEnvironment.pendingInterventionKey, 'approval:approval:approval-1');
@@ -1387,10 +1387,10 @@ test('island environment counts review and pending work but excludes home and ar
     hasPendingIntervention: false,
     pendingInterventionKey: null,
   });
-  assert.equal(summarizeIslandEnvironment([{ ...running, id: 'queued', status: 'queued' }], null).hasActiveTasks, true);
-  assert.equal(summarizeIslandEnvironment([queuedHome()], 'home').hasActiveTasks, false);
+  assert.equal(summarizeIslandEnvironment([{ ...running, id: 'waiting-work', status: 'waiting' }], null).hasActiveTasks, true);
+  assert.equal(summarizeIslandEnvironment([waitingHome()], 'home').hasActiveTasks, false);
 
-  function queuedHome(): IslandTaskSnapshot { return { ...running, id: 'home', status: 'queued' }; }
+  function waitingHome(): IslandTaskSnapshot { return { ...running, id: 'home', status: 'waiting' }; }
 });
 
 test('controller per-item read, same-task merge and Tier-1 offer collapse converge from host content', async () => {
@@ -1490,6 +1490,62 @@ test('collapsing an offer surface reconciles mouse passthrough for idle and live
     assert.equal(collapsedLive.surface, 'live_tasks');
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
       'offer → live_tasks collapse must restore click-through');
+  } finally { await f.cleanup(); }
+});
+
+test('controller anti-hijack keeps current approval focus when newer or earlier-timestamp approvals arrive', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const taskB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const homeId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const approvalA = {
+      taskId: taskA, title: '任务 A', summary: '删除缓存',
+      interventionKey: `${taskA}:approval:a1`, arrivalSeq: 1, occurredAt: '2026-12-15T10:00:05.000Z',
+    };
+    const approvalB = {
+      taskId: taskB, title: '任务 B', summary: '写入脚本',
+      interventionKey: `${taskB}:approval:b2`, arrivalSeq: 2, occurredAt: '2026-12-15T10:00:06.000Z',
+    };
+    const persistedOlder = {
+      taskId: homeId, title: '旧恢复方案', summary: '历史待确认',
+      interventionKey: `${homeId}:plan:p0:1`, occurredAt: '2026-12-15T09:00:00.000Z',
+    };
+
+    // 1. 仅到达 approvalB（假设已聚焦）
+    const s1 = f.controller.setIslandContent({ tasks: [], pendingInterventions: [approvalB] });
+    assert.equal(s1.surface, 'approval');
+    assert.equal(s1.projection.focusCard?.kind, 'approval');
+    assert.equal(s1.projection.focusCard.interventionKey, approvalB.interventionKey);
+
+    // 2. 新到达 approvalA（更小 arrivalSeq）与 persistedOlder（更早时间），防误点焦点必须仍锁定在 approvalB
+    const s2 = f.controller.setIslandContent({
+      tasks: [],
+      pendingInterventions: [approvalA, approvalB, persistedOlder],
+    });
+    assert.equal(s2.projection.focusCard?.kind, 'approval');
+    assert.equal(s2.projection.focusCard.interventionKey, approvalB.interventionKey);
+    assert.equal(s2.projection.pendingCount, 3);
+    assert.equal(s2.projection.overflowCount, 2);
+
+    // 3. 工作台乱序解掉 approvalA，焦点仍稳定在 approvalB
+    const s3 = f.controller.setIslandContent({
+      tasks: [],
+      pendingInterventions: [approvalB, persistedOlder],
+    });
+    assert.equal(s3.projection.focusCard?.kind, 'approval');
+    assert.equal(s3.projection.focusCard.interventionKey, approvalB.interventionKey);
+    assert.equal(s3.projection.overflowCount, 1);
+
+    // 4. 处理掉 approvalB 后，焦点顺延到剩余队列队首 persistedOlder
+    const s4 = f.controller.setIslandContent({
+      tasks: [],
+      pendingInterventions: [persistedOlder],
+    });
+    assert.equal(s4.projection.focusCard?.kind, 'approval');
+    assert.equal(s4.projection.focusCard.interventionKey, persistedOlder.interventionKey);
+    assert.equal(s4.projection.overflowCount, 0);
   } finally { await f.cleanup(); }
 });
 

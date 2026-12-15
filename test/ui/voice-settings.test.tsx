@@ -5,7 +5,7 @@ import { afterEach, expect, test } from 'vitest';
 import type { SettingsSection } from '../../src/electron/contract.ts';
 import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -15,7 +15,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function mount(fake: FakeGoalLeadBridge, initial: SettingsSection) {
+async function mount(fake: FakeWickBridge, initial: SettingsSection) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => {
     unsubscribe = await useAppStore.getState().bootstrap();
@@ -27,14 +27,14 @@ async function mount(fake: FakeGoalLeadBridge, initial: SettingsSection) {
   render(<Wrapper />);
 }
 
-function setModel(fake: FakeGoalLeadBridge, id: 'stt-sensevoice-int8' | 'tts-kokoro-zh-en-int8', patch: Record<string, unknown>) {
+function setModel(fake: FakeWickBridge, id: 'stt-sensevoice-int8' | 'tts-kokoro-zh-en-int8', patch: Record<string, unknown>) {
   act(() => {
     fake.voiceState.models[id] = { ...fake.voiceState.models[id], ...patch } as never;
   });
 }
 
 test('导航到语音交互，展示权限状态并可请求授权与打开系统设置', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.voiceState.permissions = { microphone: 'not-determined', speechRecognition: 'granted' };
   await mount(fake, 'general');
 
@@ -58,7 +58,7 @@ test('导航到语音交互，展示权限状态并可请求授权与打开系�
 });
 
 test('麦克风已授权但 Apple 语音识别被拒时提示本地模型可绕过并可一键下载', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.voiceState.permissions = { microphone: 'granted', speechRecognition: 'denied' };
   await mount(fake, 'voice');
 
@@ -72,7 +72,7 @@ test('麦克风已授权但 Apple 语音识别被拒时提示本地模型可绕�
 });
 
 test('模型下载显示实时进度，可取消、错误后重试，删除需二次确认', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'voice');
 
   expect(screen.getAllByRole('button', { name: '下载模型' })).toHaveLength(2);
@@ -107,7 +107,7 @@ test('模型下载显示实时进度，可取消、错误后重试，删除需�
 });
 
 test('S09-3：VAD 组件缺失时提示补齐，识别包进度合并 vad 并在缺快照时禁用下载', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.voiceState.permissions = { microphone: 'granted', speechRecognition: 'denied' };
   fake.voiceState.models['stt-sensevoice-int8'] = { ...fake.voiceState.models['stt-sensevoice-int8'], installed: true, status: 'installed', progress: 1 } as never;
   fake.voiceState.models['vad-silero'] = { ...fake.voiceState.models['vad-silero'], installed: false, status: 'not_installed', progress: 0 } as never;
@@ -146,7 +146,7 @@ test('S09-3：VAD 组件缺失时提示补齐，识别包进度合并 vad 并在
 });
 
 test('语音设置先给离线模型与识别行为，权限状态置后，下载源跟随模型列表', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'voice');
 
   const content = document.querySelector('.settings-content');
@@ -160,7 +160,7 @@ test('语音设置先给离线模型与识别行为，权限状态置后，下�
 });
 
 test('识别与播报设置可保存，API 失败时展示错误并可恢复', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'voice');
 
   await userEvent.click(screen.getByLabelText('下载源'));
@@ -199,7 +199,7 @@ test('识别与播报设置可保存，API 失败时展示错误并可恢复', a
 });
 
 test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提示冲突', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake, 'hotkey-companion');
 
   expect(screen.getByText('文字指令快捷键')).toBeInTheDocument();

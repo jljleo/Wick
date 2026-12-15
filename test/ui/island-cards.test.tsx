@@ -10,7 +10,7 @@ import { IslandDeliveryCard } from '../../src/renderer/companion/IslandDeliveryC
 import { IslandOfferCard } from '../../src/renderer/companion/IslandOfferCard.tsx';
 import { IslandQuickLook } from '../../src/renderer/companion/IslandQuickLook.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
 
@@ -57,7 +57,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function mount(fake: FakeGoalLeadBridge, ui: ReactElement) {
+async function mount(fake: FakeWickBridge, ui: ReactElement) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => {
     unsubscribe = await useAppStore.getState().bootstrap();
@@ -65,14 +65,14 @@ async function mount(fake: FakeGoalLeadBridge, ui: ReactElement) {
   return render(ui);
 }
 
-function markUnread(fake: FakeGoalLeadBridge, taskId: string) {
+function markUnread(fake: FakeWickBridge, taskId: string) {
   act(() => {
     fake.companionState.unreadTaskIds = [taskId];
     fake.emitCompanionEvent({ kind: 'state', state: structuredClone(fake.companionState) });
   });
 }
 
-function projectedOffer(fake: FakeGoalLeadBridge): ProjectedOfferCard {
+function projectedOffer(fake: FakeWickBridge): ProjectedOfferCard {
   const card = fake.companionState.projection.focusCard;
   if (card?.kind !== 'offer') throw new Error('测试预设未投影出请缨卡');
   return card.offer;
@@ -80,27 +80,27 @@ function projectedOffer(fake: FakeGoalLeadBridge): ProjectedOfferCard {
 
 describe('IslandApprovalCard', () => {
   test('每次只显示一张 FIFO 待办，排除 Home 与归档任务并支持翻页及方案应答', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const home = fake.seedTask({
       title: 'Home 方案',
       updatedAt: at(0),
-      pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: plan('Home 摘要') }],
+      pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('Home 摘要') }],
     });
     fake.seedTask({
       title: '归档方案',
       updatedAt: at(1),
       archivedAt: at(2),
-      pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: plan('归档摘要') }],
+      pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('归档摘要') }],
     });
     fake.seedTask({
       title: '方案甲',
       updatedAt: at(2),
-      pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: plan('方案甲摘要') }],
+      pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('方案甲摘要') }],
     });
     fake.seedTask({
       title: '方案乙',
       updatedAt: at(3),
-      pending: [{ sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: plan('方案乙摘要') }],
+      pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('方案乙摘要') }],
     });
     fake.companionState.homeTaskId = home.id;
     const onDirty = vi.fn();
@@ -131,14 +131,79 @@ describe('IslandApprovalCard', () => {
     ]));
   });
 
+  test('防误点：查看任务 A 审批卡期间新到达更早时间戳或高危任务 B 审批时不换卡，仅在 A 处理后推进', async () => {
+    const fake = new FakeWickBridge();
+    const approvalAId = crypto.randomUUID();
+    const approvalBId = crypto.randomUUID();
+    const taskA = fake.seedTask({
+      title: '任务 A',
+      updatedAt: at(10),
+      status: 'waiting',
+      pending: [{
+        sessionId: crypto.randomUUID(),
+        agentName: 'Wick',
+        request: null,
+        plan: null,
+        approval: {
+          approvalId: approvalAId,
+          phase: 'requested',
+          capability: 'command',
+          actionSummary: '执行任务 A 命令',
+          targetApp: 'Terminal',
+          riskReason: '写入工作目录',
+        },
+      }],
+    });
+    await mount(fake, <IslandApprovalCard />);
+    expect(screen.getByText('任务 A')).toBeInTheDocument();
+    expect(screen.getByText('执行任务 A 命令')).toBeInTheDocument();
+
+    // 即使新到达的 taskB updatedAt 更早，当前正在查看的任务 A 审批卡绝不得被偷换
+    const taskB = fake.seedTask({
+      title: '任务 B',
+      updatedAt: at(1),
+      status: 'waiting',
+      pending: [{
+        sessionId: crypto.randomUUID(),
+        agentName: 'Wick',
+        request: null,
+        plan: null,
+        approval: {
+          approvalId: approvalBId,
+          phase: 'requested',
+          capability: 'command',
+          actionSummary: '执行任务 B 高危命令',
+          targetApp: 'Terminal',
+          riskReason: '不可逆修改',
+        },
+      }],
+    });
+    await act(async () => {
+      await useAppStore.getState().refreshWorkspace();
+    });
+    expect(screen.getByText('任务 A')).toBeInTheDocument();
+    expect(screen.getByText('执行任务 A 命令')).toBeInTheDocument();
+    expect(screen.queryByText('执行任务 B 高危命令')).not.toBeInTheDocument();
+
+    // 批准任务 A 后，焦点顺延到任务 B
+    fake.workspace.tasks = fake.workspace.tasks.map(item =>
+      item.id === taskA.id ? { ...item, status: 'running', pending: [] } : item);
+    await act(async () => {
+      await useAppStore.getState().refreshWorkspace();
+    });
+    expect(screen.getByText('任务 B')).toBeInTheDocument();
+    expect(screen.getByText('执行任务 B 高危命令')).toBeInTheDocument();
+    expect(taskB.id).toBeTruthy();
+  });
+
   test('审批草稿态只经回调上报，卸载时复位且不污染预览草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     fake.seedTask({
       title: '草稿态',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '请填写', options: [] },
       }],
@@ -163,7 +228,7 @@ describe('IslandApprovalCard', () => {
   });
 
   test('confirmation 的确认与拒绝写入布尔答案', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const firstSession = crypto.randomUUID();
     const firstRequest = crypto.randomUUID();
     const secondSession = crypto.randomUUID();
@@ -173,7 +238,7 @@ describe('IslandApprovalCard', () => {
       updatedAt: at(0),
       pending: [{
         sessionId: firstSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'confirmation', requestId: firstRequest, prompt: '是否继续？', options: [] },
       }],
@@ -183,7 +248,7 @@ describe('IslandApprovalCard', () => {
       updatedAt: at(1),
       pending: [{
         sessionId: secondSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'confirmation', requestId: secondRequest, prompt: '是否删除？', options: [] },
       }],
@@ -209,7 +274,7 @@ describe('IslandApprovalCard', () => {
   });
 
   test('options 与 input 子型使用对应答案，并隔离不同请求的草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const choiceSession = crypto.randomUUID();
     const choiceRequest = crypto.randomUUID();
     const inputSession = crypto.randomUUID();
@@ -219,7 +284,7 @@ describe('IslandApprovalCard', () => {
       updatedAt: at(0),
       pending: [{
         sessionId: choiceSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: {
           kind: 'choice',
@@ -234,7 +299,7 @@ describe('IslandApprovalCard', () => {
       updatedAt: at(1),
       pending: [{
         sessionId: inputSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'input', requestId: inputRequest, prompt: '请输入说明', options: [] },
       }],
@@ -268,13 +333,13 @@ describe('IslandApprovalCard', () => {
   });
 
   test('空表单 Esc 收起，问题和所有草稿清零后仍不缩放画布', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     fake.seedTask({
       title: '空表单',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '等待填写', options: [] },
       }],
@@ -286,19 +351,19 @@ describe('IslandApprovalCard', () => {
   });
 
   test('提交失败保留输入并显示错误，成功后才清理当前草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const requestId = crypto.randomUUID();
     fake.seedTask({
       title: '网络重试',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'input', requestId, prompt: '请回复', options: [] },
       }],
     });
-    fake.setNextCallError('respondToTaskRequest', { code: 'GOALLEAD_500', message: '网络暂时不可用。' });
+    fake.setNextCallError('respondToTaskRequest', { code: 'WICK_500', message: '网络暂时不可用。' });
 
     await mount(fake, <IslandApprovalCard />);
     const quickReply = screen.getByLabelText('快速回复');
@@ -313,14 +378,14 @@ describe('IslandApprovalCard', () => {
   });
 
   test('questions 校验必填项、提交问题身份并保留工作台完整填写入口', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const requestId = crypto.randomUUID();
     const task = fake.seedTask({
       title: '结构问卷',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: {
           kind: 'questions',
@@ -365,16 +430,16 @@ describe('IslandApprovalCard', () => {
   });
 
   test('高危审批卡展示目标与风险，只提供本次批准或拒绝', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const approval = (summary: string) => ({
       approvalId: crypto.randomUUID(), phase: 'requested' as const, capability: 'desktop_click',
       actionSummary: summary, targetApp: 'Safari', targetElement: '发送按钮', riskReason: '会提交表单',
     });
     fake.seedTask({ title: '高危甲', updatedAt: at(0), pending: [
-      { sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: null, approval: approval('点击「发送」') },
+      { sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: null, approval: approval('点击「发送」') },
     ] });
     fake.seedTask({ title: '高危乙', updatedAt: at(1), pending: [
-      { sessionId: crypto.randomUUID(), agentName: 'WALLA', request: null, plan: null, approval: approval('关闭窗口') },
+      { sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: null, approval: approval('关闭窗口') },
     ] });
 
     await mount(fake, <IslandApprovalCard />);
@@ -396,11 +461,11 @@ describe('IslandApprovalCard', () => {
   });
 
   test('Folder Grant 审批默认仅本次任务，切长期授权后带 grantScope 提交', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const approvalId = crypto.randomUUID();
     const task = fake.seedTask({ title: '文件夹授权', pending: [{
-      sessionId, agentName: 'WALLA', request: null, plan: null,
+      sessionId, agentName: 'Wick', request: null, plan: null,
       approval: {
         approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/项目',
         targetApp: 'Finder', riskReason: '需要写入用户目录',
@@ -426,11 +491,11 @@ describe('IslandApprovalCard', () => {
   });
 
   test('Folder Grant 审批不切换时按默认仅本次任务提交', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const approvalId = crypto.randomUUID();
     const task = fake.seedTask({ title: '默认作用域', pending: [{
-      sessionId, agentName: 'WALLA', request: null, plan: null,
+      sessionId, agentName: 'Wick', request: null, plan: null,
       approval: {
         approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '授予写入 Documents/草稿',
         targetApp: 'Finder', riskReason: '需要写入用户目录', grantScopeOptions: ['task', 'persistent'],
@@ -444,7 +509,7 @@ describe('IslandApprovalCard', () => {
   });
 
   test('needs_review 调用浏览器结果确认并保持单卡 FIFO', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '待核对', ...reviewSummary() });
 
     await mount(fake, <IslandApprovalCard />);
@@ -457,7 +522,7 @@ describe('IslandApprovalCard', () => {
 
 describe('IslandDeliveryCard', () => {
   test('优先展示最新未读工作交付，剥离 Markdown 并加载截图缩略图', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const latestSession = crypto.randomUUID();
     const home = fake.seedTask({ title: 'Home 交付', updatedAt: at(8) });
     const archived = fake.seedTask({ title: '归档交付', updatedAt: at(7), archivedAt: at(8) });
@@ -476,7 +541,7 @@ describe('IslandDeliveryCard', () => {
         senderAgentId: null,
         runId: null,
         sessionId: latestSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         senderName: null,
       }],
       events: [{
@@ -518,7 +583,7 @@ describe('IslandDeliveryCard', () => {
   });
 
   test('非浏览器持久化看屏附件也能作为交付缩略图预览', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const task = fake.seedTask({
       title: '看屏交付',
@@ -560,7 +625,7 @@ describe('IslandDeliveryCard', () => {
   });
 
   test('四个动作与 Esc 使用 surface 契约，并在未读时清理当前任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '交付动作', status: 'succeeded' });
     fake.companionState.unreadTaskIds = [task.id];
 
@@ -602,7 +667,7 @@ describe('IslandDeliveryCard', () => {
   });
 
   test('非未读交付的动作不携带 clearUnreadTaskIds', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '已读交付', status: 'succeeded' });
 
     await mount(fake, <IslandDeliveryCard />);
@@ -619,7 +684,7 @@ describe('IslandDeliveryCard', () => {
   });
 
   test('成功截图跨挂载复用，失败结果不进入缓存', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const retrySession = crypto.randomUUID();
     fake.seedTask({ title: '缓存交付', status: 'succeeded', primarySessionId: sessionId, updatedAt: at(3) }, {
@@ -692,7 +757,7 @@ describe('IslandDeliveryCard', () => {
 
 describe('IslandOfferCard', () => {
   test('展示理由与预览、最多两个动作加先不用，接受后只按 outcome 路由', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded' });
     const offerRecord = fake.seedOffer({
       taskId: task.id,
@@ -738,7 +803,7 @@ describe('IslandOfferCard', () => {
   });
 
   test('先不用只撤回本条请缨，不写静音', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '撤回对象', status: 'succeeded' });
     const offer = fake.seedOffer({ taskId: task.id, title: '撤销请缨', reason: '证据已过期', category: 'review' });
 
@@ -752,7 +817,7 @@ describe('IslandOfferCard', () => {
   });
 
   test('··· 菜单提供微调与 24 小时静音，ESC 只关闭菜单不收起卡片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '菜单对象', status: 'succeeded' });
     const offer = fake.seedOffer({
       taskId: task.id,
@@ -791,7 +856,7 @@ describe('IslandOfferCard', () => {
   });
 
   test('以后别提醒此类写入永久静音，菜单项保持单层可键盘到达', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '永久静音对象', status: 'succeeded' });
     const offer = fake.seedOffer({ taskId: task.id, title: '永久静音', reason: '不想再看到', category: 'review' });
 
@@ -814,7 +879,7 @@ describe('IslandOfferCard', () => {
   });
 
   test('应答失败保留卡片并显示可读错误', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '失败对象', status: 'succeeded' });
     fake.seedOffer({
       taskId: task.id,
@@ -822,7 +887,7 @@ describe('IslandOfferCard', () => {
       reason: '会失败',
       actions: [{ id: 'draft', label: '起草澄清', kind: 'dispatch_task', taskId: task.id, prompt: '起草' }],
     });
-    fake.setNextCallError('proactivityRespondOffer', { code: 'GOALLEAD_409', message: '这条主动提醒已经结束。' });
+    fake.setNextCallError('proactivityRespondOffer', { code: 'WICK_409', message: '这条主动提醒已经结束。' });
 
     await mount(fake, <IslandOfferCard offer={projectedOffer(fake)} />);
     await userEvent.click(screen.getByRole('button', { name: '起草澄清' }));
@@ -833,7 +898,7 @@ describe('IslandOfferCard', () => {
 
 describe('IslandQuickLook', () => {
   test('固定容器承载预览，内层大图先消费 Esc，微调草稿清空前不关闭', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const task = fake.seedTask({
       title: '预览交付',
@@ -848,7 +913,7 @@ describe('IslandQuickLook', () => {
         senderAgentId: null,
         runId: null,
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         senderName: null,
       }],
       events: [{
@@ -906,7 +971,7 @@ describe('IslandQuickLook', () => {
   });
 
   test('草稿存在时首次 Esc 只提示放弃草稿，第二次 Esc 才收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '草稿拦截', status: 'succeeded' });
     const onClose = vi.fn();
     await mount(fake, (
@@ -922,7 +987,7 @@ describe('IslandQuickLook', () => {
   });
 
   test('任务不存在或已归档时显示恢复入口并允许收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const archived = fake.seedTask({ title: '归档任务', archivedAt: at(0) });
     const onClose = vi.fn();
 

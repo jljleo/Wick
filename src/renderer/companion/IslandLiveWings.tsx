@@ -10,7 +10,6 @@ export interface IslandLiveWingsProps {
 
 const statusLabel: Record<TaskSummary['status'], string> = {
   idle: '待命',
-  queued: '排队中',
   running: '执行中',
   waiting: '等你处理',
   paused: '已暂停',

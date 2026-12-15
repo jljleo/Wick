@@ -50,7 +50,7 @@ export function IslandDropZone({ onDropNotice, onOpenDrawer }: IslandDropZonePro
         void drop(event.dataTransfer);
       }}
     >
-      <span className="island-drop-title">{busy ? '正在整理投喂内容…' : '松手投喂给 WALLA'}</span>
+      <span className="island-drop-title">{busy ? '正在整理投喂内容…' : '松手投喂给 Wick'}</span>
       <span className="island-drop-hint">图片立即可用 · 本地文件只读附带</span>
     </div>
   );

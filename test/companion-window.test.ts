@@ -24,8 +24,8 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
   await symlink(join(rootDir, 'node_modules'), join(appDirectory, 'node_modules'), 'dir');
   await cp(join(rootDir, 'dist'), join(appDirectory, 'dist'), { recursive: true });
   const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[0] !== 'ELECTRON_RUN_AS_NODE' && typeof entry[1] === 'string'));
-  env.GOALLEAD_USER_DATA_DIR = profile;
-  env.GOALLEAD_BRIDGE_PORT = '0';
+  env.WICK_USER_DATA_DIR = profile;
+  env.WICK_BRIDGE_PORT = '0';
   delete env.ELECTRON_RENDERER_URL;
   let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
   try {
@@ -36,14 +36,14 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     const pages = app.windows();
     assert.equal(pages.length, 2);
     await Promise.all(pages.map(page => page.waitForLoadState('domcontentloaded')));
-    assert.deepEqual(pages.map(page => page.url()).sort(), ['goallead://app/index.html?window=companion', 'goallead://app/index.html?window=main']);
-    for (const page of pages) assert.equal(await page.evaluate(() => window.goallead.initialTheme), 'light');
+    assert.deepEqual(pages.map(page => page.url()).sort(), ['wick://app/index.html?window=companion', 'wick://app/index.html?window=main']);
+    for (const page of pages) assert.equal(await page.evaluate(() => window.wick.initialTheme), 'light');
     const page = pages.find(item => item.url().endsWith('?window=companion')); assert.ok(page);
     const main = pages.find(item => item.url().endsWith('?window=main')); assert.ok(main);
     await main.waitForFunction(() => document.readyState === 'complete');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.isVisible()), true);
-    await page.waitForFunction(() => Boolean(window.goallead?.getCompanionState));
-    assert.equal((await main.evaluate(() => window.goallead.getCompanionState())).surface, 'idle');
+    await page.waitForFunction(() => Boolean(window.wick?.getCompanionState));
+    assert.equal((await main.evaluate(() => window.wick.getCompanionState())).surface, 'idle');
     const initialMeta = await app.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
       const display = screen.getDisplayMatching(win.getBounds());
@@ -97,7 +97,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       height: Math.min(initialMeta.displayBounds.height, 560),
     };
     assert.deepEqual(initialMeta.bounds, expectedCanvas);
-    const initial = await page.evaluate(() => window.goallead.getCompanionState());
+    const initial = await page.evaluate(() => window.wick.getCompanionState());
     assert.equal(initial.surface, 'idle');
     assert.equal(initial.drawerOpen, false);
     assert.ok(['notch', 'pill'].includes(initial.displayGeometry.form));
@@ -135,14 +135,14 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await page.evaluate(() => {
       const recorded: CompanionEvent[] = [];
       (window as unknown as { __events: CompanionEvent[] }).__events = recorded;
-      window.goallead.onCompanionEvent(event => recorded.push(event));
+      window.wick.onCompanionEvent(event => recorded.push(event));
     });
     for (const surface of [
       { action: 'open_drawer', tab: 'chat', focus: true },
       { action: 'open_drawer', tab: 'tasks', focus: true },
       { action: 'collapse' },
     ] as const) {
-      const next: CompanionWindowState = await page.evaluate(input => window.goallead.setCompanionSurface(input), surface);
+      const next: CompanionWindowState = await page.evaluate(input => window.wick.setCompanionSurface(input), surface);
       const actual: { maximized: boolean; bounds: Rect; displayBounds: Rect; boundsWrites: number } = await app.evaluate(({ BrowserWindow, screen }) => {
         const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
         const bounds = win.getBounds();
@@ -157,7 +157,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       assert.equal(actual.bounds.y, actual.displayBounds.y);
       assert.equal(actual.boundsWrites, 0, '活态切换不得改变 OS 窗口边界');
     }
-    const drawerState = await page.evaluate(() => window.goallead.getCompanionState());
+    const drawerState = await page.evaluate(() => window.wick.getCompanionState());
     assert.equal(drawerState.surface, 'idle');
     assert.equal(drawerState.drawerOpen, false);
     assert.equal(drawerState.drawerTab, 'tasks');
@@ -168,7 +168,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     assert.deepEqual(stateEvents.map(event => event.state.drawerOpen).slice(-3), [true, true, false]);
     const syncEvents = events.filter(event => event.kind === 'sync');
     assert.equal(syncEvents.every(event => ['workspace', 'agent', 'browser', 'preferences'].includes(event.scope)), true);
-    const drawer = await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat' }));
+    const drawer = await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat' }));
     assert.equal(drawer.drawerOpen, true);
     assert.equal(drawer.surface, 'input');
     // Opening the drawer without the pointer over the card keeps transparent canvas areas click-through.
@@ -191,7 +191,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
     });
-    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
+    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
     const [companionBounds, mainBounds, islandRect, topbarRects] = await Promise.all([
@@ -228,14 +228,14 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
         && islandScreen.top < topbarScreen.bottom && islandScreen.bottom > topbarScreen.top;
       assert.equal(overlaps, false, `灵动岛不得遮挡工作台顶栏: ${rect.label} ${JSON.stringify({ islandScreen, topbarScreen })}`);
     }
-    const hidden = await page.evaluate(() => window.goallead.setCompanionStealth({ stealth: true }));
+    const hidden = await page.evaluate(() => window.wick.setCompanionStealth({ stealth: true }));
     assert.equal(hidden.stealth, true);
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), false);
-    await page.evaluate(() => window.goallead.setCompanionStealth({ stealth: false }));
+    await page.evaluate(() => window.wick.setCompanionStealth({ stealth: false }));
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
-    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+    await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
     await page.waitForFunction(() => (document.querySelector('.island-composer')?.getBoundingClientRect().width ?? 0) >= 350);
     const drawerGeometry = await page.evaluate(() => {
       const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
@@ -253,22 +253,22 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     assert.equal(await page.locator('button:has-text("去连接")').count(), 0, '上下文入口不得再引导手动连接网页');
     await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
-    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
+    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
+    await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
     await page.locator('button:has-text("回到对话派单")').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-testid="companion-command-input"]').count(), 0, '任务标签页不得继续占用底部聊天输入框');
     await page.locator('button:has-text("回到对话派单")').click();
     await page.locator('[data-testid="companion-command-input"]').waitFor({ state: 'visible' });
     await page.locator('[data-testid="companion-command-input"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => !(await window.goallead.getCompanionState()).drawerOpen);
-    await page.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
+    await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
     const commandInput = page.locator('[data-testid="companion-command-input"]');
     await commandInput.fill('保留草稿');
     await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
     await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).drawerOpen, true);
+    assert.equal((await page.evaluate(() => window.wick.getCompanionState())).drawerOpen, true);
     assert.equal(await commandInput.inputValue(), '保留草稿');
     await commandInput.fill('');
     const composingPrevented = await commandInput.evaluate(element => {
@@ -277,8 +277,8 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       return event.defaultPrevented;
     });
     assert.equal(composingPrevented, false);
-    assert.equal((await page.evaluate(() => window.goallead.getCompanionState())).drawerOpen, true);
-    const hotkey = await page.evaluate(() => window.goallead.setCompanionHotkey({ hotkey: 'disabled' }));
+    assert.equal((await page.evaluate(() => window.wick.getCompanionState())).drawerOpen, true);
+    const hotkey = await page.evaluate(() => window.wick.setCompanionHotkey({ hotkey: 'disabled' }));
     assert.equal(hotkey.hotkey, 'disabled');
     assert.equal(hotkey.hotkeyConflict, false);
     const persistedPath = join(data, WINDOW_STATE_FILE);

@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME } from '../src/storage/workspace-contract.ts';
+import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME, WICK_AGENT_NAME, type UsageOwnerSnapshot } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
-import { taskSummary } from '../src/storage/workspace-view.ts';
+import { UserError } from '../src/storage/domain.ts';
+import { homeDetail, taskDetail, taskSummaries, taskSummary } from '../src/storage/workspace-view.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 
@@ -35,7 +36,7 @@ test('任务与固定 Browser Agent 会话原子创建，身份和工具权限�
     assert.notEqual(a.session.id, b.session.id);
 
     const participant = f.store.workspace.participant(a.task.id, a.session.id);
-    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.equal(participant.agent.name, WICK_AGENT_NAME);
     assert.deepEqual(participant.agent.toolIds, TASK_AGENT_TOOL_IDS);
     assert.deepEqual(participant.agent.skillIds, BROWSER_AGENT_SKILL_IDS);
     assert.equal(f.store.workspace.forSession(a.session.id)?.taskId, a.task.id);
@@ -331,12 +332,12 @@ test('S05-2：Home 以持久化标记隔离于工作区任务，重启后恢复�
   const first = new Store(path);
   let homeId = '';
   try {
-    const home = first.workspace.createTask({ title: 'WALLA · 专属对话', model, home: true });
+    const home = first.workspace.createTask({ title: 'Wick · 专属对话', model, home: true });
     assert.equal(home.task.home, true);
     assert.equal(first.workspace.home()?.id, home.task.id);
     assert.deepEqual(first.workspace.workTasks(), []);
     assert.throws(() => first.workspace.createTask({ title: '第二个 Home', model, home: true }), /专属对话/);
-    assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, 'WALLA');
+    assert.equal(first.workspace.participants(home.task.id)[0]?.agent.name, WICK_AGENT_NAME);
     assert.deepEqual(first.workspace.participants(home.task.id)[0]?.agent.toolIds, [...HOME_AGENT_TOOL_IDS]);
     homeId = home.task.id;
   } finally {
@@ -358,10 +359,230 @@ test('新建后台任务写入通用 TASK_AGENT_INSTRUCTIONS 与 TASK_SKILL_IDS�
     const created = f.store.workspace.createTask({ title: '通用任务', model });
     const participant = f.store.workspace.participants(created.task.id)[0]!;
     assert.equal(created.session.instructions, TASK_AGENT_INSTRUCTIONS);
-    assert.equal(participant.agent.name, WALLA_AGENT_NAME);
+    assert.equal(participant.agent.name, WICK_AGENT_NAME);
     assert.equal(participant.agent.instructions, TASK_AGENT_INSTRUCTIONS);
     assert.notEqual(participant.agent.instructions, BROWSER_AGENT_INSTRUCTIONS);
     assert.deepEqual(participant.agent.skillIds, [...TASK_SKILL_IDS]);
+  } finally {
+    await f.close();
+  }
+});
+
+test('recordUsage 支持显式 UsageOwnerSnapshot 脱耦写入，runId 归属不符仍返 409', async () => {
+  const f = await fixture();
+  try {
+    const baseEntry = (entryId: string) => ({
+      entryId, timestamp: '2026-12-15T00:00:00.000Z', provider: 'fixture', model: 'browser',
+      input: 4, output: 6, cacheRead: 0, cacheWrite: 0, totalTokens: 10,
+    });
+    const detachedOwner: UsageOwnerSnapshot = {
+      taskId: 'synthetic:batch-worker',
+      taskTitle: '独立归属快照',
+      agentName: 'BatchWorker',
+    };
+    // Explicit owner must not require a workspace_tasks or task_participants lookup.
+    f.store.workspace.recordUsage('synthetic:session-1', null, baseEntry('u-detached'), detachedOwner);
+    const afterDetached = f.store.workspace.usage();
+    const detachedTask = afterDetached.byTask.find(item => item.taskId === detachedOwner.taskId);
+    assert.deepEqual(detachedTask, {
+      taskId: detachedOwner.taskId,
+      title: detachedOwner.taskTitle,
+      available: false,
+      totals: { input: 4, output: 6, cacheRead: 0, cacheWrite: 0, totalTokens: 10 },
+    });
+
+    const created = f.store.workspace.createTask({ title: '真任务', model });
+    const run = f.store.agents.startTurn(created.session.id, '执行', null);
+    const taskOwner: UsageOwnerSnapshot = {
+      taskId: created.task.id,
+      taskTitle: '快照任务名',
+      agentName: WALLA_AGENT_NAME,
+    };
+    f.store.workspace.recordUsage(created.session.id, run.id, baseEntry('u-valid-run'), taskOwner);
+    assert.throws(
+      () => f.store.workspace.recordUsage(created.session.id, randomUUID(), baseEntry('u-bad-run'), taskOwner),
+      (error: unknown) => error instanceof UserError && error.status === 409,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('活跃任务重命名后 usage().byTask 展示最新标题，已删除与合成归属保留快照标题', async () => {
+  const f = await fixture();
+  try {
+    const entry = (entryId: string, tokens: number) => ({
+      entryId, timestamp: '2026-12-15T01:00:00.000Z', provider: 'fixture', model: 'browser',
+      input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens,
+    });
+    const active = f.store.workspace.createTask({ title: '旧活跃标题', model });
+    f.store.workspace.recordUsage(active.session.id, null, entry('e-active-1', 12));
+    f.store.workspace.updateTask(active.task.id, { title: '新活跃标题' });
+    f.store.workspace.recordUsage(active.session.id, null, entry('e-active-2', 8));
+
+    const deleted = f.store.workspace.createTask({ title: '历史快照标题', model });
+    f.store.workspace.recordUsage(deleted.session.id, null, entry('e-deleted-1', 15));
+    f.store.workspace.deleteTask(deleted.task.id);
+
+    f.store.workspace.recordCognitiveUsage(entry('e-dreamer', 5));
+    f.store.workspace.recordProactiveUsage(entry('e-proactivity', 7));
+
+    const usage = f.store.workspace.usage();
+    const activeRow = usage.byTask.find(item => item.taskId === active.task.id);
+    assert.equal(activeRow?.available, true);
+    assert.equal(activeRow?.title, '新活跃标题');
+    assert.equal(activeRow?.totals.totalTokens, 20);
+
+    const deletedRow = usage.byTask.find(item => item.taskId === deleted.task.id);
+    assert.equal(deletedRow?.available, false);
+    assert.equal(deletedRow?.title, '历史快照标题');
+
+    const dreamerRow = usage.byTask.find(item => item.taskId === 'cognition:dreamer');
+    assert.equal(dreamerRow?.available, false);
+    assert.equal(dreamerRow?.title, 'Wick 认知整理');
+
+    const proactiveRow = usage.byTask.find(item => item.taskId === 'proactivity:gate');
+    assert.equal(proactiveRow?.available, false);
+    assert.equal(proactiveRow?.title, 'Wick 主动提醒');
+  } finally {
+    await f.close();
+  }
+});
+
+test('D2 Compat：新写入使用 Wick 名称与合成用量标签，历史 Browser Agent / WALLA / GoalLead 快照无损可读', async () => {
+  const f = await fixture();
+  try {
+    const created = f.store.workspace.createTask({ title: '新任务', model });
+    assert.equal(f.store.workspace.participants(created.task.id)[0]?.agent.name, 'Wick');
+
+    // 验证历史快照（Browser Agent / WALLA / GoalLead）均可通过宽读契约无损读取
+    const rawDb = new DatabaseSync(f.path);
+    try {
+      for (const legacyName of ['Browser Agent', 'WALLA', 'GoalLead'] as const) {
+        const legacyTask = f.store.workspace.createTask({ title: `历史-${legacyName}`, model });
+        const rawParticipant = rawDb.prepare('SELECT data FROM task_participants WHERE task_id = ?')
+          .get(legacyTask.task.id) as { data: string };
+        const parsed = JSON.parse(rawParticipant.data) as { agent: { name: string } };
+        parsed.agent.name = legacyName;
+        rawDb.prepare('UPDATE task_participants SET data = ? WHERE task_id = ?')
+          .run(JSON.stringify(parsed), legacyTask.task.id);
+        const reloaded = f.store.workspace.participants(legacyTask.task.id);
+        assert.equal(reloaded[0]?.agent.name, legacyName);
+      }
+    } finally {
+      rawDb.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('taskSummaries / homeDetail / taskDetail 批量查询与单任务查询等价，且不循环单查或重复扫描 eventsForRun', async () => {
+  const f = await fixture();
+  try {
+    const home = f.store.workspace.createTask({ title: 'Wick · 专属对话', model, home: true });
+    const tSuccess = f.store.workspace.createTask({ title: '成功任务', model });
+    const tFailed = f.store.workspace.createTask({ title: '失败待核对', model });
+    const tWaiting = f.store.workspace.createTask({ title: '等待审批', model });
+    const tPaused = f.store.workspace.createTask({ title: '已暂停', model });
+
+    const rSuccess = f.store.agents.startTurn(tSuccess.session.id, '跑成功', null);
+    f.store.agents.finishTurn(tSuccess.session.id, rSuccess.id, 'succeeded', '执行完毕', null);
+
+    const rFailed = f.store.agents.startTurn(tFailed.session.id, '跑失败', null);
+    f.store.agents.event(tFailed.session.id, rFailed.id, {
+      kind: 'change', text: '点击按钮', exitCode: 0,
+      browserAction: { name: 'click', browserId: 'b1', tabId: 1, outcome: 'completed', summary: '已点击' },
+    });
+    f.store.agents.finishTurn(tFailed.session.id, rFailed.id, 'failed', null, '页面超时');
+
+    const rWait = f.store.agents.startTurn(tWaiting.session.id, '等审批', null);
+    f.store.agents.event(tWaiting.session.id, rWait.id, {
+      kind: 'status', text: '需要批准', exitCode: null,
+      approval: {
+        approvalId: randomUUID(), phase: 'requested', capability: 'fs_write',
+        actionSummary: '写入报告', targetApp: 'Wick', riskReason: '写文件',
+      },
+    });
+
+    f.store.workspace.setPaused(tPaused.task.id, true);
+    f.store.workspace.recordUsage(tSuccess.session.id, rSuccess.id, {
+      entryId: 'batch-u1', timestamp: '2026-12-15T02:00:00.000Z', provider: 'fixture', model: 'browser',
+      input: 10, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 30,
+    });
+
+    const homeRun = f.store.agents.startTurn(home.session.id, '派发后台任务', null);
+    f.store.agents.event(home.session.id, homeRun.id, {
+      kind: 'status', text: '已派发', exitCode: null,
+      taskDispatch: {
+        dispatchId: randomUUID(), kind: 'spawned',
+        taskIds: [tSuccess.task.id, tFailed.task.id, tWaiting.task.id, tPaused.task.id],
+      },
+    });
+    f.store.agents.finishTurn(home.session.id, homeRun.id, 'succeeded', '已安排', null);
+
+    const review = (run: { status: string } | null, events: Array<{ browserAction?: unknown }> | undefined) =>
+      Boolean(run && run.status === 'failed' && events?.some(e => e.browserAction));
+
+    const allTasks = f.store.workspace.tasks();
+    const usage = f.store.workspace.taskUsageAll();
+    const expected = allTasks.map(task => taskSummary(f.store, task.id, review, {
+      task, usage: usage.get(task.id) ?? null,
+    }));
+
+    // Verify taskSummaries matches per-task summaries without per-task single-item queries.
+    const { agents, workspace } = f.store;
+    const origParticipants = workspace.participants;
+    const origGet = agents.get;
+    const origLatestRun = agents.latestRun;
+    const origEventsForRun = agents.eventsForRun;
+    let singleParticipantsCalls = 0;
+    let singleGetCalls = 0;
+    let singleLatestRunCalls = 0;
+    let eventsForRunCalls = 0;
+    workspace.participants = ((...args: Parameters<typeof origParticipants>) => {
+      singleParticipantsCalls += 1;
+      return origParticipants.apply(workspace, args);
+    }) as typeof origParticipants;
+    agents.get = ((...args: Parameters<typeof origGet>) => {
+      singleGetCalls += 1;
+      return origGet.apply(agents, args);
+    }) as typeof origGet;
+    agents.latestRun = ((...args: Parameters<typeof origLatestRun>) => {
+      singleLatestRunCalls += 1;
+      return origLatestRun.apply(agents, args);
+    }) as typeof origLatestRun;
+    agents.eventsForRun = ((...args: Parameters<typeof origEventsForRun>) => {
+      eventsForRunCalls += 1;
+      return origEventsForRun.apply(agents, args);
+    }) as typeof origEventsForRun;
+    try {
+      const batched = taskSummaries(f.store, allTasks, review, { usage });
+      assert.deepEqual(batched, expected);
+      assert.equal(singleParticipantsCalls, 0, 'taskSummaries 不应循环调用单任务 participants');
+      assert.equal(singleGetCalls, 0, 'taskSummaries 不应循环调用单会话 agents.get');
+      assert.equal(singleLatestRunCalls, 0, 'taskSummaries 不应循环调用单会话 agents.latestRun');
+      assert.equal(eventsForRunCalls, 0, 'taskSummaries 应批量拉取失败轮次事件而非逐个调用 eventsForRun');
+
+      const detail = taskDetail(f.store, tFailed.task.id, review);
+      assert.equal(detail.task.browserOutcomeUncertain, true);
+      assert.ok(detail.events.some(event => event.browserAction?.name === 'click'));
+      assert.equal(eventsForRunCalls, 0, 'taskDetail 复用批量/单次已取事件，不得重复调用 eventsForRun');
+
+      const hd = homeDetail(f.store, home.task.id, review);
+      assert.equal(hd.taskRefs.length, 1);
+      assert.deepEqual(
+        hd.taskRefs[0]?.tasks.map(t => t.status),
+        ['succeeded', 'failed', 'waiting', 'paused'],
+      );
+      assert.equal(singleParticipantsCalls, 0, 'homeDetail 引用多任务时不应逐任务调用 participants');
+      assert.equal(singleLatestRunCalls, 0, 'homeDetail 引用多任务时不应逐任务调用 latestRun');
+    } finally {
+      workspace.participants = origParticipants;
+      agents.get = origGet;
+      agents.latestRun = origLatestRun;
+      agents.eventsForRun = origEventsForRun;
+    }
   } finally {
     await f.close();
   }

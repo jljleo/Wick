@@ -1,12 +1,13 @@
 const DEFAULT_PORT = 37219;
-const ALARM_NAME = 'codelead-bridge-keepalive';
+const ALARM_NAME = 'wick-bridge-keepalive';
+const LEGACY_ALARM_NAME = 'codelead-bridge-keepalive';
 const MAX_TABS = 500;
 const BACKOFF_MS = [2000, 4000, 8000, 15000];
 const HEARTBEAT_MS = 20000;
 // Kept under the bridge's 16 MiB WebSocket frame ceiling so one huge response cannot kill the socket.
 const MAX_FRAME_BYTES = 15 * 1024 * 1024;
 const BLOCKED_STATUSES = new Set(['rejected', 'expired', 'revoked']);
-const DEFAULT_GROUP_TITLE = 'WALLA';
+const DEFAULT_GROUP_TITLE = 'Wick';
 const GROUP_COLOR = 'orange';
 
 async function addTabToGroup(tabId, windowId, rawTitle) {
@@ -434,7 +435,7 @@ async function connect() {
     }
     status = 'disconnected';
     if (!manualDisconnect) {
-      lastError = lastError || '等待 WALLA 桌面端启动…';
+      lastError = lastError || '等待 Wick 桌面端启动…';
       scheduleReconnect();
     }
     notifyPopup();
@@ -442,7 +443,7 @@ async function connect() {
 
   socket.addEventListener('error', () => {
     if (ws !== socket) return;
-    lastError = '无法连接本机 127.0.0.1 桥接端口，请确认 WALLA 已运行。';
+    lastError = '无法连接本机 127.0.0.1 桥接端口，请确认 Wick 已运行。';
     notifyPopup();
   });
 }
@@ -519,7 +520,11 @@ async function startBridge() {
   await connect();
 }
 
-chrome.runtime.onInstalled.addListener(() => { void startBridge(); });
+chrome.runtime.onInstalled.addListener(() => {
+  void Promise.resolve(chrome.alarms?.clear?.(LEGACY_ALARM_NAME))
+    .catch(() => {})
+    .then(() => startBridge());
+});
 
 chrome.runtime.onStartup.addListener(() => { void startBridge(); });
 

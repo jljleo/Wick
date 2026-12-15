@@ -339,7 +339,7 @@ export class McpPool {
     createTransport: () => StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport,
     timeout: AbortSignal,
   ): Promise<{ client: Client; tools: McpToolDefinition[]; pid: number | null }> {
-    const client = new Client({ name: 'WALLA', version: '0.1.0' });
+    const client = new Client({ name: 'Wick', version: '0.1.0' });
     const transport = createTransport();
     try {
       await client.connect(transport, { signal: timeout });

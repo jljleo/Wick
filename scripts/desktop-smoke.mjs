@@ -15,12 +15,12 @@ if (process.platform !== 'darwin') {
 }
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const binary = join(rootDir, 'dist/native/walla-helper');
+const binary = join(rootDir, 'dist/native/wick-helper');
 if (!existsSync(binary)) {
-  throw new Error('缺少 dist/native/walla-helper；请先运行 `npm run build`');
+  throw new Error('缺少 dist/native/wick-helper；请先运行 `npm run build`');
 }
 
-const tempShots = () => readdirSync(tmpdir()).filter(name => name.startsWith('walla-screen'));
+const tempShots = () => readdirSync(tmpdir()).filter(name => name.startsWith('wick-screen'));
 const before = tempShots();
 
 const child = spawn(binary, [], { stdio: ['pipe', 'pipe', 'pipe'] });

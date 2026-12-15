@@ -171,10 +171,10 @@ export function LocalFilesSettingsSection(): JSX.Element {
 
       <SettingSection title="安全边界">
         <ul className="m-0 list-disc space-y-2 pl-5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-          <li>系统根目录、用户主目录、系统目录、应用目录和 WALLA 自己的数据目录永远不能授权。</li>
-          <li>即使位于授权文件夹内，SSH、云凭据、钥匙串、WALLA 认证与备份目录以及 .env 凭据文件也会被硬阻断。</li>
+          <li>系统根目录、用户主目录、系统目录、应用目录和 Wick 自己的数据目录永远不能授权。</li>
+          <li>即使位于授权文件夹内，SSH、云凭据、钥匙串、Wick 认证与备份目录以及 .env 凭据文件也会被硬阻断。</li>
           <li>授权文件夹内既有文件首次覆写前会自动留下一份改前快照（上限 50 MiB），可在任务产物面板一键恢复；超过上限的操作需要逐次审批。</li>
-          <li>任何删除都会先请求审批，再移入系统废纸篓；WALLA 从不直接永久删除你的文件。</li>
+          <li>任何删除都会先请求审批，再移入系统废纸篓；Wick 从不直接永久删除你的文件。</li>
         </ul>
       </SettingSection>
     </section>

@@ -105,7 +105,7 @@ async function checkOAuthPageGate(rootDir, declaredAiVersion, errors) {
   const actualHash = createHash('sha256').update(installed).digest('hex');
   if (reviewedHashes.includes(actualHash)) {
     errors.push(
-      'GoalLead OAuth page adapter is not yet installed in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js; run "node scripts/install-oauth-page.mjs" or "npm run build".',
+      'Wick OAuth page adapter is not yet installed in node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js; run "node scripts/install-oauth-page.mjs" or "npm run build".',
     );
   } else {
     errors.push(
@@ -286,7 +286,7 @@ async function checkRuntimeContracts(loadRuntime, errors) {
 }
 
 /**
- * Verify GoalLead's Pi SDK version pinning, OAuth callback gate, thin adapter boundary, and runtime exports.
+ * Verify Wick's Pi SDK version pinning, OAuth callback gate, thin adapter boundary, and runtime exports.
  * Collects all contract violations so an upgrade shows every required follow-up at once.
  */
 export async function checkPiSdk({

@@ -1,11 +1,11 @@
 ---
 name: cognition-dreamer
-description: Exhaustively model-check WALLA's Memory and idle Dreamer concurrency protocol (CAS writes, L1 retraction tombstones, abort-on-interrupt, settings disable, and daily cap rollover) with TLA+/TLC. Use whenever changing src/core/cognition-module.ts, src/storage/cognition-store.ts, src/electron/cognition-scheduler.ts, or HostApp's cognition settings wiring.
+description: Exhaustively model-check Wick's Memory and idle Dreamer concurrency protocol (CAS writes, L1 retraction tombstones, abort-on-interrupt, settings disable, and daily cap rollover) with TLA+/TLC. Use whenever changing src/core/cognition-module.ts, src/storage/cognition-store.ts, src/electron/cognition-scheduler.ts, or HostApp's cognition settings wiring.
 ---
 
 # Cognition & Dreamer Formal Verification
 
-Checks every interleaving of WALLA's **Memory** write path (`applyUserAction`), async **Dreamer** inference (`consolidate` → `completeJson` → `#commit` / `#recordFailure`), settings toggles (`cognitionUpdateSettings`), and activity/power interrupts (`notifyUserActive` / `notifySuspend` / `stop`).
+Checks every interleaving of Wick's **Memory** write path (`applyUserAction`), async **Dreamer** inference (`consolidate` → `completeJson` → `#commit` / `#recordFailure`), settings toggles (`cognitionUpdateSettings`), and activity/power interrupts (`notifyUserActive` / `notifySuspend` / `stop`).
 
 ## Covered code & sync commit
 

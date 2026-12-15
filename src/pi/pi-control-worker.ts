@@ -12,7 +12,7 @@ globalThis.fetch = ((input, init) => net.fetch(input instanceof URL ? input.toSt
 
 // Control-plane only: provider auth, catalog inspection and model probes. Resident Run sessions live in pi-session-worker.
 const port = process.parentPort;
-const logger = createStructuredLogger({ service: 'pi-control-worker', destination: process.env.GOALLEAD_LOG_FILE });
+const logger = createStructuredLogger({ service: 'pi-control-worker', destination: process.env.WICK_LOG_FILE });
 const post = (message: PiWorkerOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
 const controller = new AbortController();
 let started = false;
@@ -54,7 +54,7 @@ async function receive(raw: unknown) {
           signal.addEventListener('abort', abort, { once: true });
           post({ kind: 'prompt', prompt: normalized });
         }),
-      }, { agentName: 'WALLA', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
+      }, { agentName: 'Wick', ...(deviceId ? { getDeviceId: () => deviceId } : {}) });
     }
     if (message.kind === 'logout') {
       await runtime.logout(message.provider);

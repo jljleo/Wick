@@ -246,6 +246,52 @@ test('R3 主工作台发起的语音按 workbench 表面提交', async () => {
   coordinator.dispose();
 });
 
+test('ADR-0006：语音浏览器目标由宿主补全元数据，失败草稿保留同一目标', async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const drafts: Array<Record<string, unknown>> = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async input => {
+        sent.push(input as never);
+        throw new Error('模拟发送失败');
+      },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'run' }) } as never,
+    wake: () => {},
+    draft: draft => { drafts.push(draft as never); },
+    submitted: () => {},
+    resolveBrowserTarget: target => ({
+      browserId: target.browserId,
+      browserName: 'Chrome',
+      tabId: target.tabId,
+      title: '示例页',
+      url: 'https://example.com/',
+    }),
+  });
+  await coordinator.startCapture({
+    target: { kind: 'home' }, source: 'workbench',
+    // HostApp may already have resolved the live tab; drafts must still use the lightweight wire shape.
+    browserTarget: { browserId: 'chrome-1', tabId: 8, browserName: 'Chrome', title: '示例页', url: 'https://example.com/' } as never,
+  });
+  await coordinator.handleTranscript({ autoSend: true, text: '读取这个标签页', target: { kind: 'home' } } as never);
+  const resolved = typeof sent[0]?.target === 'function' ? (sent[0].target as () => unknown)() : sent[0]?.target;
+  assert.deepEqual(resolved, {
+    browserId: 'chrome-1', browserName: 'Chrome', tabId: 8, title: '示例页', url: 'https://example.com/',
+  });
+  assert.deepEqual(drafts[0]?.browserTarget, { browserId: 'chrome-1', tabId: 8 });
+  assert.equal(drafts[0]?.reason, 'send_failed');
+  coordinator.dispose();
+});
+
 test('P1-B：岛内新任务语音直接发送时先建任务再投递，不进入 Home', async () => {
   const created: Array<{ title: string; operationId?: string }> = [];
   const sent: Array<{ taskId: string; text: string }> = [];

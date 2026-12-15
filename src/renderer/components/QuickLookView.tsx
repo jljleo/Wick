@@ -71,9 +71,7 @@ export function QuickLookView({
           ? '当前有待确认事项，处理后可继续追问。'
           : task.status === 'running'
             ? '任务正在执行中，请等待本轮完成。'
-            : task.status === 'queued'
-              ? '任务正在排队中，请等待执行或先取消排队。'
-              : '';
+            : '';
   const blocked = Boolean(blockedReason);
 
   // 暂停中的任务只接受 4,000 字干预，运行中的追问上限 20,000 字。
@@ -136,17 +134,6 @@ export function QuickLookView({
             {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
             <span>{copied ? '已复制' : '复制摘要'}</span>
           </Button>
-          {task?.status === 'queued' && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => void getDesktopApi().cancelTask({ taskId }).then(() => Promise.all([refreshWorkspace(), refreshTask(taskId)])).catch(caught => setError(formatUiError(caught).message))}
-            >
-              <X size={13} aria-hidden="true" />
-              <span>取消排队</span>
-            </Button>
-          )}
           {onOpenInWorkbench && (
             <Button type="button" variant="secondary" size="sm" onClick={() => onOpenInWorkbench(taskId)}>
               <Expand size={13} aria-hidden="true" />

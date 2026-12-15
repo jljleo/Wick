@@ -29,7 +29,7 @@ import { computeVoiceErrorHitRect } from './island-machine.ts';
 import { WindowShell } from './window-shell.ts';
 import { HotkeyArbiter } from './hotkey-arbiter.ts';
 import type { DesktopControlBanner } from './companion-state.ts';
-import { createDeliveryObserver } from './island-projector.ts';
+import { createDeliveryObserver, mergeIslandPendingInterventions } from './island-projector.ts';
 import type { IslandTaskSnapshot } from './island-projector.ts';
 import { MacosHelperSupervisor, resolveMacosHelperBinaryPath } from './macos-helper.ts';
 import { MacosHelperDesktopOsPort, type DesktopOsPort } from '../desktop/desktop-os-port.ts';
@@ -55,7 +55,7 @@ import type {
   VoiceAudioPort,
   VoiceStateSnapshot,
 } from '../voice/voice-contract.ts';
-import type { BrowserTargetContext } from '../browser/browser-capability.ts';
+import { resolveBrowserTargetContext } from '../browser/browser-capability.ts';
 import type { HelperStatus } from './macos-helper-contract.ts';
 import { CognitionPreferences, DEFAULT_COGNITION_SETTINGS, type CognitionSettings } from '../core/cognition-settings.ts';
 import { createCognitionModule } from '../core/cognition-module.ts';
@@ -79,7 +79,7 @@ import {
   McpProactiveSourceAdapter, validateProactiveSourceBindings,
 } from '../mcp/mcp-proactive-source.ts';
 import type { McpIpcPort, McpSnapshot } from '../mcp/mcp-contract.ts';
-const scheme = 'goallead';
+const scheme = 'wick';
 /** Delay before coalesced workspace syncs reach the renderer. */
 const WORKSPACE_SYNC_INTERVAL_MS = 90;
 
@@ -259,10 +259,10 @@ export type HostAppOptions = {
 function parseBridgePort(raw: string | undefined): number {
   const trimmed = raw?.trim();
   if (!trimmed) return DEFAULT_BRIDGE_PORT;
-  if (!/^\d+$/.test(trimmed)) throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+  if (!/^\d+$/.test(trimmed)) throw new UserError('WICK_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
   const parsed = Number(trimmed);
   if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
-    throw new UserError('GOALLEAD_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
+    throw new UserError('WICK_BRIDGE_PORT 必须是 0 到 65535 之间的整数。', 400);
   }
   return parsed;
 }
@@ -464,12 +464,12 @@ export class HostApp {
   async start(): Promise<void> {
     const { app, os } = { app: this.#os.app, os: this.#os };
     os.protocol.registerSchemesAsPrivileged([{ scheme: this.#scheme, privileges: { standard: true, secure: true } }]);
-    const isolatedProfile = this.#env.GOALLEAD_USER_DATA_DIR;
+    const isolatedProfile = this.#env.WICK_USER_DATA_DIR;
     if (!isolatedProfile && typeof app.getPath === 'function') {
       const legacyDir = resolveLegacyUserDataDir(app.getPath('appData'));
       if (legacyDir) app.setPath('userData', legacyDir);
     }
-    app.setName('WALLA');
+    app.setName('Wick');
     if (!app.isPackaged && this.#env.ELECTRON_RENDERER_URL) {
       const url = new URL(this.#env.ELECTRON_RENDERER_URL);
       if (url.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) {
@@ -477,9 +477,9 @@ export class HostApp {
       }
       this.#devRendererUrl = url;
     }
-    this.#cspNonce = this.#devRendererUrl ? this.#env.GOALLEAD_DEV_CSP_NONCE || randomUUID() : randomUUID();
+    this.#cspNonce = this.#devRendererUrl ? this.#env.WICK_DEV_CSP_NONCE || randomUUID() : randomUUID();
     if (isolatedProfile) {
-      if (!isAbsolute(isolatedProfile)) throw new UserError('GOALLEAD_USER_DATA_DIR 必须是绝对路径。');
+      if (!isAbsolute(isolatedProfile)) throw new UserError('WICK_USER_DATA_DIR 必须是绝对路径。');
       await mkdir(isolatedProfile, { recursive: true, mode: 0o700 });
       app.setPath('userData', isolatedProfile);
     }
@@ -572,7 +572,7 @@ export class HostApp {
     });
     controller.setHelperStatus(this.#helper.getStatus());
     // 烟测专用的急停条：必须同时给出独立数据目录，避免污染真实用户状态的观察。
-    if (this.#env.GOALLEAD_DESKTOP_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+    if (this.#env.WICK_DESKTOP_SMOKE_MOCK === '1' && this.#env.WICK_USER_DATA_DIR) {
       this.updateDesktopControl({
         taskId: 'smoke-desktop',
         targetApp: 'Keynote',
@@ -586,9 +586,9 @@ export class HostApp {
     });
     const forkWorker = (marker: string, entry: 'control' | 'session') => os.forkUtilityProcess({
       entry: entry === 'session' ? 'pi-session-worker.mjs' : 'pi-control-worker.mjs',
-      args: ['--goallead-agent', marker],
-      env: { ...this.#env, GOALLEAD_LOG_FILE: join(logDirectory, 'pi-worker.log') } as Record<string, string>,
-      serviceName: entry === 'session' ? 'WALLA Agent Session' : 'WALLA Agent Runtime',
+      args: ['--wick-agent', marker],
+      env: { ...this.#env, WICK_LOG_FILE: join(logDirectory, 'pi-worker.log') } as Record<string, string>,
+      serviceName: entry === 'session' ? 'Wick Agent Session' : 'Wick Agent Runtime',
     });
     const createRuntime = this.#options.createAgentRuntime ?? ((input) => new PiHost({
       directory: input.directory,
@@ -874,6 +874,7 @@ export class HostApp {
       draft: (draft, origin) => this.#deliverVoiceDraft(draft, origin),
       submitted: event => this.#dispatchVoiceSubmitted(event),
       autoContext: this.#autoContext ?? undefined,
+      resolveBrowserTarget: target => resolveBrowserTargetContext(this.#browserBridge?.getTree(), target),
     });
     this.#delivery.reset(this.#lead.workspace().tasks);
     await this.#initVoice(dataDirectory, logDirectory);
@@ -886,7 +887,7 @@ export class HostApp {
     this.#browserBridge = new BrowserBridgeServer({
       directory: dataDirectory,
       extensionPath,
-      port: parseBridgePort(this.#env.GOALLEAD_BRIDGE_PORT),
+      port: parseBridgePort(this.#env.WICK_BRIDGE_PORT),
     });
     try {
       const bridgePort = await this.#browserBridge.start();
@@ -937,7 +938,7 @@ export class HostApp {
         // Let the native quit request unwind before reissuing it after a fast shutdown.
         setImmediate(() => app.quit());
       }, error => {
-        os.dialog.showErrorBox('WALLA 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
+        os.dialog.showErrorBox('Wick 退出尚未确认', error instanceof Error ? error.message : '退出失败，请重试。');
       });
     };
     app.on('before-quit', this.#beforeQuitListener);
@@ -946,7 +947,7 @@ export class HostApp {
   /** Startup failure path: log, surface to the OS and release the bridge before quitting. */
   async startFailure(error: unknown) {
     this.#logger?.error('app.start.failed', { errorName: error instanceof Error ? error.name : typeof error });
-    this.#os.dialog.showErrorBox('WALLA 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
+    this.#os.dialog.showErrorBox('Wick 启动失败', error instanceof Error ? error.message : '无法启动本地应用。');
     await this.#closeResources(true);
     this.#os.app.quit();
   }
@@ -1100,8 +1101,8 @@ export class HostApp {
       forkWorker: () => this.#os.forkUtilityProcess({
         entry: 'voice-worker.mjs',
         args: [],
-        env: { ...this.#env, GOALLEAD_LOG_FILE: join(logDirectory, 'voice-worker.log') } as Record<string, string>,
-        serviceName: 'WALLA Voice Worker',
+        env: { ...this.#env, WICK_LOG_FILE: join(logDirectory, 'voice-worker.log') } as Record<string, string>,
+        serviceName: 'Wick Voice Worker',
       }),
     });
     const voice = new VoiceService({
@@ -1111,7 +1112,7 @@ export class HostApp {
       models: voiceModels,
       nativeSpeechRequiresPackagedApp: this.#os.platform === 'darwin'
         && !this.#os.app.isPackaged
-        && this.#env.GOALLEAD_VOICE_SMOKE_MOCK !== '1',
+        && this.#env.WICK_VOICE_SMOKE_MOCK !== '1',
       onTranscriptReady: delivery => { void this.#voiceCoordinator?.handleTranscript(delivery); },
       onStateChanged: snapshot => this.#broadcastVoiceState(snapshot),
     });
@@ -1151,7 +1152,7 @@ export class HostApp {
   }
 
   #createVoiceAudioPort(): VoiceAudioPort {
-    if (this.#env.GOALLEAD_VOICE_SMOKE_MOCK === '1' && this.#env.GOALLEAD_USER_DATA_DIR) {
+    if (this.#env.WICK_VOICE_SMOKE_MOCK === '1' && this.#env.WICK_USER_DATA_DIR) {
       return this.#createSmokeVoiceAudioPort();
     }
     const helper = this.#helper;
@@ -1178,14 +1179,14 @@ export class HostApp {
         fakeAudio = setInterval(() => {
           tick += 1;
           voice()?.handleAudioLevel(0.42);
-          voice()?.handleNativeSttPartial('你好，WALLA，这是语音输入的冒烟测试。');
-          if (tick > 3) voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+          voice()?.handleNativeSttPartial('你好，Wick，这是语音输入的冒烟测试。');
+          if (tick > 3) voice()?.handleNativeSttFinal('你好，Wick，这是语音输入的冒烟测试。');
         }, 400);
         fakeAudio.unref?.();
       },
       stopCapture: async () => {
         stopFake();
-        voice()?.handleNativeSttFinal('你好，WALLA，这是语音输入的冒烟测试。');
+        voice()?.handleNativeSttFinal('你好，Wick，这是语音输入的冒烟测试。');
       },
       cancelCapture: async () => { stopFake(); },
       speakNative: async () => {},
@@ -1213,10 +1214,9 @@ export class HostApp {
         }
         const coordinator = this.#voiceCoordinator;
         if (!coordinator) throw new UserError('语音服务尚未就绪。', 503);
-        const browserTarget = input.browserTarget ? this.#resolveVoiceBrowserTarget(input.browserTarget) : undefined;
+        // Keep the lightweight ids through draft/retry contracts; resolution happens only at send time.
         return coordinator.startCapture({
           ...input,
-          ...(browserTarget ? { browserTarget } : {}),
           source: meta.senderIsMain ? 'workbench' : 'companion',
         }, meta);
       },
@@ -1248,14 +1248,7 @@ export class HostApp {
     };
   }
 
-  #resolveVoiceBrowserTarget(target: { browserId: string; tabId: number }): BrowserTargetContext {
-    const browser = this.#browserBridge?.getTree().browsers.find(item => item.browserId === target.browserId);
-    const tab = browser?.tabs.find(item => item.tabId === target.tabId);
-    if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
-    return { browserId: browser.browserId, browserName: browser.browserName, tabId: tab.tabId, title: tab.title, url: tab.url };
-  }
-
-  #wakeForVoice(): void {
+   #wakeForVoice(): void {
     this.#companion?.setVoiceListeningActive(true);
   }
 
@@ -1389,8 +1382,9 @@ export class HostApp {
 
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
-    const tasks = this.#lead.workspace().tasks;
-    const homeTaskId = this.#lead.getHome()?.home.id ?? this.#companion.getState().homeTaskId;
+    const snapshot = this.#lead.workspace();
+    const tasks = snapshot.tasks;
+    const homeTaskId = snapshot.home?.id ?? this.#lead.getHome()?.home.id ?? this.#companion.getState().homeTaskId;
     this.#companion.pruneUnreadTasks(new Set(tasks.filter(task => !task.archivedAt).map(task => task.id)));
     // Per-item read: a visible workbench only consumes the task it is actually focused on.
     const { unreadIds } = this.#delivery.observe(tasks as IslandTaskSnapshot[], {
@@ -1399,6 +1393,13 @@ export class HostApp {
       focusedTaskId: this.#companion.getFocusedTaskId(),
     });
     if (unreadIds.length) this.#companion.markTasksUnread(unreadIds);
+    // Merge live monotonic FIFO interventions (covering Home and all background Tasks) with any
+    // pre-restart persisted Plan/Input/review entries that have no live waiter.
+    const persistedCandidates = [...tasks, ...(snapshot.home ? [snapshot.home] : [])];
+    const pendingInterventions = mergeIslandPendingInterventions({
+      tasks: persistedCandidates,
+      liveInterventions: this.#lead.liveInterventions(),
+    });
     // Single proactivity provider call site: live module state runs the deterministic sweep so a
     // settled run/commitment invalidates its offer before the next 30s scheduler tick. The store
     // read remains the fallback only for minimal runtimes that never construct the module.
@@ -1409,6 +1410,7 @@ export class HostApp {
     });
     this.#companion.setIslandContent({
       tasks: tasks as IslandTaskSnapshot[],
+      pendingInterventions,
       activeOffers,
       dueCommitments: [],
     });
@@ -1609,7 +1611,7 @@ export class HostApp {
       log?.('ipc.start', { channel, requestId });
       try {
         this.trusted(event);
-        if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'WALLA 正在退出。' : 'WALLA 正在恢复，请稍候。', 503);
+        if (!this.#ready) throw new UserError(this.#closing || this.#closed ? 'Wick 正在退出。' : 'Wick 正在恢复，请稍候。', 503);
         const value = await operation(schema.parse(raw) as never, { senderIsMain });
         if (channel === IPC_MANIFEST.getCompanionState.channel && event.sender === this.#windows.main?.webContents as never) {
           this.#companion?.consumePendingNavigation();
@@ -1619,7 +1621,7 @@ export class HostApp {
         return { ok: true, value };
       } catch (error) {
         const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : '请求失败。';
-        const code = error instanceof UserError ? `GOALLEAD_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
+        const code = error instanceof UserError ? `WICK_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
         this.#logger?.warn('ipc.end', {
           channel, requestId, durationMs: Date.now() - startedAt, ok: false, code,
           errorName: error instanceof Error ? error.name : typeof error,

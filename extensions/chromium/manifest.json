@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "WALLA Bridge",
+  "name": "Wick Bridge",
   "version": "0.1.0",
-  "description": "Connects Chromium tabs to local WALLA over 127.0.0.1 without closing your browser or tabs.",
+  "description": "Connects Chromium tabs to local Wick over 127.0.0.1 without closing your browser or tabs.",
   "permissions": ["tabs", "debugger", "storage", "alarms", "tabGroups"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "action": {
-    "default_title": "WALLA Bridge",
+    "default_title": "Wick Bridge",
     "default_popup": "popup.html"
   }
 }

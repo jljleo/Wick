@@ -97,6 +97,7 @@ class Harness {
       session: { sessionId: session, directory: '/tmp' },
       taskId: `task-${session}`,
       runId: `run-${++this.runSeq}`,
+      role: 'home',
       signal: new AbortController().signal,
       active: () => true,
     };

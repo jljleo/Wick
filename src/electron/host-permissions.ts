@@ -51,7 +51,7 @@ export function createScreenPermissionProbe(port: NativePermissionPort): ScreenP
       await port.triggerScreenRegistration();
       if (port.getScreenAccessStatus() !== 'granted') {
         throw new UserError(
-          '需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。',
+          '需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 Wick 重试。',
           403,
         );
       }

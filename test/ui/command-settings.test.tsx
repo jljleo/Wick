@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -14,14 +14,14 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function mount(fake: FakeGoalLeadBridge) {
+async function mount(fake: FakeWickBridge) {
   unsubscribe = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   render(<SettingsView section="commands-skills-mcp" onSelectSection={() => {}} />);
 }
 
 test('受控命令区块展示总开关、Seatbelt 状态与三档说明，切换即时持久化', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake);
 
   expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
@@ -41,7 +41,7 @@ test('受控命令区块展示总开关、Seatbelt 状态与三档说明，切�
 });
 
 test('无 OS 沙箱时明确展示降级徽标与无内核隔离说明', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.localCapabilities.commandSandbox = {
     available: false, platform: 'linux', reason: '仅 macOS 提供 Seatbelt 内核沙箱',
   };
@@ -53,10 +53,10 @@ test('无 OS 沙箱时明确展示降级徽标与无内核隔离说明', async (
 });
 
 test('持久化失败时显示错误并保留原开关状态', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake);
   fake.setNextCallError('setCommandsEnabled', {
-    code: 'GOALLEAD_500', message: '本地能力设置读取失败，原文件已保留。',
+    code: 'WICK_500', message: '本地能力设置读取失败，原文件已保留。',
   });
   const master = await screen.findByRole('checkbox', { name: '受控命令总开关' });
   await userEvent.click(master);

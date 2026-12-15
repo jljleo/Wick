@@ -3,11 +3,11 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import { CommandsSkillsMcpSection } from '../../src/renderer/settings/CommandsSkillsMcpSection.tsx';
 import type { McpServerView } from '../../src/mcp/mcp-contract.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 afterEach(() => { uninstall?.(); });
-async function mount(fake: FakeGoalLeadBridge) {
+async function mount(fake: FakeWickBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { render(<CommandsSkillsMcpSection />); });
 }
@@ -35,7 +35,7 @@ function server(over: Partial<McpServerView> = {}): McpServerView {
 }
 
 test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.mcpState = {
     servers: [
       server(),
@@ -69,7 +69,7 @@ test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注'
 });
 
 test('同时标记只读与破坏性的工具按逐次审批展示，不误标免批', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.mcpState = {
     servers: [server({
       tools: [
@@ -86,7 +86,7 @@ test('同时标记只读与破坏性的工具按逐次审批展示，不误标�
 });
 
 test('测试连接展示真实工具预览，信任并启用使用预览指纹', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const pending = server({
     id: '22222222-2222-4222-8222-222222222222', name: 'Pending MCP', slug: 'pending', enabled: false,
     status: 'unverified', fingerprint: null, tools: [],
@@ -114,7 +114,7 @@ test('测试连接展示真实工具预览，信任并启用使用预览指纹',
 });
 
 test('编辑时可显式清空已保存的密钥，未勾选且留空则保持原密钥', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.mcpState = {
     servers: [
       server(),
@@ -166,7 +166,7 @@ test('编辑时可显式清空已保存的密钥，未勾选且留空则保持�
 });
 
 test('单服务与单工具开关分别调用 mcp:set-enabled 与 mcp:set-tool-enabled', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.mcpState = { servers: [server()], activeTools: 2, maxActiveTools: 40, limitReached: false, configError: null };
   await mount(fake);
   fireEvent.click(await screen.findByRole('checkbox', { name: '启用 Fixture MCP' }));
@@ -176,7 +176,7 @@ test('单服务与单工具开关分别调用 mcp:set-enabled 与 mcp:set-tool-e
 });
 
 test('新增表单、mcpServers JSON 导入与删除都经过宿主 IPC', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake);
   expect(await screen.findByText(/尚未配置 MCP Server/)).toBeInTheDocument();
 
@@ -205,7 +205,7 @@ test('新增表单、mcpServers JSON 导入与删除都经过宿主 IPC', async 
 });
 
 test('配置损坏与上限提示以可读告警呈现', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.mcpState = { servers: [], activeTools: 0, maxActiveTools: 40, limitReached: true, configError: 'MCP Server 配置文件结构无效，原文件已保留。' };
   await mount(fake);
   expect(await screen.findByText(/原文件已保留/)).toBeInTheDocument();
@@ -213,8 +213,8 @@ test('配置损坏与上限提示以可读告警呈现', async () => {
 });
 
 test('IPC 错误以可读告警呈现', async () => {
-  const broken = new FakeGoalLeadBridge();
-  broken.setNextCallError('mcpList', { code: 'GOALLEAD_500', message: 'MCP Server 管理尚未就绪。' });
+  const broken = new FakeWickBridge();
+  broken.setNextCallError('mcpList', { code: 'WICK_500', message: 'MCP Server 管理尚未就绪。' });
   await mount(broken);
   expect(await screen.findByText('MCP Server 管理尚未就绪。')).toBeInTheDocument();
 });

@@ -4,6 +4,8 @@ import type {
   VoiceStateSnapshot, VoiceTarget, VoiceTranscriptDelivery,
 } from '../voice/voice-contract.ts';
 import type { BrowserTargetContext } from '../core/workbench.ts';
+import type { FocusBrowserTabInput } from '../browser/browser-bridge-contract.ts';
+import { UserError } from '../storage/domain.ts';
 import type { HomeCoordinatorPort } from './home-coordinator.ts';
 import type { AutoContextEntrySurface, AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
@@ -31,8 +33,9 @@ export class VoiceCoordinator {
   readonly #draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
   readonly #submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
   readonly #autoContext: AutoContextSubmitter | undefined;
+  readonly #resolveBrowserTarget: ((target: FocusBrowserTabInput) => BrowserTargetContext) | undefined;
   readonly #runs = new Map<string, { scope: 'home' | 'task'; taskId: string }>();
-  #pendingContext: { stagedImageIds?: string[]; browserTarget?: BrowserTargetContext } | null = null;
+  #pendingContext: { stagedImageIds?: string[]; browserTarget?: FocusBrowserTabInput } | null = null;
   #pendingOrigin: VoiceOrigin = { window: 'companion', scope: 'companion' };
   #disposed = false;
 
@@ -44,6 +47,7 @@ export class VoiceCoordinator {
     draft: (draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin) => void;
     submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
     autoContext?: AutoContextSubmitter;
+    resolveBrowserTarget?: (target: FocusBrowserTabInput) => BrowserTargetContext;
   }) {
     this.#voice = input.voice;
     this.#home = input.home;
@@ -52,6 +56,7 @@ export class VoiceCoordinator {
     this.#draft = input.draft;
     this.#submitted = input.submitted;
     this.#autoContext = input.autoContext;
+    this.#resolveBrowserTarget = input.resolveBrowserTarget;
   }
 
   async startCapture(input: {
@@ -70,9 +75,12 @@ export class VoiceCoordinator {
       : input.target === 'task'
         ? { kind: 'task', taskId: input.taskId ?? '' }
         : input.target;
+    const browserTarget = input.browserTarget
+      ? { browserId: input.browserTarget.browserId, tabId: input.browserTarget.tabId }
+      : undefined;
     this.#pendingContext = {
       ...(input.stagedImageIds?.length ? { stagedImageIds: input.stagedImageIds } : {}),
-      ...(input.browserTarget ? { browserTarget: input.browserTarget as BrowserTargetContext } : {}),
+      ...(browserTarget ? { browserTarget } : {}),
     };
     const senderIsMain = meta?.senderIsMain ?? input.source === 'workbench';
     this.#pendingOrigin = senderIsMain
@@ -116,6 +124,7 @@ export class VoiceCoordinator {
         text: delivery.text,
         target: delivery.target,
         reason: 'review',
+        ...(context?.browserTarget ? { browserTarget: context.browserTarget } : {}),
       }, origin);
       return;
     }
@@ -131,6 +140,13 @@ export class VoiceCoordinator {
           requestId,
           surface,
           ...(stagedImageIds?.length ? { stagedImageIds } : {}),
+          ...(context?.browserTarget ? {
+            target: () => {
+              const resolve = this.#resolveBrowserTarget;
+              if (!resolve) throw new UserError('浏览器目标解析暂不可用。', 503);
+              return resolve(context.browserTarget!);
+            },
+          } : {}),
         });
         const homeId = result.detail.home.id;
         this.#speakReceipt(result, homeId);
@@ -141,7 +157,7 @@ export class VoiceCoordinator {
       }
       const taskId = delivery.target.kind === 'new_task'
         ? (createdTaskId = this.#lead.createTask({
-          title: delivery.text.trim().slice(0, 60) || 'WALLA 新任务',
+          title: delivery.text.trim().slice(0, 60) || 'Wick 新任务',
           operationId: crypto.randomUUID(),
         }).id)
         : delivery.target.taskId;
@@ -153,7 +169,6 @@ export class VoiceCoordinator {
         requestId,
         ...(stagedImageIds?.length ? { stagedImageIds } : {}),
         ...(auto?.runtimeContextBlock ? { autoRuntimeContext: auto.runtimeContextBlock } : {}),
-        ...(context?.browserTarget ? { target: () => context.browserTarget! } : {}),
       });
       this.#runs.set(result.runId, { scope: 'task', taskId });
       if (this.#runs.size > 200) {
@@ -173,6 +188,7 @@ export class VoiceCoordinator {
         error: error instanceof Error ? error.message : '发送失败，请重试。',
         requestId,
         ...(stagedImageIds?.length ? { stagedImageIds } : {}),
+        ...(context?.browserTarget ? { browserTarget: context.browserTarget } : {}),
       }, origin);
     }
   }

@@ -1,11 +1,11 @@
-# WALLA verification map
+# Wick verification map
 
-This directory is the maintained source for verifying the user-facing behavior of WALLA (the Electron desktop assistant: workbench main window + companion island window). Read this index before driving the app, then use the matching feature file as the recipe.
+This directory is the maintained source for verifying the user-facing behavior of Wick (the Electron desktop assistant: workbench main window + companion island window). Read this index before driving the app, then use the matching feature file as the recipe.
 
 ## Baseline preconditions
 
 - Build succeeds: `npm run build` completes and `dist/electron/main.mjs` exists (the harness refuses to start otherwise).
-- Launch via `npm run --silent smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`GOALLEAD_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`GOALLEAD_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`GOALLEAD_VOICE_SMOKE_MOCK=1`, `GOALLEAD_DESKTOP_SMOKE_MOCK=1`).
+- Launch via `npm run --silent smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`WICK_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`WICK_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`WICK_VOICE_SMOKE_MOCK=1`, `WICK_DESKTOP_SMOKE_MOCK=1`).
 - Run `npm run doctor` first when host/helper health is in doubt (read-only, redacted).
 - macOS runs are serial: one smoke run at a time, because real Electron windows steal focus. Never drive an instance not started by this verification run, and never copy the real host `data/pi/auth.json` into a smoke profile.
 - Stateful presets (`workbench`) should still prefer `--theme dark` and `--theme light` as separate invocations. `--theme both` reuses one app instance; the harness now clears the permanent-chat handoff draft between passes, but the shared window can lose OS key focus, so `:focus`/`:focus-within` styling may be missing in the second pass. Treat per-theme runs as the baseline for focus-dependent visuals.
@@ -19,7 +19,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Before a screenshot or measurement, wait for `document.getAnimations()` to settle (or the recipe's explicit delay). A screenshot taken mid-transition shows the previous active tab/pill and invents a visual bug that is not in the app.
 - Treat every command as literal. Keep quoted Chinese labels and flags unchanged.
 - Run Electron journeys through `npm run smoke:ui` with the preset named in each feature file; run the read-only diagnosis through `npm run doctor`.
-- `window.goallead.*` IPC calls in the harness (surface switches, rename/archive arrangement) and `src/storage/store.ts` seeding are fixture arrangement, not proof. Proof is the rendered UI state and screenshots after the user-path actions.
+- `window.wick.*` IPC calls in the harness (surface switches, rename/archive arrangement) and `src/storage/store.ts` seeding are fixture arrangement, not proof. Proof is the rendered UI state and screenshots after the user-path actions.
 - Restore/roll back seeded state after a mutation where the recipe says so. Do not remove proof artifacts during cleanup.
 
 ## Proof and skip reporting
@@ -51,4 +51,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Settings](./settings.md) covers all eight settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, and the no-horizontal-overflow proof.
 - [Task artifacts](./task-artifacts.md) covers screenshots, managed files, modified grant files, preview/reveal, and restore.
 - [File Context](./file-context.md) covers read-only local file/folder chips in composers, the cumulative 20-item limit, and island handoff.
-- [WALLA in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / tier / read-only MCP signal-source section.
+- [Wick in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / tier / read-only MCP signal-source section.

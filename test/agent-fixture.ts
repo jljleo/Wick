@@ -17,6 +17,7 @@ import type { CommandSandboxPort } from '../src/local/seatbelt-profile.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
 import type { SkillRegistry } from '../src/local/skill-registry.ts';
 import type { ProactivityModule } from '../src/core/proactivity-contract.ts';
+import type { BrowserPeer } from '../src/browser/browser-peer.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
 export type RunHandler = (turn: TurnInput, agent: AgentOpen) => Promise<{ text: string }>;
@@ -64,6 +65,7 @@ export async function fixture(
   runtime = new FakeRuntime(),
   idleMs = 600000,
   options: {
+    browser?: (directory: string) => BrowserPeer;
     screenPort?: ScreenOsPort; supportsImage?: () => boolean; desktopPort?: DesktopOsPort; local?: boolean;
     /** Adds the controlled command capability; defaults to an injected unavailable OS sandbox. */
     command?: boolean; commandSandbox?: CommandSandboxPort;
@@ -118,6 +120,7 @@ export async function fixture(
     directory: data,
     settings,
     idleMs,
+    ...(options.browser ? { browser: options.browser } : {}),
     screen,
     local,
     skills,

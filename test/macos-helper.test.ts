@@ -204,7 +204,7 @@ function fixture(overrides: {
   };
   const supervisor = new MacosHelperSupervisor({
     platform: overrides.platform ?? 'darwin',
-    binaryPath: '/tmp/walla-helper',
+    binaryPath: '/tmp/wick-helper',
     exists: () => overrides.exists ?? true,
     spawn,
     maxRestarts: overrides.maxRestarts ?? 3,
@@ -317,13 +317,13 @@ test('helper protocol is strict and display/request contracts remain canonical',
 test('binary path resolves to the build output in development and native resources in a package', () => {
   assert.equal(resolveMacosHelperBinaryPath({
     isPackaged: false,
-    appPath: '/repo/goallead',
-  }), '/repo/goallead/dist/native/walla-helper');
+    appPath: '/repo/wick',
+  }), '/repo/wick/dist/native/wick-helper');
   assert.equal(resolveMacosHelperBinaryPath({
     isPackaged: true,
-    appPath: '/Applications/GoalLead.app/Contents/Resources/app.asar',
-    resourcesPath: '/Applications/GoalLead.app/Contents/Resources',
-  }), '/Applications/GoalLead.app/Contents/Resources/native/walla-helper');
+    appPath: '/Applications/Wick.app/Contents/Resources/app.asar',
+    resourcesPath: '/Applications/Wick.app/Contents/Resources',
+  }), '/Applications/Wick.app/Contents/Resources/native/wick-helper');
 });
 
 test('supervisor returns unsupported off macOS and degraded when the helper is missing', async () => {
@@ -495,7 +495,7 @@ test('shutdown is idempotent, bounded, and force-kills an unresponsive helper', 
 });
 
 function startRealHelper() {
-  const binary = join(process.cwd(), 'dist/native/walla-helper');
+  const binary = join(process.cwd(), 'dist/native/wick-helper');
   const stat = statSync(binary);
   assert.equal(stat.mode & 0o777, 0o755, `${binary} must be executable with mode 0755`);
   return binary;

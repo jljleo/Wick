@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { DesktopCapability } from '../src/desktop/desktop-capability.ts';
 import type { DesktopApprovalRequest } from '../src/desktop/desktop-capability.ts';
+import { UserError } from '../src/storage/domain.ts';
 import { InMemoryForegroundDesktopMutex } from '../src/desktop/desktop-mutex.ts';
 import type { DesktopMutexHolder } from '../src/desktop/desktop-mutex.ts';
 import type { DesktopClickRequest, DesktopPermissions } from '../src/desktop/desktop-contract.ts';
@@ -49,11 +50,12 @@ function port(recorder: Recorder, overrides: Partial<DesktopOsPort> = {}): Deskt
   };
 }
 
-function run(sessionId = randomUUID(), taskId?: string): CapabilityRun {
+function run(sessionId = randomUUID(), taskId?: string, role: CapabilityRun['role'] = 'home'): CapabilityRun {
   return {
     session: { sessionId, directory: '/tmp' },
     runId: randomUUID(),
     ...(taskId ? { taskId } : {}),
+    ...(role ? { role } : {}),
     signal: new AbortController().signal,
     active: () => true,
   };
@@ -87,6 +89,31 @@ test('桌面操控被关闭时不接触端口，直接返回可解释失败', as
   const outcome = await desktop.execute(run(), { tool: 'desktop_click', x: 10, y: 10 });
   assert.equal(outcome.event?.desktopAction?.code, 'desktop_control_disabled');
   assert.equal(recorder.clicks.length, 0);
+  assert.deepEqual(recorder.sentinel, []);
+});
+
+test('ADR-0006 角色门禁：DesktopCapability 仅放行 Home，Task 或缺省角色直接 403 且零副作用', async () => {
+  const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
+  const approvals: DesktopApprovalRequest[] = [];
+  let portTouched = false;
+  const desktop = capability({
+    recorder,
+    approvals,
+    portOverrides: {
+      async getPermissions() { portTouched = true; return { screenRecording: 'granted', accessibility: 'granted' }; },
+      async observeAx() { portTouched = true; throw new Error('must not touch port'); },
+    },
+  });
+  await assert.rejects(
+    () => desktop.execute(run(randomUUID(), undefined, 'task'), { tool: 'desktop_observe' }),
+    (error: unknown) => error instanceof UserError && error.status === 403,
+  );
+  await assert.rejects(
+    () => desktop.execute({ ...run(randomUUID()), role: undefined }, { tool: 'desktop_observe' }),
+    (error: unknown) => error instanceof UserError && error.status === 403,
+  );
+  assert.equal(portTouched, false);
+  assert.equal(approvals.length, 0);
   assert.deepEqual(recorder.sentinel, []);
 });
 

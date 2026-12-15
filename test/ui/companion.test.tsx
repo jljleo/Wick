@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { WallaBuddySvg } from '../../src/renderer/companion/WallaBuddySvg.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 beforeAll(() => {
   if (!HTMLElement.prototype.hasPointerCapture) HTMLElement.prototype.hasPointerCapture = () => false;
@@ -25,18 +25,18 @@ function reviewSummary() {
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 afterEach(() => { cleanup(); unsubscribe?.(); uninstall?.(); unsubscribe = undefined; uninstall = undefined; useAppStore.getState().resetForTest(); vi.useRealTimers(); vi.unstubAllGlobals(); });
-async function mount(fake: FakeGoalLeadBridge) {
+async function mount(fake: FakeWickBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   return render(<CompanionRoot />);
 }
-async function emitCompanionState(fake: FakeGoalLeadBridge, patch: Partial<FakeGoalLeadBridge['companionState']>) {
+async function emitCompanionState(fake: FakeWickBridge, patch: Partial<FakeWickBridge['companionState']>) {
   Object.assign(fake.companionState, patch);
   await act(async () => {
     fake.emitCompanionEvent({ kind: 'state', state: structuredClone(fake.companionState) });
   });
 }
-function configured(fake: FakeGoalLeadBridge) {
+function configured(fake: FakeWickBridge) {
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
 }
 function imageFile(name: string, type = 'image/png'): File {
@@ -56,9 +56,9 @@ function fileTransfer(files: File[]): DataTransfer {
 }
 const at = '2026-01-01T00:00:00.000Z';
 
-describe('WALLA companion', () => {
+describe('Wick companion', () => {
   test('常驻任务不会计入伴侣待办或显示在交付卡', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const home = fake.seedTask({ title: '常驻对话', ...reviewSummary() });
     const work = fake.seedTask({ title: '工作成果', status: 'succeeded' });
     fake.companionState.homeTaskId = home.id;
@@ -73,7 +73,7 @@ describe('WALLA companion', () => {
   });
 
   test('桌面预览大图 Esc 仅关闭大图，草稿仍受保护', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '截图任务', status: 'succeeded' });
     const detail = await fake.getTask({ taskId: task.id });
     detail.events = [{ id: 1, agentId: task.primarySessionId, runId: null, at, kind: 'change', text: '截图', exitCode: 0,
@@ -100,7 +100,7 @@ describe('WALLA companion', () => {
   });
 
   test('桌面预览有草稿时 Esc 保留窗口，清空后 Esc 收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '预览任务', status: 'succeeded' });
     fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; fake.companionState.previewTaskId = task.id;
     await mount(fake);
@@ -114,7 +114,7 @@ describe('WALLA companion', () => {
   });
 
   test('桌面预览追问同步草稿并可展开工作台', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '交付报告', status: 'succeeded', action: '结果摘要' });
     fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; fake.companionState.previewTaskId = task.id;
     await mount(fake);
@@ -129,16 +129,16 @@ describe('WALLA companion', () => {
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
   test('idle island stays transparent, renders no legacy buddy, and opens the chat drawer', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await mount(fake);
     expect(screen.getByTestId('companion-root')).toHaveStyle({ background: 'transparent' });
     expect(screen.queryByTestId('walla-buddy-svg')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
   });
 
   test('live wings ignore Home and archived tasks and open the task drawer', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const home = fake.seedTask({ title: '常驻对话', updatedAt: at });
     fake.companionState.homeTaskId = home.id;
     fake.seedTask({ title: '已完成', updatedAt: at, status: 'succeeded', action: '旧结果' });
@@ -163,10 +163,10 @@ describe('WALLA companion', () => {
   });
 
   test('idle island never moves the fixed canvas from pointer drags', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.bounds = { x: 400, y: 300, width: 124, height: 124 };
     await mount(fake);
-    const island = screen.getByRole('button', { name: 'WALLA 灵动岛' });
+    const island = screen.getByRole('button', { name: 'Wick 灵动岛' });
     fireEvent.pointerDown(island, { button: 0, pointerId: 1, screenX: 450, screenY: 350 });
     fireEvent.pointerMove(island, { pointerId: 1, screenX: 480, screenY: 370 });
     fireEvent.pointerUp(island, { button: 0, pointerId: 1, screenX: 480, screenY: 370 });
@@ -174,7 +174,7 @@ describe('WALLA companion', () => {
   });
 
   test('already reviewed browser outcome does not present a confirmation action', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const summary = reviewSummary();
     fake.seedTask({ title: '已复核任务', ...summary, browserOutcomeReviewedRunId: summary.latestRun.id });
     fake.companionState.surface = 'approval';
@@ -194,7 +194,7 @@ describe('WALLA companion', () => {
   });
 
   test('command focuses on summon, protects drafts and respects escape', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     input.blur(); act(() => fake.emitCompanionEvent({ kind: 'summon' }));
@@ -209,7 +209,7 @@ describe('WALLA companion', () => {
   });
 
   test('command bar switches model and thinking level in place, Esc closes picker before collapsing', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     fake.agentState.catalog = [{ id: 'example', name: '示例供应商', configured: true, authTypes: ['api_key'], models: [
       { id: 'sample', name: '示例模型', thinkingLevels: ['medium', 'high'], supportsImage: false },
       { id: 'vision', name: '视觉模型', thinkingLevels: ['medium', 'high'], supportsImage: true },
@@ -240,7 +240,7 @@ describe('WALLA companion', () => {
   });
 
   test('Esc 在内层 Radix 弹层先卸载时仍不收起小窗', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const proxy = document.createElement('div');
     proxy.setAttribute('data-radix-popper-content-wrapper', '');
@@ -258,7 +258,7 @@ describe('WALLA companion', () => {
   });
 
   test('Home 消息走 sendHomeMessage，空白输入不发送', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     const home = fake.workspace.home!;
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -276,22 +276,31 @@ describe('WALLA companion', () => {
     expect(home.id).toBeTruthy();
   });
 
-  test('busy and unconfigured failures preserve draft and provide a recovery destination', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    const running = fake.seedTask({ status: 'running' });
-    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: 'busy' });
-    await mount(fake);
+  test('Home busy failure preserves draft and unrelated running task does not hijack Home 409', async () => {
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const home = fake.seedHome({ status: 'running' });
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: 'busy' });
+    const view = await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留草稿{Enter}');
-    expect(await screen.findByRole('alert')).toHaveTextContent('已有任务正在执行');
+    expect(await screen.findByRole('alert')).toHaveTextContent('专属对话正在执行，请稍后再试。');
     expect(input).toHaveValue('保留草稿');
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
-    expect(running.id).toBeTruthy();
+    expect(home.id).toBeTruthy();
+    view.unmount();
+
+    const fakeBg = new FakeWickBridge(); fakeBg.companionState.surface = 'input'; fakeBg.companionState.drawerOpen = true; configured(fakeBg);
+    fakeBg.seedTask({ status: 'running' });
+    fakeBg.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '请先选择默认 Agent 模型。' });
+    await mount(fakeBg);
+    await userEvent.type(screen.getByTestId('companion-command-input'), '不被后台误归因{Enter}');
+    expect(await screen.findByRole('alert')).toHaveTextContent('请先选择默认 Agent 模型。');
+    expect(screen.getByRole('button', { name: '配置模型' })).toBeInTheDocument();
   });
 
   test('unconfigured provider failure links to settings without clearing draft', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
-    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '请先选择默认 Agent 模型。' });
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '请先选择默认 Agent 模型。' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留这一条{Enter}');
@@ -302,24 +311,24 @@ describe('WALLA companion', () => {
   });
 
   test('未配置模型时发送按钮保持 secondary 而非 Primary', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
     await mount(fake);
     const send = screen.getByRole('button', { name: '发送' });
     expect(send.className).toContain('is-secondary');
   });
 
   test('other 409 errors do not claim a task is running', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '最多保留 100 项任务。' });
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '最多保留 100 项任务。' });
     await mount(fake);
     await userEvent.type(screen.getByTestId('companion-command-input'), '保留草稿{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('最多保留 100 项任务。');
   });
 
   test('bubble accepts a plan and opens or collapses with exact task identity', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const planId = crypto.randomUUID(); const sessionId = crypto.randomUUID();
-    const task = fake.seedTask({ title: '审核方案', pending: [{ sessionId, agentName: 'WALLA', request: null,
+    const task = fake.seedTask({ title: '审核方案', pending: [{ sessionId, agentName: 'Wick', request: null,
       plan: { planId, revision: 2, change: 'minor', summary: '方案摘要', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } }] });
     await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
@@ -331,9 +340,9 @@ describe('WALLA companion', () => {
   });
 
   test('bubble 依据 input/plan 状态动态定高，填写中的回答受草稿保护', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'WALLA', plan: null,
+    fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'Wick', plan: null,
       request: { kind: 'input', requestId, prompt: '请补充', options: [] } }] });
     await mount(fake);
     // 只有真实填写过的回答才算草稿；待办存在本身不再冒充 draft-dirty。
@@ -350,14 +359,14 @@ describe('WALLA companion', () => {
   });
 
   test('QuickLook 切换到审批卡时，只有填写中的答案才算 draft-dirty', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const preview = fake.seedTask({ title: '预览任务', status: 'succeeded', action: '预览摘要' });
     const approvalSession = crypto.randomUUID();
     fake.seedTask({
       title: '审批任务',
       pending: [{
         sessionId: approvalSession,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         plan: null,
         request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '请补充', options: [] },
       }],
@@ -378,9 +387,9 @@ describe('WALLA companion', () => {
   });
 
   test('bubble responds to input and verifies browser result', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    const task = fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'WALLA', plan: null,
+    const task = fake.seedTask({ title: '补充信息', pending: [{ sessionId, agentName: 'Wick', plan: null,
       request: { kind: 'input', requestId, prompt: '请补充', options: [] } }], ...reviewSummary() });
     await mount(fake);
     await userEvent.type(screen.getByLabelText('快速回复'), '补充内容');
@@ -396,7 +405,7 @@ describe('WALLA companion', () => {
   });
 
   test('空草稿受保护且 Shift+Enter 插入换行', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '第一行{Shift>}{Enter}{/Shift}第二行');
@@ -409,8 +418,8 @@ describe('WALLA companion', () => {
   });
 
   test('retry after a rejected send reuses task and request identity', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '忙碌' });
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '忙碌' });
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '稍后重试{Enter}');
@@ -423,8 +432,8 @@ describe('WALLA companion', () => {
   });
 
   test('closing and reopening a failed draft keeps its existing request identity', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    fake.setNextCallError('sendHomeMessage', { code: 'GOALLEAD_409', message: '忙碌' });
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '忙碌' });
     await mount(fake);
     await userEvent.type(screen.getByTestId('companion-command-input'), '恢复草稿{Enter}');
     await screen.findByRole('alert');
@@ -433,7 +442,7 @@ describe('WALLA companion', () => {
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
     await fake.setCompanionDraftDirty({ dirty: false });
-    await userEvent.click(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     const input = screen.getByTestId('companion-command-input');
     expect(input).toHaveValue('恢复草稿');
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
@@ -443,7 +452,7 @@ describe('WALLA companion', () => {
   });
 
   test('收起后恢复草稿脏标记', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留草稿');
@@ -451,14 +460,14 @@ describe('WALLA companion', () => {
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
     await fake.setCompanionDraftDirty({ dirty: false });
-    await userEvent.click(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
   });
 
   test('choice and structured questions return the actual selected answers', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', plan: null,
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', plan: null,
       request: { kind: 'choice', requestId, prompt: '选一个', options: [{ id: 'one', label: '选项一' }, { id: 'two', label: '选项二' }] } }] });
     await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '选项二' }));
@@ -466,9 +475,9 @@ describe('WALLA companion', () => {
   });
 
   test('structured input requires answers and sends question identities', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const sessionId = crypto.randomUUID(); const requestId = crypto.randomUUID();
-    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'WALLA', plan: null,
+    const task = fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', plan: null,
       request: { kind: 'questions', requestId, prompt: '请回答', options: [], questions: [
         { id: 'q1', prompt: '选择', required: true, options: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }] },
         { id: 'q2', prompt: '说明', required: true, options: [] },
@@ -484,7 +493,7 @@ describe('WALLA companion', () => {
   });
 
   test('请缨自动弹出在 12 秒无悬停后轻收为顶边计数，悬停与菜单暂停计时', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
     const offer = fake.seedOffer({
       taskId: task.id,
@@ -531,7 +540,7 @@ describe('WALLA companion', () => {
   });
 
   test('同一任务的未读交付与请缨合并成单张复合卡，并只清除该条交付的已读', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
     fake.companionState.unreadTaskIds = [task.id];
     fake.seedOffer({
@@ -566,7 +575,7 @@ describe('WALLA companion', () => {
   });
 
   test('desktop-control 等更高优先级表面不会渲染请缨卡，但计数仍保留在投影里', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded' });
     fake.seedOffer({ taskId: task.id, title: '起草澄清', reason: '两份材料仍有分歧' });
     fake.companionState.desktopControl = {
@@ -580,7 +589,7 @@ describe('WALLA companion', () => {
   });
 
   test('OS reduced motion is attached to the island and empty delivery omits invalid follow-up CTA', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.reduceMotion = true;
     fake.companionState.surface = 'delivery';
     await mount(fake);
@@ -592,24 +601,24 @@ describe('WALLA companion', () => {
 
 
   test('delivery island shows the recent assistant reply and collapse returns to idle', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '最近任务', status: 'succeeded' });
     fake.companionState.unreadTaskIds = [task.id];
     fake.companionState.surface = 'delivery';
     const detail = await fake.getTask({ taskId: task.id });
     detail.messages.push({ id: crypto.randomUUID(), role: 'assistant', text: '已经完成。', at, senderAgentId: null,
-      runId: null, sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
+      runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null });
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake);
     await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]?.messages).toHaveLength(1));
     expect(await screen.findByText('已经完成。')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '收起' }));
-    await userEvent.click(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
   });
 
   test('bubble follow-up binds command to existing task and sends without createTask', async () => {
-    const fake = new FakeGoalLeadBridge(); configured(fake);
+    const fake = new FakeWickBridge(); configured(fake);
     fake.companionState.surface = 'delivery';
     const task = fake.seedTask({ title: '现有分析任务', status: 'succeeded' });
     await mount(fake);
@@ -623,12 +632,12 @@ describe('WALLA companion', () => {
   });
 
   test('bubble supports multi-pending switcher, reject/decline and required question warning', async () => {
-    const fake = new FakeGoalLeadBridge(); fake.companionState.surface = 'approval';
+    const fake = new FakeWickBridge(); fake.companionState.surface = 'approval';
     const s1 = crypto.randomUUID(); const r1 = crypto.randomUUID();
     const s2 = crypto.randomUUID(); const p2 = crypto.randomUUID();
-    const t1 = fake.seedTask({ title: '确认操作', updatedAt: '2026-01-01T00:00:00.000Z', pending: [{ sessionId: s1, agentName: 'WALLA', plan: null,
+    const t1 = fake.seedTask({ title: '确认操作', updatedAt: '2026-01-01T00:00:00.000Z', pending: [{ sessionId: s1, agentName: 'Wick', plan: null,
       request: { kind: 'confirmation', requestId: r1, prompt: '是否提交？', options: [] } }] });
-    const t2 = fake.seedTask({ title: '确认方案', updatedAt: '2026-01-01T00:01:00.000Z', pending: [{ sessionId: s2, agentName: 'WALLA', request: null,
+    const t2 = fake.seedTask({ title: '确认方案', updatedAt: '2026-01-01T00:01:00.000Z', pending: [{ sessionId: s2, agentName: 'Wick', request: null,
       plan: { planId: p2, revision: 1, change: 'minor', summary: '计划二', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' } }] });
     await mount(fake);
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
@@ -639,11 +648,11 @@ describe('WALLA companion', () => {
   });
 
   test('handoff sends explicit taskId and preserves CommandBar draft until openMainWindow succeeds', async () => {
-    const fake = new FakeGoalLeadBridge(); configured(fake);
+    const fake = new FakeWickBridge(); configured(fake);
     const taskB = fake.seedTask({ title: '任务 B', status: 'succeeded' });
     fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
     fake.companionState.commandTaskId = taskB.id;
-    fake.setNextCallError('openMainWindow', { code: 'GOALLEAD_500', message: '主窗打开失败' });
+    fake.setNextCallError('openMainWindow', { code: 'WICK_500', message: '主窗打开失败' });
     await mount(fake);
 
     const input = screen.getByTestId('companion-command-input');
@@ -676,7 +685,7 @@ describe('WALLA companion', () => {
   });
 
   test('CommandBar calls interveneTask for paused tasks and sendTaskMessage otherwise', async () => {
-    const fake = new FakeGoalLeadBridge(); configured(fake);
+    const fake = new FakeWickBridge(); configured(fake);
     const pausedTask = fake.seedTask({ title: '已暂停任务', status: 'paused', paused: true });
     const runningTask = fake.seedTask({ title: '执行中任务', status: 'running' });
     fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
@@ -701,7 +710,7 @@ describe('WALLA companion', () => {
   });
 
   test('GlanceBubble isolates input and structured question drafts across requestIds', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.surface = 'approval';
     const s1 = crypto.randomUUID(); const r1 = crypto.randomUUID();
     const s2 = crypto.randomUUID(); const r2 = crypto.randomUUID();
@@ -710,16 +719,16 @@ describe('WALLA companion', () => {
 
     fake.seedTask({
       title: '输入待办一', updatedAt: '2026-01-01T00:00:00.000Z',
-      pending: [{ sessionId: s1, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId: r1, prompt: '输入一', options: [] } }],
+      pending: [{ sessionId: s1, agentName: 'Wick', plan: null, request: { kind: 'input', requestId: r1, prompt: '输入一', options: [] } }],
     });
     const t2 = fake.seedTask({
       title: '输入待办二', updatedAt: '2026-01-01T00:01:00.000Z',
-      pending: [{ sessionId: s2, agentName: 'WALLA', plan: null, request: { kind: 'input', requestId: r2, prompt: '输入二', options: [] } }],
+      pending: [{ sessionId: s2, agentName: 'Wick', plan: null, request: { kind: 'input', requestId: r2, prompt: '输入二', options: [] } }],
     });
     fake.seedTask({
       title: '问卷待办一', updatedAt: '2026-01-01T00:02:00.000Z',
       pending: [{
-        sessionId: s3, agentName: 'WALLA', plan: null,
+        sessionId: s3, agentName: 'Wick', plan: null,
         request: {
           kind: 'questions', requestId: r3, prompt: '问题一', options: [],
           questions: [{ id: 'env', prompt: '目标环境一', required: true, options: [{ id: 'prod', label: '生产环境' }, { id: 'staging', label: '预发环境' }] }],
@@ -729,7 +738,7 @@ describe('WALLA companion', () => {
     fake.seedTask({
       title: '问卷待办二', updatedAt: '2026-01-01T00:03:00.000Z',
       pending: [{
-        sessionId: s4, agentName: 'WALLA', plan: null,
+        sessionId: s4, agentName: 'Wick', plan: null,
         request: {
           kind: 'questions', requestId: r4, prompt: '问题二', options: [],
           questions: [{ id: 'env', prompt: '目标环境二', required: true, options: [{ id: 'prod', label: '生产环境' }, { id: 'staging', label: '预发环境' }] }],
@@ -772,8 +781,8 @@ describe('WALLA companion', () => {
   });
 
   test('伴侣在首次初始化失败时显示重试提示，点击重试恢复全部状态', async () => {
-    const fake = new FakeGoalLeadBridge();
-    fake.setNextCallError('getAgentState', { code: 'GOALLEAD_500', message: '伴侣初始化失败' });
+    const fake = new FakeWickBridge();
+    fake.setNextCallError('getAgentState', { code: 'WICK_500', message: '伴侣初始化失败' });
     await mount(fake);
 
     const alert = await screen.findByRole('alert');
@@ -784,7 +793,7 @@ describe('WALLA companion', () => {
   });
 
   test('GlanceBubble 查看并收起单条交付时仅清除当前任务的未读标记', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const older = fake.seedTask({ title: '较早交付', status: 'succeeded', updatedAt: '2026-01-01T00:00:00.000Z' });
     const newer = fake.seedTask({ title: '最新交付', status: 'succeeded', updatedAt: '2026-01-01T00:01:00.000Z' });
     fake.companionState.unreadTaskIds = [older.id, newer.id];
@@ -802,9 +811,9 @@ describe('WALLA companion', () => {
 
 });
 
-describe('WALLA dynamic island shell', () => {
+describe('Wick dynamic island shell', () => {
   test('notch form exposes hardware-safe geometry, reverse ears, and expanded safe top', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.displayGeometry = {
       form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 28, canvasWidth: 720, canvasHeight: 560,
     };
@@ -833,7 +842,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('pill form uses a compact idle capsule, hides the notch spacer, and keeps wings side by side', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.displayGeometry = {
       form: 'pill', displayId: 2, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
     };
@@ -844,7 +853,7 @@ describe('WALLA dynamic island shell', () => {
     const idleShell = screen.getByTestId('island-shell');
     expect(root).toHaveAttribute('data-display-form', 'pill');
     expect(idleShell.className).toContain('island-form-pill');
-    expect(screen.getByText('WALLA')).toBeInTheDocument();
+    expect(screen.getByText('Wick')).toBeInTheDocument();
     expect(screen.queryByTestId('island-ear')).not.toBeInTheDocument();
     expect(screen.queryByTestId('island-notch-safe-zone')).not.toBeInTheDocument();
 
@@ -857,9 +866,9 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('hover peek ignores a quick sweep, opens after a stable hover without focus, and dispatches all four actions', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await mount(fake);
-    const idle = screen.getByRole('button', { name: 'WALLA 灵动岛' });
+    const idle = screen.getByRole('button', { name: 'Wick 灵动岛' });
 
     fireEvent.pointerMove(idle);
     await new Promise(resolve => setTimeout(resolve, 80));
@@ -878,7 +887,7 @@ describe('WALLA dynamic island shell', () => {
     await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'idle'));
 
     // 重新悬停并点击四个快捷入口。
-    fireEvent.pointerMove(screen.getByRole('button', { name: 'WALLA 灵动岛' }));
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'hover_peek'), { timeout: 600 });
 
     await userEvent.click(screen.getByRole('button', { name: '文字输入' }));
@@ -895,7 +904,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('image-only drop stages every image and opens the chat drawer', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.surface = 'drop_zone';
     await mount(fake);
     fireEvent.dragOver(screen.getByTestId('island-drop-zone'), {
@@ -915,7 +924,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('non-image and mixed drops keep images and attach local files as read-only Context', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.surface = 'drop_zone';
     await mount(fake);
     fireEvent.drop(screen.getByTestId('island-drop-zone'), {
@@ -942,7 +951,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('pointer hit testing toggles passthrough for the visible shell and mounted Radix layers', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     await mount(fake);
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
 
@@ -961,7 +970,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('hotkey summon while the pointer is outside the island restores passthrough for the transparent canvas', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configured(fake);
     await mount(fake);
     await waitFor(() => expect(fake.recordCalls('setCompanionMousePassthrough').at(-1)).toEqual([{ ignore: true }]));
@@ -979,7 +988,7 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('voice surface mounts live controls while desktop control shows the emergency banner and stealth stays inert', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     fake.companionState.surface = 'voice_listening';
     await mount(fake);
     expect(screen.getByLabelText('语音聆听')).toBeInTheDocument();
@@ -1007,14 +1016,14 @@ describe('WALLA dynamic island shell', () => {
   });
 
   test('bridge state machine mirrors host arbitration for approval Esc, stealth wake, and preview reset', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
     const pendingTask = fake.seedTask({
       title: '需要方案确认',
       status: 'waiting',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         request: null,
         plan: { planId: crypto.randomUUID(), revision: 1, change: 'minor', summary: '确认步骤', details: '详情', reason: '原因', basis: '依据', phase: 'proposed' },
       }],

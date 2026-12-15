@@ -91,7 +91,7 @@ test('A02-2 buildTurnContext 按临时 > 明确 > 推测排序并严守码点预
   const f = setup();
   try {
     f.module.applyUserAction({ action: 'remember', scope: 'temporary', content: '这次对话用英文', evidenceRef: 'panel:1' });
-    f.module.applyUserAction({ action: 'remember', scope: 'project', scopeKey: 'CodeLead', condition: '汇报进展',
+    f.module.applyUserAction({ action: 'remember', scope: 'project', scopeKey: 'Wick', condition: '汇报进展',
       content: '先给结论再给三条细节' });
     f.module.applyUserAction({ action: 'remember', scope: 'global', content: '不要用叹号' });
     converse(f.store, [['以后讲技术原理时多举个例子', '好的']]);
@@ -102,7 +102,7 @@ test('A02-2 buildTurnContext 按临时 > 明确 > 推测排序并严守码点预
     assert.equal(report.status, 'committed');
     assert.equal(report.addedInferred, 1);
 
-    const full = f.module.buildTurnContext({ sessionId: SESSION, scopeHint: { projectKey: 'CodeLead' } });
+    const full = f.module.buildTurnContext({ sessionId: SESSION, scopeHint: { projectKey: 'Wick' } });
     assert.ok(full.runtimeContextText);
     const lines = full.runtimeContextText.split('\n');
     assert.equal(lines[0], '[长期认知]');
@@ -124,7 +124,7 @@ test('A02-2 buildTurnContext 按临时 > 明确 > 推测排序并严守码点预
     assert.match(otherHint.runtimeContextText ?? '', /不要用叹号/);
 
     const tight = f.module.buildTurnContext({
-      sessionId: SESSION, scopeHint: { projectKey: 'CodeLead' },
+      sessionId: SESSION, scopeHint: { projectKey: 'Wick' },
       maxCodePoints: codePoints(lines[0] ?? '') + 1 + codePoints(lines[1] ?? ''),
     });
     assert.equal(tight.runtimeContextText, `${lines[0]}\n${lines[1]}`);

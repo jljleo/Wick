@@ -6,6 +6,7 @@ import {
   collectUnreadDeliveryIds,
   createDeliveryObserver,
   ISLAND_SURFACE_PRIORITY,
+  mergeIslandPendingInterventions,
   projectIslandSurface,
 } from '../src/electron/island-projector.ts';
 import type {
@@ -53,7 +54,7 @@ function offer(overrides: Partial<OfferRecord> = {}): OfferRecord {
     taskId: TASK_B,
     title: '要不要继续跟进？',
     reason: '任务刚刚结束，直接相关。',
-    actions: [{ id: 'ask', label: '让 WALLA 继续', kind: 'dispatch_home', prompt: '继续' }],
+    actions: [{ id: 'ask', label: '让 Wick 继续', kind: 'dispatch_home', prompt: '继续' }],
     preview: '可以继续追问细节。',
     invalidation: { expiresAt: '2026-12-14T08:00:00.000Z', boundTaskId: TASK_B },
     status: 'active',
@@ -111,7 +112,7 @@ test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > in
   const approval = projectIslandSurface(input({
     tasks: [task(TASK_A, {
       status: 'waiting',
-      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      pending: [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
         approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
         targetApp: 'Notes', riskReason: '不可逆写入',
       } }],
@@ -328,7 +329,7 @@ test('Tier-1 collapse only hides the offer popup: queue, count and mutes are unt
 test('dismissed approvals keep the drawer queue but stop re-popping the auto card', () => {
   const tasks = [task(TASK_A, {
     status: 'paused',
-    pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+    pending: [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
       approvalId: 'a-1', phase: 'requested', capability: 'desktop_click', actionSummary: '点击确认',
       targetApp: 'Notes', riskReason: '不可逆写入',
     } }],
@@ -344,12 +345,12 @@ test('dismissed approvals keep the drawer queue but stop re-popping the auto car
   assert.equal(dismissed.groupedQueue.approvals.length, 1);
 });
 
-test('grouped queue orders approvals, deliveries and offers newest-first and counts once per item', () => {
+test('grouped queue orders approvals oldest-first FIFO while deliveries and offers stay newest-first', () => {
   const tasks = [
     task(TASK_A, {
       updatedAt: '2026-12-13T08:01:00.000Z',
       status: 'waiting',
-      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      pending: [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
         approvalId: 'old', phase: 'requested', capability: 'desktop_click', actionSummary: '旧审批',
         targetApp: 'Notes', riskReason: 'r',
       } }],
@@ -357,7 +358,7 @@ test('grouped queue orders approvals, deliveries and offers newest-first and cou
     task(TASK_B, {
       updatedAt: '2026-12-13T08:02:00.000Z',
       status: 'waiting',
-      pending: [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      pending: [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
         approvalId: 'new', phase: 'requested', capability: 'desktop_click', actionSummary: '新审批',
         targetApp: 'Notes', riskReason: 'r',
       } }],
@@ -370,25 +371,137 @@ test('grouped queue orders approvals, deliveries and offers newest-first and cou
     activeOffers: [offer({ taskId: TASK_A, id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1' })],
   }));
   assert.deepEqual(projection.groupedQueue.approvals.map(card => card.interventionKey), [
-    `${TASK_B}:approval:new`,
     `${TASK_A}:approval:old`,
+    `${TASK_B}:approval:new`,
   ]);
   assert.deepEqual(projection.groupedQueue.deliveries.map(card => card.taskId), [TASK_C]);
   assert.deepEqual(projection.groupedQueue.offers.map(card => card.offerId), ['aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1']);
   assert.equal(projection.pendingCount, 4);
   assert.equal(projection.overflowCount, 3);
   assert.equal(projection.focusCard?.kind, 'approval');
+  assert.equal(projection.focusCard.interventionKey, `${TASK_A}:approval:old`);
+});
+
+test('持久化待办合并保留事件原始 occurredAt，后续任务更新不会重排 FIFO', () => {
+  const older = task(TASK_A, {
+    title: '较早方案',
+    updatedAt: '2026-12-15T12:00:00.000Z',
+    pending: [{ sessionId: 'session-a', agentName: 'Wick', request: null, approval: null,
+      occurredAt: '2026-12-15T09:00:00.000Z',
+      plan: { planId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', revision: 1, change: 'material',
+        summary: '先到方案', details: '先到', reason: '需要确认', basis: '测试依据', phase: 'proposed' } }],
+  });
+  const newer = task(TASK_B, {
+    title: '较晚提问',
+    updatedAt: '2026-12-15T10:00:00.000Z',
+    pending: [{ sessionId: 'session-b', agentName: 'Wick', plan: null, approval: null,
+      occurredAt: '2026-12-15T10:00:00.000Z',
+      request: { requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', kind: 'input', prompt: '后到提问', options: [] } }],
+  });
+  const merged = mergeIslandPendingInterventions({ tasks: [newer, older], liveInterventions: [] });
+  assert.deepEqual(merged.map(item => item.occurredAt), [
+    '2026-12-15T10:00:00.000Z',
+    '2026-12-15T09:00:00.000Z',
+  ]);
+  const projected = projectIslandSurface(input({ pendingInterventions: merged }));
+  assert.deepEqual(projected.groupedQueue.approvals.map(card => card.interventionKey), [
+    `${TASK_A}:plan:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:1`,
+    `${TASK_B}:request:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
+  ]);
+});
+
+test('FIFO arrivalSeq ordering, anti-hijack focus stability, out-of-order resolution and persisted fallback', () => {
+  const homeId = '00000000-0000-4000-8000-000000000000';
+  const itemA = {
+    taskId: TASK_A, title: '任务 A', summary: '删除临时目录',
+    interventionKey: `${TASK_A}:approval:a1`, arrivalSeq: 1, occurredAt: '2026-12-15T09:00:01.000Z',
+  };
+  const itemB = {
+    taskId: TASK_B, title: '任务 B', summary: '执行命令',
+    interventionKey: `${TASK_B}:approval:b2`, arrivalSeq: 2, occurredAt: '2026-12-15T09:00:02.000Z',
+  };
+  const itemHome = {
+    taskId: homeId, title: 'Wick · 专属对话', summary: '前台点击发送',
+    interventionKey: `${homeId}:approval:h3`, arrivalSeq: 3, occurredAt: '2026-12-15T09:00:03.000Z',
+  };
+
+  // 1. 先到达 A，随后到达 B 与 Home：队首始终固定为最早到达的 A，overflowCount 正确累加
+  const step1 = projectIslandSurface(input({ pendingInterventions: [itemA], homeTaskId: homeId }));
+  assert.equal(step1.focusCard?.kind, 'approval');
+  assert.equal(step1.focusCard.interventionKey, itemA.interventionKey);
+  assert.equal(step1.overflowCount, 0);
+
+  const step2 = projectIslandSurface(input({
+    pendingInterventions: [itemHome, itemB, itemA],
+    currentFocusInterventionKey: step1.focusCard.interventionKey,
+    homeTaskId: homeId,
+  }));
+  assert.deepEqual(step2.groupedQueue.approvals.map(c => c.interventionKey), [
+    itemA.interventionKey, itemB.interventionKey, itemHome.interventionKey,
+  ]);
+  assert.equal(step2.focusCard?.kind, 'approval');
+  assert.equal(step2.focusCard.interventionKey, itemA.interventionKey);
+  assert.equal(step2.pendingCount, 3);
+  assert.equal(step2.overflowCount, 2);
+
+  // 2. 防误点：即使当前焦点是 itemB 且新来了一个更低 arrivalSeq / 更早时间戳的项，焦点仍锁定在 itemB
+  const pinned = projectIslandSurface(input({
+    pendingInterventions: [itemA, itemB, itemHome],
+    currentFocusInterventionKey: itemB.interventionKey,
+    homeTaskId: homeId,
+  }));
+  assert.equal(pinned.focusCard?.kind, 'approval');
+  assert.equal(pinned.focusCard.interventionKey, itemB.interventionKey);
+
+  // 3. 工作台乱序处理非队首 itemB 后，itemB 从队列消失且队首焦点 itemA 不受影响
+  const afterOutOfOrder = projectIslandSurface(input({
+    pendingInterventions: [itemA, itemHome],
+    currentFocusInterventionKey: itemA.interventionKey,
+    homeTaskId: homeId,
+  }));
+  assert.deepEqual(afterOutOfOrder.groupedQueue.approvals.map(c => c.interventionKey), [
+    itemA.interventionKey, itemHome.interventionKey,
+  ]);
+  assert.equal(afterOutOfOrder.focusCard?.kind, 'approval');
+  assert.equal(afterOutOfOrder.focusCard.interventionKey, itemA.interventionKey);
+  assert.equal(afterOutOfOrder.overflowCount, 1);
+
+  // 4. 处理队首 itemA 后，焦点立即顺延至下一个最早未决项 itemHome
+  const afterHeadResolved = projectIslandSurface(input({
+    pendingInterventions: [itemHome],
+    currentFocusInterventionKey: itemA.interventionKey,
+    homeTaskId: homeId,
+  }));
+  assert.equal(afterHeadResolved.focusCard?.kind, 'approval');
+  assert.equal(afterHeadResolved.focusCard.interventionKey, itemHome.interventionKey);
+  assert.equal(afterHeadResolved.overflowCount, 0);
+
+  // 5. 重启恢复的持久化 Plan/Input（无 arrivalSeq）按 occurredAt 最早优先稳定排序，同时间按 key 字典序兜底
+  const persisted = projectIslandSurface(input({
+    pendingInterventions: [
+      { taskId: TASK_B, title: 'B', summary: '较晚提问', interventionKey: `${TASK_B}:request:r2`, occurredAt: '2026-12-14T10:05:00.000Z' },
+      { taskId: TASK_C, title: 'C', summary: '同时 B', interventionKey: `${TASK_C}:plan:p2:1`, occurredAt: '2026-12-14T10:00:00.000Z' },
+      { taskId: TASK_A, title: 'A', summary: '同时 A', interventionKey: `${TASK_A}:plan:p1:1`, occurredAt: '2026-12-14T10:00:00.000Z' },
+    ],
+  }));
+  assert.deepEqual(persisted.groupedQueue.approvals.map(c => c.interventionKey), [
+    `${TASK_A}:plan:p1:1`,
+    `${TASK_C}:plan:p2:1`,
+    `${TASK_B}:request:r2`,
+  ]);
+  assert.equal(persisted.focusCard?.kind, 'approval');
+  assert.equal(persisted.focusCard.interventionKey, `${TASK_A}:plan:p1:1`);
 });
 
 test('projection invariants hold for randomized inputs', () => {
   const random = lcg(0xc0ffee);
-  const statuses: Array<IslandTaskSnapshot['status']> = ['idle', 'queued', 'running', 'waiting', 'paused', 'succeeded', 'failed', 'cancelled', 'interrupted'];
+  const statuses: Array<IslandTaskSnapshot['status']> = ['idle', 'running', 'waiting', 'paused', 'succeeded', 'failed', 'cancelled', 'interrupted'];
   for (let index = 0; index < 400; index += 1) {
     const tasks = [TASK_A, TASK_B, TASK_C].map((id, position) => task(id, {
       status: statuses[Math.floor(random() * statuses.length)]!,
       archivedAt: random() < 0.15 ? '2026-12-13T08:30:00.000Z' : null,
       updatedAt: `2026-12-13T08:0${position}:00.000Z`,
-      pending: random() < 0.3 ? [{ sessionId: 's', agentName: 'WALLA', plan: null, request: null, approval: {
+      pending: random() < 0.3 ? [{ sessionId: 's', agentName: 'Wick', plan: null, request: null, approval: {
         approvalId: `a-${position}`, phase: 'requested', capability: 'desktop_click',
         actionSummary: '审批', targetApp: 'Notes', riskReason: 'r',
       } }] : [],

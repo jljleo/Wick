@@ -29,7 +29,7 @@ const groups = [
     ],
   },
   {
-    title: 'WALLA 能力',
+    title: 'Wick 能力',
     items: [
       { id: 'browser', label: '日常浏览器', Icon: Globe, colorClass: 'bg-[rgba(60,197,135,0.16)] text-[var(--status-green)]' },
       { id: 'screen', label: '看屏与桌面操控', Icon: Monitor, colorClass: 'bg-[rgba(77,130,197,0.16)] text-[var(--icon-blue)]' },

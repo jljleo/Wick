@@ -1,6 +1,8 @@
-import type { Workbench } from '../core/workbench.ts';
+import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
 import type { AutoContextEntrySurface, AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { HomeDetail, TaskSummary } from '../storage/workspace-contract.ts';
+
+type HomeBrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
 
 /** Host-side owner of Home lifecycle; keeps window state out of the Workbench. */
 export class HomeCoordinator {
@@ -36,7 +38,8 @@ export class HomeCoordinator {
   }
 
   async sendHomeMessage(input: {
-    text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[];
+    text: string; requestId?: string; target?: HomeBrowserTargetInput;
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
     surface?: AutoContextEntrySurface;
   }): Promise<{
     detail: HomeDetail;
@@ -51,6 +54,7 @@ export class HomeCoordinator {
     const result = await this.#lead.sendHomeMessage({
       text: input.text,
       requestId: input.requestId,
+      target: input.target,
       stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
       stagedFileContextIds: input.stagedFileContextIds,
       autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
@@ -73,7 +77,8 @@ export interface HomeCoordinatorPort {
   ensureMigrated(): TaskSummary;
   getHomeDetail(): HomeDetail;
   sendHomeMessage(input: {
-    text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[];
+    text: string; requestId?: string; target?: HomeBrowserTargetInput;
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
     surface?: AutoContextEntrySurface;
   }): Promise<{
     detail: HomeDetail;

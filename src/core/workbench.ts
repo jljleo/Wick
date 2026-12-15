@@ -20,7 +20,7 @@ import { ExecutionScheduler } from './execution-scheduler.ts';
 import { interventionPrompt } from '../storage/workspace-contract.ts';
 import { HOME_TASK_TITLE } from '../storage/workspace-contract.ts';
 import type { HomeDetail, TaskSubmission, TaskSubmissionCheck, TaskSummary, WorkspaceSnapshot } from '../storage/workspace-contract.ts';
-import { homeDetail, readTaskOutcome, taskDetail, taskSummary } from '../storage/workspace-view.ts';
+import { homeDetail, readTaskOutcome, taskDetail, taskSummaries, taskSummary } from '../storage/workspace-view.ts';
 import type { SideEffectReview } from '../storage/workspace-view.ts';
 import { listAgentSkills } from '../pi/agent-skills.ts';
 import { readSavedSessionUsage } from '../storage/saved-session-usage.ts';
@@ -82,7 +82,6 @@ export class Workbench {
   #maxResidents = 4;
   #probePromise: Promise<void> | null = null;
   #scheduler: ExecutionScheduler;
-  #queued: Array<{ taskId: string; sessionId: string; runId: string; start: () => void }> = [];
   #reassigning = new Set<string>();
   #homeInputs = new Map<string, { text: string; stagedImageIds?: string[]; stagedFileContextIds?: string[] }>();
   #homeDispatched = new Map<string, { taskIds: string[]; continuedTaskId: string | null }>();
@@ -135,7 +134,7 @@ export class Workbench {
     this.#cognition = input.cognition;
     this.#proactivity = input.proactivity;
     this.#onUserSend = input.onUserSend;
-    this.#capabilities = new CapabilityHub()
+    this.#capabilities = new CapabilityHub({ pathLocks: input.local?.pathLocks })
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
     if (input.screen) this.#capabilities.register(input.screen);
@@ -210,12 +209,8 @@ export class Workbench {
       assertWritable: taskId => { this.#assertWritable(taskId); },
       hasExecuting: sessionId => this.#hasExecuting(sessionId),
       onWaiting: sessionId => {
-        // 等人工时让出桌面：中止注入、关掉接管哨兵再释放锁；别的 Task 仍可用 web_fetch 与自己的浏览器标签。
+        // 等人工时让出桌面：中止注入、关掉接管哨兵再释放锁。
         void this.#desktop?.releaseHold(sessionId).catch(() => {});
-        const member = this.#store.workspace.forSession(sessionId);
-        if (!member) return;
-        const task = this.#store.workspace.task(member.taskId);
-        if (!task.home) this.#drainQueue();
       },
       markAction: (sessionId, action) => this.#record(sessionId, { action }),
       resume: ({ sessionId, text }) => this.#prepareMessage({ sessionId, text }).schedule,
@@ -245,19 +240,18 @@ export class Workbench {
   }
 
   #hasExecuting(sessionId?: string) {
-    if (!sessionId) return this.#scheduler.hasTaskRun() || this.#scheduler.hasHomeRun();
-    const member = this.#store.workspace.forSession(sessionId);
-    if (!member) return false;
-    return this.#store.workspace.task(member.taskId).home
-      ? this.#scheduler.hasHomeRun()
-      : this.#scheduler.hasTaskRun();
+    if (!sessionId) return this.#scheduler.hasRunningRun();
+    return this.#scheduler.runId(sessionId) !== undefined
+      || this.#interventions.isSessionWaiting(sessionId);
   }
 
   /** Only this task's own session is a reason to refuse a model change; other tasks may keep running. */
   #taskExecuting(taskId: string) {
     const members = this.#store.workspace.participants(taskId).map(member => member.sessionId);
     return this.#store.agents.runningRuns().some(run => members.includes(run.agentId))
-      || members.some(sessionId => this.#scheduler.runId(sessionId) !== undefined);
+      || members.some(sessionId => this.#scheduler.runId(sessionId) !== undefined
+        || this.#interventions.isSessionWaiting(sessionId)
+        || this.#store.agents.pending([sessionId]).length > 0);
   }
 
   #assertTaskMutationIdle(taskId: string) {
@@ -307,55 +301,65 @@ export class Workbench {
   }
 
   workspace(): WorkspaceSnapshot {
-    // One aggregate for every task instead of one query per task.
+    // One aggregate + batched projection for every task instead of per-task N+1 queries.
     const usage = this.#store.workspace.taskUsageAll();
-    const queued = new Set(this.#queued.map(entry => entry.taskId));
     const records = this.#store.workspace.tasks();
-    const home = records.find(task => task.home);
+    const summaries = taskSummaries(this.#store, records, this.#outcomes, { usage });
+    const home = summaries.find(task => task.home) ?? null;
     return {
-      tasks: records.filter(task => !task.home).map(task => taskSummary(this.#store, task.id, this.#outcomes,
-        { task, usage: usage.get(task.id) ?? null, queued: queued.has(task.id) })),
-      home: home ? taskSummary(this.#store, home.id, this.#outcomes,
-        { task: home, usage: usage.get(home.id) ?? null }) : null,
+      tasks: summaries.filter(task => !task.home),
+      home,
       skills: this.#skills
         ? this.#skills.enabledSkills().map(({ id, name, description }) => ({ id, name, description }))
         : listAgentSkills(),
-      busy: this.#scheduler.hasTaskRun(),
     };
   }
 
   getTask(taskId: string) {
-    return taskDetail(this.#store, taskId, this.#outcomes,
-      { queued: this.#queued.some(entry => entry.taskId === taskId) });
+    return taskDetail(this.#store, taskId, this.#outcomes);
   }
 
   getHome(): HomeDetail | null {
     const home = this.#store.workspace.home();
-    return home ? homeDetail(this.#store, home.id, this.#outcomes,
-      { queuedTaskIds: new Set(this.#queued.map(entry => entry.taskId)) }) : null;
+    return home ? homeDetail(this.#store, home.id, this.#outcomes) : null;
+  }
+
+  /** Authoritative FIFO live interventions across Home and all background Tasks, ordered by arrivalSeq ascending. */
+  liveInterventions(): Array<{
+    taskId: string;
+    sessionId: string;
+    runId: string;
+    kind: 'plan' | 'user_input' | 'approval';
+    arrivalSeq: number;
+    occurredAt: string;
+    interventionKey: string;
+    title: string;
+    summary: string;
+  }> {
+    const titles = new Map(this.#store.workspace.tasks().map(task => [task.id, task.title]));
+    return this.#interventions.liveInterventions().map(item => ({
+      ...item,
+      title: titles.get(item.taskId) ?? '后台任务',
+    }));
   }
 
   async #homeRuntimeContext(): Promise<string> {
     const home = this.#store.workspace.home();
     if (!home) return '';
     const usage = this.#store.workspace.taskUsageAll();
-    const recent = this.#store.workspace.workTasks()
+    const recentRecords = this.#store.workspace.workTasks()
       .filter(task => !task.archivedAt)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-      .slice(0, 5)
-      .map(task => {
-        const summary = taskSummary(this.#store, task.id, this.#outcomes,
-          { task, usage: usage.get(task.id) ?? null,
-            queued: this.#queued.some(entry => entry.taskId === task.id) });
-        return `- ${task.id} | ${task.title} | ${summary.status} | ${task.updatedAt}`;
-      });
-    const capabilityLines = await this.#capabilities.collectRuntimeContext(home.primarySessionId);
+      .slice(0, 5);
+    const recent = taskSummaries(this.#store, recentRecords, this.#outcomes, { usage })
+      .map(summary => `- ${summary.id} | ${summary.title} | ${summary.status} | ${summary.updatedAt}`);
+    const capabilityLines = await this.#capabilities.collectRuntimeContext(home.primarySessionId, 'home');
     const lines = [recent.length ? `最近后台任务：\n${recent.join('\n')}` : '当前没有后台任务。', ...capabilityLines];
     return lines.join('\n');
   }
 
   async #taskRuntimeContext(sessionId: string): Promise<string> {
-    return (await this.#capabilities.collectRuntimeContext(sessionId)).join('\n');
+    return (await this.#capabilities.collectRuntimeContext(sessionId, 'task')).join('\n');
   }
 
   /**
@@ -389,18 +393,6 @@ export class Workbench {
       }
     }
     return this.createTask({ title: HOME_TASK_TITLE, home: true });
-  }
-
-  #drainQueue() {
-    while (this.#queued.length && this.#scheduler.hasTaskSlot()) {
-      const entry = this.#queued.shift()!;
-      try {
-        entry.start();
-      } catch {
-        // failStart已把该 Run 收敛为 failed；继续拉起下一项。
-      }
-    }
-    this.#onChange(true);
   }
 
   events(taskId: string, after = 0) {
@@ -699,6 +691,9 @@ export class Workbench {
     if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
     this.#assertBrowserOutcomeReviewed(task.id);
+    if (!task.home && input.target !== undefined) {
+      throw new UserError('后台任务不能绑定日常浏览器前台标签页，请在专属对话中直接操作。', 403);
+    }
     const target = typeof input.target === 'function' ? input.target() : input.target;
     const run = this.sendMessage({
       sessionId: member.sessionId,
@@ -713,19 +708,26 @@ export class Workbench {
   }
 
   async sendHomeMessage(input: {
-    text: string; requestId?: string; stagedImageIds?: string[]; stagedFileContextIds?: string[];
+    text: string; requestId?: string; target?: BrowserTargetInput;
+    stagedImageIds?: string[]; stagedFileContextIds?: string[];
     autoRuntimeContext?: string;
   }) {
     const home = this.ensureHome();
     const stagedImageIds = this.#stagedIds(input.stagedImageIds);
     const stagedFileContextIds = this.#stagedFileIds(input.stagedFileContextIds);
     const text = this.#messageText(input.text, stagedImageIds, 20000, stagedFileContextIds);
+    const existing = this.#existingRequest(home.primarySessionId, input.requestId, text, stagedImageIds,
+      stagedFileContextIds);
     const task = this.#store.workspace.task(home.id);
-    if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
-    if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
-    this.#assertBrowserOutcomeReviewed(home.id);
+    if (!existing) {
+      if (task.archivedAt) throw new UserError('请先取消归档，再继续任务。', 409);
+      if (task.paused) throw new UserError('任务已暂停，请使用「调整并继续」。', 409);
+      if (this.#store.agents.pending([home.primarySessionId]).length) throw new UserError('请先处理当前待处理事项。', 409);
+      this.#assertBrowserOutcomeReviewed(home.id);
+    }
+    const target = existing ? undefined : (typeof input.target === 'function' ? input.target() : input.target);
     const run = this.sendMessage({
-      sessionId: home.primarySessionId, text, requestId: input.requestId, stagedImageIds,
+      sessionId: home.primarySessionId, text, requestId: input.requestId, target, stagedImageIds,
       stagedFileContextIds, autoRuntimeContext: input.autoRuntimeContext,
     });
     await this.wait(home.primarySessionId);
@@ -765,8 +767,7 @@ export class Workbench {
         const text = this.#messageText(source?.sourceText ?? target.title,
           restaged.length ? restaged : undefined, 20000, sourceFileContextIds.length ? sourceFileContextIds : undefined);
         this.#assertImageSupport(member, restaged);
-        if (ref.targetRunId && (this.#scheduler.runId(target.primarySessionId) === ref.targetRunId
-          || this.#queued.some(entry => entry.runId === ref.targetRunId))) {
+        if (ref.targetRunId && this.#scheduler.runId(target.primarySessionId) === ref.targetRunId) {
           await this.cancelTask(target.id);
         }
         this.sendTaskMessage({
@@ -902,6 +903,9 @@ export class Workbench {
     this.#assertWritable(task.id, true);
     if (!task.paused) throw new UserError('请先暂停任务，再调整并继续。', 409);
     if (this.#store.agents.pending([member.sessionId]).length) throw new UserError('请先处理当前待办。', 409);
+    if (!task.home && input.target !== undefined) {
+      throw new UserError('后台任务不能绑定日常浏览器前台标签页，请在专属对话中直接操作。', 403);
+    }
     const target = typeof input.target === 'function' ? input.target() : input.target;
     const run = this.intervene({
       sessionId: member.sessionId,
@@ -1129,7 +1133,7 @@ export class Workbench {
       existing.lastUsedAt = Date.now();
       return existing;
     }
-    if (this.#residents.size >= this.#maxResidents) this.#evictOldestIdle();
+    this.#evictIdleOverflow();
     const settings = this.#settings();
     const member = this.#store.workspace.forSession(sessionId);
     const role: 'home' | 'task' = member && this.#store.workspace.task(member.taskId).home ? 'home' : 'task';
@@ -1246,15 +1250,17 @@ export class Workbench {
     const task = this.#store.workspace.task(member.taskId);
     const home = task.home;
     if (home && this.#scheduler.hasHomeRun()) {
-      throw new UserError('已有另一项任务正在执行，请等待或先停止。', 409);
+      throw new UserError('专属对话正在执行中，请等待完成或先停止。', 409);
+    }
+    if (this.#scheduler.runId(input.sessionId) !== undefined
+      || this.#interventions.isSessionWaiting(input.sessionId)) {
+      throw new UserError('当前任务正在执行或等待处理，请完成后重试。', 409);
     }
     if (!home && this.#store.agents.all().some(agent =>
       agent.status === 'stopping' && this.#scheduler.runId(agent.id) !== undefined)) {
       throw new UserError('当前任务正在执行，停止尚未确认。', 409);
     }
-    const queued = !home && (!this.#scheduler.hasTaskSlot() || this.#queued.length > 0);
-    // A queued Run must not start a resident process before the task lane is free.
-    if (!queued) this.#ensure(input.sessionId);
+    this.#ensure(input.sessionId);
     // Everything that can fail is prepared before the Run row exists.
     const contextPrompt = this.#composeContextPrompt(input.target, input.stagedFileContextIds);
     let running!: ReturnType<ExecutionScheduler['start']>;
@@ -1384,7 +1390,9 @@ export class Workbench {
       await this.#capabilities.cleanupSession(input.sessionId).catch(() => {});
       this.#onRunSettled?.({ taskId: member.taskId, runId: turn.id, status: runStatus });
       running.settle();
-      if (!home) this.#drainQueue();
+      const resident = this.#residents.get(input.sessionId);
+      if (resident) resident.lastUsedAt = Date.now();
+      this.#evictIdleOverflow();
       this.#homeInputs.delete(turn.id);
       if (this.#homeDispatched.size > 500) {
         const oldest = this.#homeDispatched.keys().next().value;
@@ -1394,19 +1402,14 @@ export class Workbench {
     });
     // Nothing is scheduled until the caller commits: the Run row exists but no process has started.
     schedule = () => {
-      const kick = () => {
-        try {
-          running = start();
-        } catch (error) {
-          // start() 在提交 Run 之后才可能抛错（调度占位、配置读取等）。
-          failStart(error);
-          throw error;
-        }
-        void settled().catch(() => {});
-      };
-      if (!queued) { kick(); return; }
-      this.#queued.push({ taskId: task.id, sessionId: input.sessionId, runId: turn.id, start: kick });
-      this.#onChange(true);
+      try {
+        running = start();
+      } catch (error) {
+        // start() 在提交 Run 之后才可能抛错（调度占位、配置读取等）。
+        failStart(error);
+        throw error;
+      }
+      void settled().catch(() => {});
     };
     return { result: turn, schedule };
   }
@@ -1534,8 +1537,8 @@ export class Workbench {
     }
     if (action.kind === 'capability') {
       const allowed = home
-        ? ['web_fetch', LOCAL_FILES_CAPABILITY_ID]
-        : ['browser', 'web_fetch', 'desktop', LOCAL_FILES_CAPABILITY_ID, COMMAND_CAPABILITY_ID, 'skill', 'mcp'];
+        ? ['browser', 'desktop', 'web_fetch', LOCAL_FILES_CAPABILITY_ID]
+        : ['web_fetch', LOCAL_FILES_CAPABILITY_ID, COMMAND_CAPABILITY_ID, 'skill', 'mcp'];
       if (!allowed.includes(action.capability)) {
         throw new UserError('当前角色无权使用该能力。', 403);
       }
@@ -1563,8 +1566,7 @@ export class Workbench {
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
         .slice(0, action.limit ?? 10)
         .map(task => {
-          const outcome = readTaskOutcome(this.#store, task.id, this.#outcomes,
-            { queued: this.#queued.some(entry => entry.taskId === task.id) });
+          const outcome = readTaskOutcome(this.#store, task.id, this.#outcomes);
           return { taskId: task.id, title: task.title, status: outcome.status, updatedAt: task.updatedAt,
             outcomeSummary: outcome.outcomeSummary, artifactCount: outcome.artifactCount };
         });
@@ -1592,8 +1594,7 @@ export class Workbench {
         }));
       return {
         kind: 'inspect_task',
-        task: readTaskOutcome(this.#store, target.id, this.#outcomes,
-          { queued: this.#queued.some(entry => entry.taskId === target.id) }),
+        task: readTaskOutcome(this.#store, target.id, this.#outcomes),
         commitments,
         offers,
       };
@@ -1658,23 +1659,8 @@ export class Workbench {
     });
   }
 
-  async #cancelQueued(taskId: string, reason: string) {
-    const cancelled = this.#queued.filter(entry => entry.taskId === taskId);
-    if (!cancelled.length) return;
-    this.#queued = this.#queued.filter(entry => entry.taskId !== taskId);
-    for (const entry of cancelled) {
-      await this.#capabilities.rollbackRunAttachments(entry.runId).catch(() => {});
-      this.#store.agents.event(entry.sessionId, entry.runId,
-        { kind: 'status', text: reason, exitCode: null });
-      this.#store.agents.finishTurn(entry.sessionId, entry.runId, 'cancelled', null, reason);
-      this.#onRunSettled?.({ taskId: entry.taskId, runId: entry.runId, status: 'cancelled' });
-    }
-    this.#onChange(true);
-  }
-
   async #stopTask(taskId: string, closeProcesses = false) {
     this.#local?.clearTaskGrants(taskId);
-    await this.#cancelQueued(taskId, '任务已取消。');
     const members = this.#store.workspace.participants(taskId);
     for (const member of members) {
       if (this.#scheduler.runId(member.sessionId)) {
@@ -1687,24 +1673,28 @@ export class Workbench {
     await Promise.all(members.map(member => closeProcesses
       ? this.#exitAgentForSession(member.sessionId, 'manual')
       : this.#stopSession(member.sessionId)));
-    this.#drainQueue();
   }
 
-  /** Releases the least recently used resident that is neither executing nor closing. */
-  #evictOldestIdle() {
+  /** Soft cap applies strictly to idle residents; active or Intervention-waiting sessions are never evicted. */
+  #evictIdleOverflow() {
     const idle = [...this.#residents.entries()]
-      .filter(([id, resident]) => !resident.closing && !this.#scheduler.runId(id))
-      .sort(([, left], [, right]) => left.lastUsedAt - right.lastUsedAt)[0];
-    if (!idle) throw new UserError('最多同时保持 4 个后台运行中的任务，请先释放一个已完成任务的后台会话。', 409);
-    const [sessionId, resident] = idle;
-    // Same exit path as every other close, so the resident stays tracked (and awaited by
-    // shutdown) until its exit is confirmed instead of vanishing mid-close.
-    this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
-    void this.#exitAgentForSession(sessionId, 'idle').then(() => {
-      if (this.#residents.get(sessionId) !== resident) return;
-      this.#residents.delete(sessionId);
-      this.#record(sessionId, { pid: null, status: 'exited', action: '已释放后台会话', error: null, exitReason: 'idle' });
-    }).catch(() => {}).finally(() => this.#onChange(true));
+      .filter(([id, resident]) => !resident.closing
+        && !this.#scheduler.runId(id)
+        && !this.#interventions.isSessionWaiting(id)
+        && this.#store.agents.pending([id]).length === 0)
+      .sort(([, left], [, right]) => left.lastUsedAt - right.lastUsedAt);
+    const excess = idle.length - this.#maxResidents;
+    if (excess <= 0) return;
+    for (const [sessionId, resident] of idle.slice(0, excess)) {
+      // Same exit path as every other close, so the resident stays tracked (and awaited by
+      // shutdown) until its exit is confirmed instead of vanishing mid-close.
+      this.#interventions.rejectSession(sessionId, new UserError('Agent 正在退出。'));
+      void this.#exitAgentForSession(sessionId, 'idle').then(() => {
+        if (this.#residents.get(sessionId) !== resident) return;
+        this.#residents.delete(sessionId);
+        this.#record(sessionId, { pid: null, status: 'exited', action: '已释放后台会话', error: null, exitReason: 'idle' });
+      }).catch(() => {}).finally(() => this.#onChange(true));
+    }
   }
 
   async #stopSession(sessionId: string) {

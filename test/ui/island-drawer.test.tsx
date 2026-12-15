@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import type { OpenMainWindowInput } from '../../src/electron/contract.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
@@ -19,7 +19,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function configure(fake: FakeGoalLeadBridge, supportsImage = true) {
+function configure(fake: FakeWickBridge, supportsImage = true) {
   fake.setAgentState({
     available: true,
     settings: {
@@ -41,7 +41,7 @@ function configure(fake: FakeGoalLeadBridge, supportsImage = true) {
   });
 }
 
-async function mountCompanion(fake: FakeGoalLeadBridge) {
+async function mountCompanion(fake: FakeWickBridge) {
   if (fake.companionState.surface === 'idle') {
     fake.companionState.surface = 'input';
     fake.companionState.drawerOpen = true;
@@ -71,16 +71,16 @@ function taskCard(title: string): HTMLElement {
   return card;
 }
 
-function handoffId(fake: FakeGoalLeadBridge, index = -1): string {
+function handoffId(fake: FakeWickBridge, index = -1): string {
   const input = fake.recordCalls('openMainWindow').at(index)?.[0] as OpenMainWindowInput | undefined;
   const id = input?.handoff?.handoffId;
   if (!id) throw new Error('未找到 handoffId');
   return id;
 }
 
-describe('WALLA island drawer', () => {
+describe('Wick island drawer', () => {
   test('顶部计数排除 Home 与归档任务，切换同步权威状态并保留刘海安全距', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const home = fake.seedTask({ title: '常驻对话' });
     fake.seedTask({ title: '执行任务', status: 'running', action: '读取页面' });
@@ -105,7 +105,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('任务页实时暂停、取消、追问、岛内预览与跳转工作台', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const first = fake.seedTask({
       title: '暂停对象', status: 'running', action: '读取页面', updatedAt: '2026-01-01T00:00:02.000Z',
@@ -142,7 +142,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('任务页无工作任务时呈现空态', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const home = fake.seedTask({ title: '常驻对话' });
     fake.seedTask({ title: '归档任务', archivedAt: new Date().toISOString() });
@@ -155,31 +155,31 @@ describe('WALLA island drawer', () => {
   });
 
   test('任务控件卸载失焦时指针仍在岛内，抽屉不会误收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.seedTask({ title: '暂停对象', status: 'running', action: '读取页面' });
     await mountCompanion(fake);
     await userEvent.click(screen.getByRole('button', { name: '任务 1' }));
 
-    const drawer = screen.getByLabelText('WALLA 灵动岛抽屉');
+    const drawer = screen.getByLabelText('Wick 灵动岛抽屉');
     await userEvent.hover(drawer);
     await userEvent.click(within(taskCard('暂停对象')).getByRole('button', { name: '暂停' }));
     await waitFor(() => expect(within(taskCard('暂停对象')).getByText('已暂停')).toBeInTheDocument());
 
     fireEvent.focusOut(drawer);
     await new Promise(resolve => setTimeout(resolve, 180));
-    expect(screen.getByLabelText('WALLA 灵动岛抽屉')).toBeInTheDocument();
+    expect(screen.getByLabelText('Wick 灵动岛抽屉')).toBeInTheDocument();
     expect(fake.recordCalls('setCompanionSurface').at(-1)).not.toEqual([{ action: 'collapse' }]);
   });
 
   test('任务控件卸载后移出鼠标，抽屉不会误收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.seedTask({ title: '暂停对象', status: 'running', action: '读取页面' });
     await mountCompanion(fake);
     await userEvent.click(screen.getByRole('button', { name: '任务 1' }));
 
-    const drawer = screen.getByLabelText('WALLA 灵动岛抽屉');
+    const drawer = screen.getByLabelText('Wick 灵动岛抽屉');
     await userEvent.hover(drawer);
     await userEvent.click(within(taskCard('暂停对象')).getByRole('button', { name: '暂停' }));
     await waitFor(() => expect(within(taskCard('暂停对象')).getByText('已暂停')).toBeInTheDocument());
@@ -187,18 +187,18 @@ describe('WALLA island drawer', () => {
 
     await userEvent.unhover(drawer);
     await new Promise(resolve => setTimeout(resolve, 180));
-    expect(screen.getByLabelText('WALLA 灵动岛抽屉')).toBeInTheDocument();
+    expect(screen.getByLabelText('Wick 灵动岛抽屉')).toBeInTheDocument();
     expect(fake.recordCalls('setCompanionSurface').at(-1)).not.toEqual([{ action: 'collapse' }]);
   });
 
   test('慢刷新期间暂停控件卸载也不会收起抽屉', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.seedTask({ title: '暂停对象', status: 'running', action: '读取页面' });
     await mountCompanion(fake);
     await userEvent.click(screen.getByRole('button', { name: '任务 1' }));
 
-    const drawer = screen.getByLabelText('WALLA 灵动岛抽屉');
+    const drawer = screen.getByLabelText('Wick 灵动岛抽屉');
     const originalGetWorkspace = fake.getWorkspace.bind(fake);
     let release!: () => void;
     const refreshGate = new Promise<void>(resolve => { release = resolve; });
@@ -212,23 +212,23 @@ describe('WALLA island drawer', () => {
     await waitFor(() => expect(document.activeElement).toBe(drawer));
     await userEvent.unhover(drawer);
     await new Promise(resolve => setTimeout(resolve, 180));
-    expect(screen.getByLabelText('WALLA 灵动岛抽屉')).toBeInTheDocument();
+    expect(screen.getByLabelText('Wick 灵动岛抽屉')).toBeInTheDocument();
     expect(fake.recordCalls('setCompanionSurface').at(-1)).not.toEqual([{ action: 'collapse' }]);
     release();
     await waitFor(() => expect(within(taskCard('暂停对象')).getByText('已暂停')).toBeInTheDocument());
   });
 
   test('Home 消息走 sendHomeMessage 并持久化 Home 详情', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
-    await userEvent.type(screen.getByTestId('companion-command-input'), '你好 WALLA');
+    await userEvent.type(screen.getByTestId('companion-command-input'), '你好 Wick');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
 
     await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     const sent = fake.recordCalls('sendHomeMessage')[0]?.[0] as { text: string; requestId: string };
-    expect(sent.text).toBe('你好 WALLA');
+    expect(sent.text).toBe('你好 Wick');
     expect(sent.requestId).toMatch(/^[\da-f-]{36}$/);
     expect(fake.recordCalls('createTask')).toHaveLength(0);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
@@ -236,7 +236,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('暂停中的 Home 仍走 sendHomeMessage 而不是介入指定任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const home = fake.seedHome({ status: 'paused', paused: true });
     fake.companionState.homeTaskId = home.id;
@@ -250,7 +250,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('指定暂停任务默认进入追问并使用 interveneTask', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '暂停任务', status: 'paused', paused: true });
     fake.companionState.commandTaskId = task.id;
@@ -264,7 +264,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('暂停追问在落库前限制 4000 字，并在超过 80% 时显示计数', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '暂停长文', status: 'paused', paused: true });
     fake.companionState.commandTaskId = task.id;
@@ -289,7 +289,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('普通任务仍允许超过 4000 字，发送前只受 20000 字上限约束', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '运行任务', status: 'running' });
     fake.companionState.commandTaskId = task.id;
@@ -313,7 +313,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('新建独立任务经 createTask 后发送且不进入 Home', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
@@ -334,7 +334,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('新建独立任务展开到工作台时交接意图仍是新任务，不落入 Home', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
@@ -354,7 +354,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('新建独立任务空草稿展开到工作台时明确要求新任务输入框', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
@@ -368,7 +368,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('新建独立任务下语音输入以 new_task 为目标回填草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
 
@@ -389,7 +389,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('语音自动发送失败后原样重试复用 requestId，且不重复创建任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ id: 'voice-created', title: '语音新任务', status: 'idle' });
     await mountCompanion(fake);
@@ -418,7 +418,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('宿主命令切换目标后，失败重试的身份不跟随到新任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const paused = fake.seedTask({ id: 'voice-paused', title: '暂停任务', status: 'paused', paused: true });
     const idle = fake.seedTask({ id: 'voice-idle', title: '空闲任务', status: 'idle' });
@@ -451,7 +451,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('仅图片发送会通过 Home 携带暂存图片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -468,7 +468,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('目录内模型统一支持看图：不再出现非视觉阻断或切换模型入口', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -487,7 +487,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('语音槽位启动捕获并保留草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -502,7 +502,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('非图片投喂成为只读本地文件 Context 并在抽屉中提示', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.companionState.surface = 'drop_zone';
     await mountCompanion(fake);
@@ -522,7 +522,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('换行、六张图、窗口列表、模型选择器与图片预览全程不改变 OS 窗口', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
@@ -554,8 +554,47 @@ describe('WALLA island drawer', () => {
     expect(screen.getByRole('button', { name: '预览图片 固定 1.png' })).toBeInTheDocument();
   });
 
+  test('岛屿仅选择浏览器标签也随工作台交接保留 target', async () => {
+    const fake = new FakeWickBridge();
+    configure(fake);
+    fake.browserTree.browsers = [{
+      browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
+      tabs: [{ tabId: 8, windowId: 1, title: '示例页', url: 'https://example.com/', active: true, pinned: false, debuggerAttached: false }],
+    }];
+    await mountCompanion(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 示例页/ }));
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    await waitFor(() => expect(fake.recordCalls('openMainWindow')).toHaveLength(1));
+    expect((fake.recordCalls('openMainWindow')[0]?.[0] as OpenMainWindowInput).handoff).toMatchObject({
+      text: '', target: { browserId: 'chrome-1', tabId: 8 },
+    });
+  });
+
+  test('ACK 清理旧交接后，保留新选标签时 dirty 仍为 true', async () => {
+    const fake = new FakeWickBridge();
+    configure(fake);
+    fake.browserTree.browsers = [{
+      browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
+      tabs: [
+        { tabId: 8, windowId: 1, title: '当前页', url: 'https://example.com/current', active: true, pinned: false, debuggerAttached: false },
+        { tabId: 9, windowId: 1, title: '另一页', url: 'https://example.com/other', active: false, pinned: false, debuggerAttached: false },
+      ],
+    }];
+    await mountCompanion(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 当前页/ }));
+    await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
+    const pending = handoffId(fake);
+    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
+    await userEvent.click(screen.getByRole('option', { name: /Chrome · 另一页/ }));
+    await act(async () => { await fake.acknowledgeCompanionHandoff({ handoffId: pending, ok: true }); });
+    expect(fake.recordCalls('setCompanionDraftDirty').at(-1)?.[0]).toEqual({ dirty: true });
+    expect(screen.getByRole('button', { name: '选择浏览器标签页' })).toHaveTextContent('Chrome · 另一页');
+  });
+
   test('交接失败保留全部 Context，匹配的成功 ACK 才精确清理', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.browserTree.browsers = [{
       browserId: 'browser',
@@ -601,7 +640,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('文件 Context 随在工作台展开交接并只在 ACK 后清空岛内芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     await act(async () => {
@@ -621,7 +660,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('交接 10 秒超时保留草稿，迟到 ACK 不得清理新交接', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -644,7 +683,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('交接超时后草稿已改动，迟到成功 ACK 仍清理已交接图片但保留新草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -664,7 +703,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('交接超时后只补图片未改文字，迟到成功 ACK 保留文字和新图', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -686,7 +725,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('交接超时未重试时，内容一致的迟到成功 ACK 清理草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -703,7 +742,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('交接超时后草稿已改动，迟到成功 ACK 不清除新内容', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -720,7 +759,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('切换发送目标后，旧交接的成功 ACK 不重置新目标或新草稿', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const first = fake.seedTask({ title: '任务 A' });
     fake.seedTask({ title: '任务 B' });
@@ -747,7 +786,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('IME 组合态忽略 Enter/Esc，脏草稿首次 Esc 提示、再次 Esc 收起', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -772,7 +811,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('内层弹层优先消费 Esc，空草稿下一次 Esc 收拢抽屉', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
@@ -788,7 +827,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('空草稿失焦收起抽屉，但内部异步回焦不会误关', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     vi.useFakeTimers();
@@ -806,7 +845,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('脏草稿失焦保留抽屉', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -818,7 +857,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('+N 角标打开任务 Tab 的置顶三分组队列，任意条目可直达工作台', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const sessionId = crypto.randomUUID();
     const approvalTask = fake.seedTask({
@@ -826,7 +865,7 @@ describe('WALLA island drawer', () => {
       updatedAt: '2026-01-01T00:00:00.000Z',
       pending: [{
         sessionId,
-        agentName: 'WALLA',
+        agentName: 'Wick',
         request: null,
         plan: {
           planId: crypto.randomUUID(), revision: 1, change: 'minor', summary: '审批说明',
@@ -892,7 +931,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('微调后再做切到对话 Tab、预填可取消的引用条且绝不自动发送', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
     const offer = fake.seedOffer({
@@ -946,7 +985,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('独立 Offer 的微调发送后服务端收敛，不会立即重弹同一张卡', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const offer = fake.seedOffer({
       taskId: null,
@@ -973,7 +1012,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('Offer 被撤回时微调引用自动清空', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const offer = fake.seedOffer({
       taskId: null,
@@ -993,7 +1032,7 @@ describe('WALLA island drawer', () => {
   });
 
   test('收起抽屉会清空微调引用，且不会发送任何消息', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const offer = fake.seedOffer({
       taskId: null,

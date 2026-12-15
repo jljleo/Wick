@@ -27,7 +27,7 @@ async function newestMtime(dir) {
   return newest;
 }
 for (const [artifact, sourceDir] of [
-  [join(rootDir, 'dist/native/walla-helper'), join(rootDir, 'native/macos-helper')],
+  [join(rootDir, 'dist/native/wick-helper'), join(rootDir, 'native/macos-helper')],
   [join(rootDir, 'dist/electron/voice-worker.mjs'), join(rootDir, 'src/voice')],
 ]) {
   const info = await stat(artifact).catch(() => null);
@@ -56,7 +56,7 @@ async function listAllFiles(dir) {
   return out;
 }
 
-const userData = await mkdtemp(join(tmpdir(), 'walla-e2e-voice-'));
+const userData = await mkdtemp(join(tmpdir(), 'wick-e2e-voice-'));
 const dataDir = join(userData, 'data');
 let app;
 
@@ -74,9 +74,9 @@ try {
       ([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && k !== 'ELECTRON_RENDERER_URL' && typeof v === 'string',
     ),
   );
-  env.GOALLEAD_USER_DATA_DIR = userData;
-  env.GOALLEAD_BRIDGE_PORT = '0';
-  env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
+  env.WICK_USER_DATA_DIR = userData;
+  env.WICK_BRIDGE_PORT = '0';
+  env.WICK_VOICE_SMOKE_MOCK = '1';
 
   app = await electron.launch({
     executablePath: electronPath,
@@ -92,7 +92,7 @@ try {
   }
   const pages = app.windows();
   assert.equal(pages.length, 2, `Expected 2 Electron windows, got ${pages.length}`);
-  await Promise.all(pages.map(page => page.waitForURL(/^goallead:\/\/app\/index\.html\?window=(companion|main)$/, { waitUntil: 'domcontentloaded' })));
+  await Promise.all(pages.map(page => page.waitForURL(/^wick:\/\/app\/index\.html\?window=(companion|main)$/, { waitUntil: 'domcontentloaded' })));
   const main = pages.find(page => page.url().endsWith('window=main'));
   const companion = pages.find(page => page.url().endsWith('window=companion'));
   assert.ok(main && companion);
@@ -162,18 +162,18 @@ try {
   await companion.waitForTimeout(500);
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await main.waitForFunction(() => {
-    const el = document.querySelector('textarea[aria-label="WALLA 消息"]');
-    return el instanceof HTMLTextAreaElement && el.value.includes('你好，WALLA');
+    const el = document.querySelector('textarea[aria-label="Wick 消息"]');
+    return el instanceof HTMLTextAreaElement && el.value.includes('你好，Wick');
   }, null, { timeout: 8000 });
-  const homeVal = await main.getByLabel('WALLA 消息').inputValue();
-  assert.ok(homeVal.includes('你好，WALLA'), `Expected Home draft transcript, got: ${homeVal}`);
+  const homeVal = await main.getByLabel('Wick 消息').inputValue();
+  assert.ok(homeVal.includes('你好，Wick'), `Expected Home draft transcript, got: ${homeVal}`);
   await main.getByText('已填入语音转写，请核对后发送。').waitFor({ state: 'visible', timeout: 5000 });
   const compSurfaceAfterMain = await companion.getByTestId('companion-root').getAttribute('data-surface');
   assert.notEqual(compSurfaceAfterMain, 'voice_listening');
   assert.notEqual(compSurfaceAfterMain, 'input', `Main-initiated review draft must NOT also open companion drawer (got ${compSurfaceAfterMain})`);
   record('S2: Main Home Mic -> voice_listening -> Review Draft ONLY in Main Home', true, `surface=${compSurfaceAfterMain}`);
 
-  await main.getByLabel('WALLA 消息').fill('');
+  await main.getByLabel('Wick 消息').fill('');
 
   // --- Scenario 3: Task Composer Mic Appends Without Overwriting & Isolates from Home ---
   await main.locator('.task-sidebar button', { hasText: 'E2E目标任务B' }).first().click();
@@ -186,99 +186,99 @@ try {
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await main.waitForFunction(() => {
     const el = document.querySelector('textarea');
-    return Boolean(el && el.value.includes('请补充：') && el.value.includes('你好，WALLA'));
+    return Boolean(el && el.value.includes('请补充：') && el.value.includes('你好，Wick'));
   }, null, { timeout: 8000 });
   const taskVal = await taskTextarea.inputValue();
-  assert.ok(taskVal.startsWith('请补充：') && taskVal.includes('你好，WALLA'), `Task draft should append cleanly, got: ${taskVal}`);
+  assert.ok(taskVal.startsWith('请补充：') && taskVal.includes('你好，Wick'), `Task draft should append cleanly, got: ${taskVal}`);
   await main.getByRole('button', { name: '返回专属对话' }).click();
   await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
-  assert.equal(await main.getByLabel('WALLA 消息').inputValue(), '', 'Home composer must NOT receive Task transcript');
+  assert.equal(await main.getByLabel('Wick 消息').inputValue(), '', 'Home composer must NOT receive Task transcript');
   record('S3: Task Mic Appends Cleanly & Isolates from Home', true);
 
   // --- Scenario 4: Companion-Initiated Home Review Draft While Main Views Task B ---
   await main.locator('.task-sidebar button', { hasText: 'E2E目标任务B' }).first().click();
   await taskTextarea.waitFor({ state: 'visible', timeout: 8000 });
   const taskValBefore = await taskTextarea.inputValue();
-  await companion.evaluate(() => window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
+  await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening');
   await companion.waitForTimeout(450);
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await waitForSurface('input', 8000);
   await companion.waitForFunction(() => {
     const el = document.querySelector('textarea');
-    return Boolean(el && el.value.includes('你好，WALLA'));
+    return Boolean(el && el.value.includes('你好，Wick'));
   }, null, { timeout: 8000 });
   assert.equal(await taskTextarea.inputValue(), taskValBefore, 'Main Task B draft must NOT be polluted by Companion Home draft');
   await companion.locator('textarea').first().fill('');
-  await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' }));
+  await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
   await waitForSurface('idle', 5000);
   record('S4: Companion Home Review Draft Stays in Companion & Does Not Clobber Main Task B', true);
 
   // --- Scenario 5: Cancel via Close Button Produces Zero Draft ---
-  await companion.evaluate(() => window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
+  await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening');
   await companion.getByRole('button', { name: '取消语音' }).click();
   await waitForSurface('idle', 5000);
-  const voiceStateAfterCancel = await companion.evaluate(() => window.goallead.getVoiceState());
+  const voiceStateAfterCancel = await companion.evaluate(() => window.wick.getVoiceState());
   assert.equal(voiceStateAfterCancel.phase, 'idle');
   record('S5: Cancel via Cancel Button Discards Cleanly (Zero Draft)', true);
 
   // --- Scenario 6: Cancel via Escape While Main Window Has Focus ---
   await main.bringToFront();
-  await companion.evaluate(() => window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
+  await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening');
   await main.keyboard.press('Escape');
   await waitForSurface('idle', 5000);
-  const voiceStateAfterEsc = await main.evaluate(() => window.goallead.getVoiceState());
+  const voiceStateAfterEsc = await main.evaluate(() => window.wick.getVoiceState());
   assert.equal(voiceStateAfterEsc.phase, 'idle');
   record('S6: Escape in Main Window Cancels Active Voice Capture', true);
 
   // --- Scenario 7: Stealth Exit on Explicit Voice Capture ---
-  await companion.evaluate(() => window.goallead.setCompanionStealth({ stealth: true }));
+  await companion.evaluate(() => window.wick.setCompanionStealth({ stealth: true }));
   await waitForSurface('stealth', 5000);
-  await companion.evaluate(() => window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
+  await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening', 5000);
-  const compAfterWake = await companion.evaluate(() => window.goallead.getCompanionState());
+  const compAfterWake = await companion.evaluate(() => window.wick.getCompanionState());
   assert.equal(compAfterWake.stealth, false, 'Voice capture must exit stealth mode');
   await companion.getByRole('button', { name: '取消语音' }).click();
   await waitForSurface('idle', 5000);
   record('S7: Explicit Voice Wake Exits Stealth Mode', true);
 
   // --- Scenario 8: Auto-Send ON + Missing Model -> Graceful send_failed Draft Preservation ---
-  const currentVoice = await main.evaluate(() => window.goallead.getVoiceState());
-  await main.evaluate(settings => window.goallead.setVoiceSettings({ ...settings, autoSendAfterTranscription: true }), currentVoice.settings);
-  await companion.evaluate(() => window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
+  const currentVoice = await main.evaluate(() => window.wick.getVoiceState());
+  await main.evaluate(settings => window.wick.setVoiceSettings({ ...settings, autoSendAfterTranscription: true }), currentVoice.settings);
+  await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening', 5000);
   await companion.waitForTimeout(450);
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await waitForSurface('input', 8000);
   await companion.waitForFunction(() => {
     const el = document.querySelector('textarea');
-    return Boolean(el && el.value.includes('你好，WALLA'));
+    return Boolean(el && el.value.includes('你好，Wick'));
   }, null, { timeout: 8000 });
   const alertText = await companion.evaluate(() => document.querySelector('[role="alert"]')?.textContent?.trim() ?? '');
-  const failureState = await companion.evaluate(() => window.goallead.getVoiceState());
+  const failureState = await companion.evaluate(() => window.wick.getVoiceState());
   const visibleFailure = alertText || (failureState.phase === 'error' ? failureState.error?.message ?? 'error' : '');
   assert.ok(visibleFailure, `自动发送失败必须给用户可见的错误提示，当前 phase=${failureState.phase}`);
   record('S8: Auto-Send Failure Preserves Transcript in Draft (Zero Lost Speech)', true, `visibleError=${visibleFailure.slice(0, 40)}`);
 
   // --- Scenario 9: IslandDrawer Speaker Toggle Persists ttsEnabled ---
-  const ttsBefore = (await companion.evaluate(() => window.goallead.getVoiceState())).settings.ttsEnabled;
+  const ttsBefore = (await companion.evaluate(() => window.wick.getVoiceState())).settings.ttsEnabled;
   const speakerBtn = companion.getByRole('button', { name: '语音播报' });
   await speakerBtn.waitFor({ state: 'visible', timeout: 5000 });
   assert.equal(await speakerBtn.getAttribute('aria-pressed'), String(ttsBefore));
   await speakerBtn.click();
   await companion.waitForTimeout(300);
-  const ttsAfter = (await companion.evaluate(() => window.goallead.getVoiceState())).settings.ttsEnabled;
+  const ttsAfter = (await companion.evaluate(() => window.wick.getVoiceState())).settings.ttsEnabled;
   assert.equal(ttsAfter, !ttsBefore, 'Drawer speaker button must toggle ttsEnabled');
   assert.equal(await speakerBtn.getAttribute('aria-pressed'), String(ttsAfter));
   record('S9: IslandDrawer Speaker Button Toggles ttsEnabled', true, `${ttsBefore} -> ${ttsAfter}`);
 
   // --- Scenario 9b: Combo Voice Hotkey Registration + Restore ---
-  const beforeCombo = (await main.evaluate(() => window.goallead.getVoiceState())).settings;
-  const afterCombo = await main.evaluate(settings => window.goallead.setVoiceSettings({ ...settings, voiceHotkey: 'Alt+Shift+V' }), beforeCombo);
+  const beforeCombo = (await main.evaluate(() => window.wick.getVoiceState())).settings;
+  const afterCombo = await main.evaluate(settings => window.wick.setVoiceSettings({ ...settings, voiceHotkey: 'Alt+Shift+V' }), beforeCombo);
   assert.equal(afterCombo.settings.voiceHotkey, 'Alt+Shift+V');
-  const restoredKey = await main.evaluate(settings => window.goallead.setVoiceSettings({ ...settings, voiceHotkey: 'RightOption' }), afterCombo.settings);
+  const restoredKey = await main.evaluate(settings => window.wick.setVoiceSettings({ ...settings, voiceHotkey: 'RightOption' }), afterCombo.settings);
   assert.equal(restoredKey.settings.voiceHotkey, 'RightOption');
   record('S9b: Combo Voice Hotkey Switch & Restore to RightOption', true);
 
@@ -293,8 +293,8 @@ try {
   assert.deepEqual(pageErrors, [], `Page errors: ${pageErrors.join('; ')}`);
   record('S10: Zero Audio Files on Disk & Zero Console/Page Errors', true, `${allFiles.length} profile files checked`);
 
-  // --- Scenario 11: Real walla-helper Binary Live Voice Protocol E2E ---
-  const helperBin = join(rootDir, 'dist/native/walla-helper');
+  // --- Scenario 11: Real wick-helper Binary Live Voice Protocol E2E ---
+  const helperBin = join(rootDir, 'dist/native/wick-helper');
   const helper = spawn(helperBin, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   helperProcess = helper;
   const helperExit = new Promise((resolve, reject) => {
@@ -348,7 +348,7 @@ try {
   assert.equal(shut.ok, true);
   assert.equal(await helperExit, 0);
   rl.close();
-  record('S11: Real walla-helper Live Voice Protocol E2E', true, `perms=${JSON.stringify(perms.data)}`);
+  record('S11: Real wick-helper Live Voice Protocol E2E', true, `perms=${JSON.stringify(perms.data)}`);
 
   // --- Scenario 12: Model Download + Real doctor.mjs CLI Redaction E2E ---
   const fixtureBytes = Buffer.from('fixture-silero-vad-onnx-bytes-for-voice-e2e');
@@ -376,11 +376,11 @@ try {
   assert.equal(dl.bytesTotal, expectedVadBytes);
 
   const doctorRaw = execFileSync(process.execPath, [join(rootDir, 'scripts/doctor.mjs'), '--json'], {
-    env: { ...process.env, GOALLEAD_USER_DATA_DIR: userData },
+    env: { ...process.env, WICK_USER_DATA_DIR: userData },
     encoding: 'utf8',
     timeout: 15_000,
   });
-  assert.equal(doctorRaw.includes('你好，WALLA'), false, 'doctor output must NEVER contain transcript text');
+  assert.equal(doctorRaw.includes('你好，Wick'), false, 'doctor output must NEVER contain transcript text');
   const doctor = JSON.parse(doctorRaw);
   assert.equal(doctor.nativeHelper?.helperPrivacyPlistOk, true, `helperPrivacyPlistOk must be true: ${JSON.stringify(doctor.nativeHelper)}`);
   assert.ok(doctor.voice, 'doctor report must include voice section');

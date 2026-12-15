@@ -5,8 +5,8 @@ import { EVENT_TEXT_MAX_CHARS, UserError, eventSchema } from './domain.ts';
 import type { AgentEvent } from './domain.ts';
 import {
   agentMessageSchema, agentRecordSchema, agentStoredEventSchema, agentTurnSchema, storedAgentMessageSchema,
-} from '../core/agent-contract.ts';
-import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from '../core/agent-contract.ts';
+} from './agent-contract.ts';
+import type { AgentRecord, AgentTurn, AgentMessage, AgentStoredEvent } from './agent-contract.ts';
 import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
 import type { ModelFailure } from '../pi/model-failure.ts';
 
@@ -54,6 +54,21 @@ export class AgentRecords {
     return parseJsonRow(agentRecordSchema, row);
   }
 
+  getMany(ids: string[]): Map<string, AgentRecord> {
+    const unique = [...new Set(ids)];
+    const result = new Map<string, AgentRecord>();
+    for (let i = 0; i < unique.length; i += 500) {
+      const batch = unique.slice(i, i + 500);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = this.#db.prepare(`SELECT data FROM agents WHERE id IN (${placeholders})`).all(...batch);
+      for (const row of rows) {
+        const record = parseJsonRow(agentRecordSchema, row);
+        result.set(record.id, record);
+      }
+    }
+    return result;
+  }
+
   save(agent: AgentRecord) {
     const value = agentRecordSchema.parse({ ...agent, updatedAt: nowIso() });
     const updated = this.#db.prepare('UPDATE agents SET data=? WHERE id=?').run(JSON.stringify(value), value.id);
@@ -82,6 +97,24 @@ export class AgentRecords {
     this.get(id);
     const row = this.#db.prepare('SELECT data FROM agent_turns WHERE agent_id=? ORDER BY rowid DESC LIMIT 1').get(id);
     return row ? parseJsonRow(agentTurnSchema, row) : null;
+  }
+
+  latestRuns(ids: string[]): Map<string, AgentTurn> {
+    const unique = [...new Set(ids)];
+    const result = new Map<string, AgentTurn>();
+    for (let i = 0; i < unique.length; i += 500) {
+      const batch = unique.slice(i, i + 500);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = this.#db.prepare(
+        `SELECT data FROM agent_turns
+         WHERE rowid IN (SELECT MAX(rowid) FROM agent_turns WHERE agent_id IN (${placeholders}) GROUP BY agent_id)`,
+      ).all(...batch);
+      for (const row of rows) {
+        const turn = parseJsonRow(agentTurnSchema, row);
+        result.set(turn.agentId, turn);
+      }
+    }
+    return result;
   }
 
   runs(id: string): AgentTurn[] {
@@ -131,6 +164,33 @@ export class AgentRecords {
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id=? AND run_id=? ORDER BY id`).all(id, runId)
       .map(row => parseStoredEvent(row));
+  }
+
+  eventsForRuns(pairs: Array<{ agentId: string; runId: string }>): Map<string, AgentStoredEvent[]> {
+    const result = new Map<string, AgentStoredEvent[]>();
+    const uniquePairs: Array<{ agentId: string; runId: string; key: string }> = [];
+    for (const pair of pairs) {
+      const key = `${pair.agentId}\u0000${pair.runId}`;
+      if (result.has(key)) continue;
+      result.set(key, []);
+      uniquePairs.push({ ...pair, key });
+    }
+    for (let i = 0; i < uniquePairs.length; i += 200) {
+      const batch = uniquePairs.slice(i, i + 200);
+      const agentIds = [...new Set(batch.map(item => item.agentId))];
+      const runIds = [...new Set(batch.map(item => item.runId))];
+      const agentPlaceholders = agentIds.map(() => '?').join(',');
+      const runPlaceholders = runIds.map(() => '?').join(',');
+      const rows = this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
+        FROM agent_events WHERE agent_id IN (${agentPlaceholders}) AND run_id IN (${runPlaceholders})
+        ORDER BY id`).all(...agentIds, ...runIds);
+      for (const row of rows) {
+        const event = parseStoredEvent(row);
+        if (!event.runId) continue;
+        result.get(`${event.agentId}\u0000${event.runId}`)?.push(event);
+      }
+    }
+    return result;
   }
 
   messageCursor(sessionIds: string[]): number {
@@ -277,6 +337,16 @@ export class AgentRecords {
       .map(row => parseStoredEvent(row));
   }
 
+  recentEvents(sessionIds: string[], limit = 500): AgentStoredEvent[] {
+    const ids = [...new Set(sessionIds)];
+    if (!ids.length) return [];
+    const placeholders = ids.map(() => '?').join(',');
+    return this.#db.prepare(
+      `SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
+       WHERE agent_id IN (${placeholders}) ORDER BY id DESC LIMIT ?`,
+    ).all(...ids, limit).map(row => parseStoredEvent(row)).reverse();
+  }
+
   participantHistory(sessionIds: string[]) {
     const ids = [...new Set(sessionIds)];
     if (!ids.length) return { messages: [], events: [], runs: [] };
@@ -286,10 +356,7 @@ export class AgentRecords {
     ).all(...ids).map(row => ({
       ...parseJsonRow(storedAgentMessageSchema, row), sessionId: z.string().parse(row.sessionId),
     })).reverse();
-    const events = this.#db.prepare(
-      `SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
-       WHERE agent_id IN (${placeholders}) ORDER BY id DESC LIMIT 500`,
-    ).all(...ids).map(row => parseStoredEvent(row)).reverse();
+    const events = this.recentEvents(ids, 500);
     const runs = this.#db.prepare(
       `SELECT data FROM agent_turns WHERE agent_id IN (${placeholders}) ORDER BY rowid DESC LIMIT 100`,
     ).all(...ids).map(row => parseJsonRow(agentTurnSchema, row));

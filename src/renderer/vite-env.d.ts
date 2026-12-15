@@ -1,7 +1,7 @@
-import type { AppTheme, GoalLeadApi } from '../electron/contract.ts';
+import type { AppTheme, WickApi } from '../electron/contract.ts';
 
 declare global {
   interface Window {
-    goallead: GoalLeadApi & { cspNonce: string; initialTheme: AppTheme };
+    wick: WickApi & { cspNonce: string; initialTheme: AppTheme };
   }
 }

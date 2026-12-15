@@ -1,6 +1,6 @@
 // Pure data: no zod, electron or node imports, so the sandboxed preload bundle stays tiny.
-import type { GoalLeadApi } from './contract.ts';
-// Every GoalLeadApi invoke method declares its channel, how preload packs its arguments and
+import type { WickApi } from './contract.ts';
+// Every WickApi invoke method declares its channel, how preload packs its arguments and
 // which UI scope must be re-synced after a successful call.
 export type IpcPackArgs = 'none' | 'single' | 'provider' | 'providerAuthType' | 'authReply' | 'optionalEmptyObject';
 export type IpcSyncScope = 'workspace' | 'agent' | 'browser';
@@ -120,7 +120,7 @@ export const IPC_MANIFEST = {
   mcpTrustEnable: { channel: 'mcp:trust-enable', packArgs: 'single', syncScope: 'workspace' },
   mcpSetEnabled: { channel: 'mcp:set-enabled', packArgs: 'single', syncScope: 'workspace' },
   mcpSetToolEnabled: { channel: 'mcp:set-tool-enabled', packArgs: 'single', syncScope: 'workspace' },
-} as const satisfies Record<Exclude<keyof GoalLeadApi,
+} as const satisfies Record<Exclude<keyof WickApi,
   'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>, IpcManifestEntry>;
 
 export const IPC_EVENTS = {

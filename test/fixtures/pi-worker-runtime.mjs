@@ -32,7 +32,7 @@ async function bundle(source, workerPath) {
 }
 
 function forkWorker(workerPath, serviceName, env = {}, stdio = 'pipe') {
-  const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], {
+  const child = utilityProcess.fork(workerPath, ['--wick-catalog-test'], {
     stdio, serviceName, env: { ...process.env, ...env },
   });
   if (stdio === 'pipe') { child.stdout?.resume(); child.stderr?.on('data', chunk => console.error(String(chunk))); }
@@ -41,7 +41,7 @@ function forkWorker(workerPath, serviceName, env = {}, stdio = 'pipe') {
 
 // One isolated worker process, one raw message: proves the entry rejects foreign protocol input.
 function attempt(workerPath, message) {
-  const child = forkWorker(workerPath, 'GoalLead Worker Protocol Test');
+  const child = forkWorker(workerPath, 'Wick Worker Protocol Test');
   return new Promise((resolve, reject) => {
     const messages = [];
     const timer = setTimeout(() => { child.kill(); reject(new Error('worker timeout')); }, 10000);
@@ -71,7 +71,7 @@ async function sessionWorker() {
     }
     // A Run turn before any session bind is a protocol error, not an open; the worker survives it.
     const runId = '11111111-1111-4111-8111-111111111111';
-    const child = utilityProcess.fork(workerPath, ['--goallead-catalog-test'], { serviceName: 'GoalLead Session Protocol Test' });
+    const child = utilityProcess.fork(workerPath, ['--wick-catalog-test'], { serviceName: 'Wick Session Protocol Test' });
     const messages = [];
     const exited = new Promise((resolve, reject) => {
       const timer = setTimeout(() => { child.kill(); reject(new Error('session worker timeout')); }, 10000);
@@ -95,9 +95,9 @@ async function controlWorker() {
   assert.equal(foreign.code, 0, JSON.stringify(foreign));
   assert.deepEqual(foreign.messages, [{ kind: 'error', message: '模型请求格式无效。' }]);
   async function operation(input, options = {}) {
-    const child = forkWorker(workerPath, 'GoalLead Catalog Test', {
+    const child = forkWorker(workerPath, 'Wick Catalog Test', {
       NODE_OPTIONS: `--import=${join(root, 'test/fixtures/pi-worker-fetch-stub.mjs')}`,
-      GOALLEAD_CATALOG_FIXTURE: fixturePath, GOALLEAD_CATALOG_LOG: logPath,
+      WICK_CATALOG_FIXTURE: fixturePath, WICK_CATALOG_LOG: logPath,
     });
     return new Promise((resolve, reject) => {
       let catalog, authState; const messages = [];

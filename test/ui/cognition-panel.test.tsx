@@ -3,7 +3,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CognitionPanel } from '../../src/renderer/workbench/CognitionPanel.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 afterEach(() => {
@@ -12,7 +12,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-async function mount(fake: FakeGoalLeadBridge, onSelectTask = vi.fn()) {
+async function mount(fake: FakeWickBridge, onSelectTask = vi.fn()) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { await useAppStore.getState().refreshCognition(); });
   useAppStore.setState({ cognitionOpen: true, workspace: fake.workspace, agentState: fake.agentState });
@@ -21,7 +21,7 @@ async function mount(fake: FakeGoalLeadBridge, onSelectTask = vi.fn()) {
   return { ...view, onSelectTask };
 }
 
-function seedPreferences(fake: FakeGoalLeadBridge) {
+function seedPreferences(fake: FakeWickBridge) {
   fake.cognitionSnapshot = {
     preferences: [
       { id: '11111111-1111-4111-8111-111111111111', scope: 'global', scopeKey: '', condition: '汇报进展',
@@ -40,9 +40,9 @@ function seedPreferences(fake: FakeGoalLeadBridge) {
 }
 
 test('A05-2 空态克制说明入口，明确与推测偏好及出处分开展示', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const first = await mount(fake);
-  expect(screen.getByRole('heading', { name: 'WALLA 眼中的我' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Wick 眼中的我' })).toBeInTheDocument();
   expect(screen.getByText('还没有记住任何偏好。')).toBeInTheDocument();
   expect(screen.getByText(/目前没有需要持续留意的事/)).toBeInTheDocument();
   expect(screen.getByText(/还没有运行过空闲整理/)).toBeInTheDocument();
@@ -62,7 +62,7 @@ test('A05-2 空态克制说明入口，明确与推测偏好及出处分开展�
 });
 
 test('A05-2/A05-3 新增、编辑、撤回偏好并跳转关联任务', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '阶段 A 验收' });
   fake.cognitionSnapshot.attentions = [{
     id: '33333333-3333-4333-8333-333333333333', summary: '周五前给出阶段 A 验收',
@@ -107,7 +107,7 @@ test('A05-2/A05-3 新增、编辑、撤回偏好并跳转关联任务', async ()
 });
 
 test('A05-2 版本冲突时刷新最新快照并给出非破坏性提示', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedPreferences(fake);
   await mount(fake);
   await userEvent.click(screen.getByRole('button', { name: /编辑 汇报先给结论/ }));
@@ -127,7 +127,7 @@ test('A05-2 版本冲突时刷新最新快照并给出非破坏性提示', async
 });
 
 test('A05-4 现在整理展示结果与 409 忙碌提示，设置即时持久化', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.agentState.catalog = [{
     id: 'fixture', name: '测试供应商', configured: true, authTypes: ['api_key'],
     models: [{ id: 'model', name: '轻量模型', thinkingLevels: ['low', 'medium'], supportsImage: false }],
@@ -139,7 +139,7 @@ test('A05-4 现在整理展示结果与 409 忙碌提示，设置即时持久化
     .toHaveTextContent('整理完成：新增 1 条，收窄 0 条，过期 0 条。'));
 
   fake.setNextCallError('cognitionTriggerDream', {
-    code: 'GOALLEAD_409', message: '当前有任务正在执行或整理中，请稍后再试。',
+    code: 'WICK_409', message: '当前有任务正在执行或整理中，请稍后再试。',
   });
   await userEvent.click(screen.getByRole('button', { name: '现在整理' }));
   await waitFor(() => expect(screen.getByRole('alert'))
@@ -166,26 +166,26 @@ test('A05-4 现在整理展示结果与 409 忙碌提示，设置即时持久化
   expect(screen.getByRole('combobox', { name: '整理模型' })).toHaveTextContent('测试供应商 · 轻量模型');
 });
 
-test('A05-1 侧栏可切入/切出「WALLA 眼中的我」且保留 Home 未发送草稿', async () => {
-  const fake = new FakeGoalLeadBridge();
+test('A05-1 侧栏可切入/切出「Wick 眼中的我」且保留 Home 未发送草稿', async () => {
+  const fake = new FakeWickBridge();
   uninstall = fake.installAsWindowGlobal();
   act(() => {
     useAppStore.setState({ workspace: { ...fake.workspace, tasks: [] }, cognitionOpen: false });
   });
   const { WorkbenchView } = await import('../../src/renderer/workbench/WorkbenchView.tsx');
   render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
-  const draft = screen.getByPlaceholderText('告诉 WALLA 你想做什么…');
+  const draft = screen.getByPlaceholderText('告诉 Wick 你想做什么…');
   await userEvent.type(draft, '还没发送的草稿');
-  await userEvent.click(screen.getByRole('button', { name: 'WALLA 眼中的我' }));
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'WALLA 眼中的我' })).toBeInTheDocument());
+  await userEvent.click(screen.getByRole('button', { name: 'Wick 眼中的我' }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Wick 眼中的我' })).toBeInTheDocument());
   expect(fake.recordCalls('cognitionInspect').length).toBeGreaterThan(0);
-  await userEvent.click(screen.getByRole('button', { name: 'WALLA · 专属对话' }));
-  await waitFor(() => expect(screen.getByPlaceholderText('告诉 WALLA 你想做什么…'))
+  await userEvent.click(screen.getByRole('button', { name: 'Wick · 专属对话' }));
+  await waitFor(() => expect(screen.getByPlaceholderText('告诉 Wick 你想做什么…'))
     .toHaveValue('还没发送的草稿'));
 });
 
 test('A05-2「清空推测」只移除推测条目，保留明确偏好并逐条走撤回入口', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedPreferences(fake);
   fake.cognitionSnapshot.preferences.push({
     id: '44444444-4444-4444-8444-444444444444', scope: 'global', scopeKey: '', condition: '长文阅读',
@@ -207,7 +207,7 @@ test('A05-2「清空推测」只移除推测条目，保留明确偏好并逐条
 });
 
 test('A05-2 清空推测部分失败时保留失败条目并给出聚合错误', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedPreferences(fake);
   fake.cognitionSnapshot.preferences.push({
     id: '44444444-4444-4444-8444-444444444444', scope: 'global', scopeKey: '', condition: '长文阅读',
@@ -235,7 +235,7 @@ test('A05-2 清空推测部分失败时保留失败条目并给出聚合错误',
 });
 
 test('A05-2 五十条以上偏好与长内容仍完整渲染且提供清空推测入口', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.cognitionSnapshot = {
     preferences: Array.from({ length: 56 }, (_, index) => ({
       id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
@@ -257,7 +257,7 @@ test('A05-2 五十条以上偏好与长内容仍完整渲染且提供清空推�
 });
 
 test('A05-1 新任务草稿在切入/切出认知面板后仍保留', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   uninstall = fake.installAsWindowGlobal();
   act(() => {
     useAppStore.setState({ workspace: { ...fake.workspace, tasks: [] }, cognitionOpen: false });
@@ -267,16 +267,16 @@ test('A05-1 新任务草稿在切入/切出认知面板后仍保留', async () =
   await userEvent.click(screen.getByTestId('create-task'));
   const composer = screen.getByLabelText('任务消息');
   await userEvent.type(composer, '新建任务但还没发送');
-  await userEvent.click(screen.getByRole('button', { name: 'WALLA 眼中的我' }));
-  await waitFor(() => expect(screen.getByRole('heading', { name: 'WALLA 眼中的我' })).toBeInTheDocument());
-  await userEvent.click(screen.getByRole('button', { name: 'WALLA · 专属对话' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Wick 眼中的我' }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'Wick 眼中的我' })).toBeInTheDocument());
+  await userEvent.click(screen.getByRole('button', { name: 'Wick · 专属对话' }));
   await waitFor(() => expect(screen.getByLabelText('任务消息')).toHaveValue('新建任务但还没发送'));
 });
 
 test('A05-2 编辑 project 偏好的范围标识会随 correct 提交', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.cognitionSnapshot.preferences = [{
-    id: '55555555-5555-4555-8555-555555555555', scope: 'project', scopeKey: 'CodeLead',
+    id: '55555555-5555-4555-8555-555555555555', scope: 'project', scopeKey: 'Wick',
     condition: '汇报进展', content: '先给结论', origin: 'explicit', evidenceRefs: [],
     expiresAt: null, version: 1, status: 'active', createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
@@ -292,17 +292,17 @@ test('A05-2 编辑 project 偏好的范围标识会随 correct 提交', async ()
 });
 
 test('A05-2 清空推测失败时显示 store 错误而不是静默吞掉', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedPreferences(fake);
   await mount(fake);
-  fake.setNextCallError('cognitionApplyAction', { code: 'GOALLEAD_500', message: '清空推测失败，请重试。' });
+  fake.setNextCallError('cognitionApplyAction', { code: 'WICK_500', message: '清空推测失败，请重试。' });
   await userEvent.click(screen.getByRole('button', { name: '清空推测' }));
   await userEvent.click(screen.getAllByRole('button', { name: '清空推测' }).at(-1)!);
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('清空推测失败，请重试。'));
 });
 
 test('A05-1 面板打开时 workspace 同步会刷新认知投影，宿主导航会关闭面板', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   await mount(fake);
   const before = fake.recordCalls('cognitionInspect').length;
   await act(async () => { await useAppStore.getState().refreshWorkspace(); });
@@ -312,7 +312,7 @@ test('A05-1 面板打开时 workspace 同步会刷新认知投影，宿主导航
 });
 
 test('A05-2 来源筛选可单独查看推测偏好，清空入口随组可见', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedPreferences(fake);
   await mount(fake);
   await userEvent.click(screen.getByRole('tab', { name: /我推测的/ }));
@@ -344,7 +344,7 @@ function mcpServer(over: Partial<import('../../src/mcp/mcp-contract.ts').McpServ
   };
 }
 
-function seedProactivity(fake: FakeGoalLeadBridge) {
+function seedProactivity(fake: FakeWickBridge) {
   const now = Date.now();
   fake.proactivitySnapshot = {
     generatedAt: new Date(now).toISOString(),
@@ -402,7 +402,7 @@ function seedProactivity(fake: FakeGoalLeadBridge) {
 }
 
 test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算，并连通取消/撤销/设置', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedProactivity(fake);
   await mount(fake);
   await waitFor(() => expect(screen.getByTestId('proactivity-section')).toBeInTheDocument());
@@ -450,7 +450,7 @@ test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算�
 });
 
 test('C07-1 已提醒守约仍可取消，Rug Pull 暂停信号源显示待重新信任', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedProactivity(fake);
   fake.proactivitySnapshot.activeCommitments = [{
     ...fake.proactivitySnapshot.activeCommitments[0]!,
@@ -491,7 +491,7 @@ test('C07-1 已提醒守约仍可取消，Rug Pull 暂停信号源显示待重�
 });
 
 test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验并透传 400/403', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedProactivity(fake);
   fake.proactivitySnapshot.settings.mcpSources = [];
   fake.proactivitySettings.mcpSources = [];
@@ -550,7 +550,7 @@ test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验
   // 宿主 403 必须原样上屏，而不是静默吞掉。
   fireEvent.change(badArgs, { target: { value: '{}' } });
   fake.setNextCallError('proactivityUpdateSettings', {
-    code: 'GOALLEAD_403', message: '该 MCP 工具未被声明为只读，已拒绝。',
+    code: 'WICK_403', message: '该 MCP 工具未被声明为只读，已拒绝。',
   });
   await userEvent.click(screen.getByRole('button', { name: '保存信号源' }));
   await waitFor(() => expect(screen.getByRole('alert'))
@@ -558,7 +558,7 @@ test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验
 });
 
 test('C07-1 无静音规则时文案区分「先不用」与按类别静音', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   seedProactivity(fake);
   fake.proactivitySnapshot = { ...fake.proactivitySnapshot, activeMutes: [] };
   await mount(fake);

@@ -135,15 +135,16 @@ test('浏览器失败码和截图归属被记录，停止时释放驱动', async
     }),
   });
   try {
-    const task = lead.createTask({ title: '截图与停止' });
-    lead.sendTaskMessage({ taskId: task.id, text: '观察并等待' });
+    const home = lead.ensureHome();
+    const running = lead.sendHomeMessage({ text: '观察并等待' });
     await started;
-    await lead.cancelTask(task.id);
-    const events = lead.events(task.id);
+    await lead.cancelTask(home.id);
+    await assert.rejects(running);
+    const events = lead.events(home.id);
     const screenshot = events.find(event => event.browserAction?.screenshot);
     assert.ok(screenshot);
-    assert.match(await lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId, eventId: screenshot.id, path: shot }), /^data:image\/png;base64,/);
-    await assert.rejects(lead.taskScreenshot({ taskId: task.id, sessionId: task.primarySessionId, eventId: screenshot.id, path: 'other.png' }));
+    assert.match(await lead.taskScreenshot({ taskId: home.id, sessionId: home.primarySessionId, eventId: screenshot.id, path: shot }), /^data:image\/png;base64,/);
+    await assert.rejects(lead.taskScreenshot({ taskId: home.id, sessionId: home.primarySessionId, eventId: screenshot.id, path: 'other.png' }));
     assert.ok(events.some(event => event.browserAction?.code === 'STALE_REF'));
     assert.ok(events.some(event => event.browserAction?.code === 'CANCELLED'));
     assert.ok(closed >= 1);
@@ -172,10 +173,10 @@ test('Workbench 记录浏览器动作并在执行结束后释放驱动', async (
     }),
   });
   try {
-    const task = lead.createTask({ title: '动作记录' });
-    lead.sendTaskMessage({ taskId: task.id, text: '点击按钮' });
-    await lead.wait(task.primarySessionId);
-    const event = lead.events(task.id).find(item => item.browserAction);
+    const home = lead.ensureHome();
+    await lead.sendHomeMessage({ text: '点击按钮' });
+    await lead.wait(home.primarySessionId);
+    const event = lead.events(home.id).find(item => item.browserAction);
     assert.equal(event?.browserAction?.name, 'click');
     assert.equal(event?.browserAction?.outcome, 'completed');
     assert.equal(event?.browserAction?.x, 42);
@@ -210,21 +211,21 @@ test('驱动释放失败不篡改成功终态，后续纯消息与浏览器动�
     },
   });
   try {
-    const task = lead.createTask({ title: '释放失败' });
-    lead.sendTaskMessage({ taskId: task.id, text: '读取标签' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    const home = lead.ensureHome();
+    await lead.sendHomeMessage({ text: '读取标签' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
 
     useBrowser = false;
-    lead.sendTaskMessage({ taskId: task.id, text: '普通消息' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded', JSON.stringify(lead.getTask(task.id).runs[0]));
+    await lead.sendHomeMessage({ text: '普通消息' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded', JSON.stringify(lead.getHome()!.runs[0]));
     assert.equal(opened, 1, '纯消息不应创建 peer');
 
     useBrowser = true;
-    lead.sendTaskMessage({ taskId: task.id, text: '再次读取标签' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    await lead.sendHomeMessage({ text: '再次读取标签' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
     assert.equal(opened, 2, '失败后必须重新建立 peer');
     assert.equal(closed, 2, '每个实际创建的 peer 只释放一次');
   } finally {
@@ -408,11 +409,11 @@ test('Workbench 保留浏览器诊断错误码、可读摘要且不泄露 fill �
     }),
   });
   try {
-    const task = lead.createTask({ title: '诊断摘要' });
-    lead.sendTaskMessage({ taskId: task.id, text: '测试诊断' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
-    const events = lead.events(task.id).filter(event => event.browserAction);
+    const home = lead.ensureHome();
+    await lead.sendHomeMessage({ text: '测试诊断' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
+    const events = lead.events(home.id).filter(event => event.browserAction);
     assert.equal(events.length, 6);
     assert.match(events[0]!.browserAction!.summary, /0 个浏览器/);
     assert.match(events[1]!.browserAction!.summary, /目标浏览器尚未连接/);
@@ -460,29 +461,25 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
     }),
   });
   try {
-    const task = lead.createTask({ title: '未知结果保护' });
-    lead.sendTaskMessage({ taskId: task.id, text: '只读后失败' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).task.browserOutcomeUncertain, false);
+    const home = lead.ensureHome();
+    await assert.rejects(() => lead.sendHomeMessage({ text: '只读后失败' }));
+    assert.equal(lead.getHome()!.home.browserOutcomeUncertain, false);
 
     mode = 'prefail';
-    lead.sendTaskMessage({ taskId: task.id, text: '执行前失败' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).task.browserOutcomeUncertain, false);
+    await assert.rejects(() => lead.sendHomeMessage({ text: '执行前失败' }));
+    assert.equal(lead.getHome()!.home.browserOutcomeUncertain, false);
 
     mode = 'mutated-fail';
-    lead.sendTaskMessage({ taskId: task.id, text: '点击后模型失败' });
-    await lead.wait(task.primarySessionId);
-    const uncertainDetail = lead.getTask(task.id);
-    assert.equal(uncertainDetail.task.browserOutcomeUncertain, true);
-    assert.throws(() => lead.sendTaskMessage({ taskId: task.id, text: '未核对继续' }), /浏览器动作结果待核对/);
+    await assert.rejects(() => lead.sendHomeMessage({ text: '点击后模型失败' }));
+    const uncertainDetail = lead.getHome()!;
+    assert.equal(uncertainDetail.home.browserOutcomeUncertain, true);
+    await assert.rejects(() => lead.sendHomeMessage({ text: '未核对继续' }), /浏览器动作结果待核对/);
 
-    const reviewed = lead.reviewBrowserOutcome(task.id);
-    assert.equal(reviewed.browserOutcomeReviewedRunId, uncertainDetail.task.latestRun!.id);
+    const reviewed = lead.reviewBrowserOutcome(home.id);
+    assert.equal(reviewed.browserOutcomeReviewedRunId, uncertainDetail.home.latestRun!.id);
 
     mode = 'readonly';
-    lead.sendTaskMessage({ taskId: task.id, text: '核对后继续' });
-    await lead.wait(task.primarySessionId);
+    await assert.rejects(() => lead.sendHomeMessage({ text: '核对后继续' }));
   } finally {
     await lead.shutdown();
     store.close();
@@ -533,7 +530,7 @@ test('S04-9：cleanupTempTabs 仅在允许时关闭自建标签，常规清理�
     async closeCreatedTabs() { closed.push({ browserId: 'chrome-1', tabId: 77 }); },
   }));
   const session = { sessionId: randomUUID(), directory: tmpdir() };
-  const run = () => ({ session, runId: randomUUID(), signal: new AbortController().signal, active: () => true });
+  const run = () => ({ session, runId: randomUUID(), role: 'home' as const, signal: new AbortController().signal, active: () => true });
 
   await capability.execute(run(), { name: 'list_tabs' });
   assert.deepEqual(capability.getCreatedTabs(session.sessionId), [{ browserId: 'chrome-1', tabId: 77 }]);
@@ -565,9 +562,9 @@ test('S02-14：CapabilityHub 统一聚合 runtimeContext、abort 事件保留与
   );
   const hub = new CapabilityHub().register(browser);
   const session = { sessionId: randomUUID(), directory: tmpdir() };
-  const run = () => ({ session, runId: randomUUID(), signal: new AbortController().signal, active: () => true });
+  const run = () => ({ session, runId: randomUUID(), role: 'home' as const, signal: new AbortController().signal, active: () => true });
 
-  const lines = await hub.collectRuntimeContext(session.sessionId);
+  const lines = await hub.collectRuntimeContext(session.sessionId, 'home');
   assert.deepEqual(lines, ['当前 Chrome 前台标签页：示例页 — https://example.org/a']);
   assert.equal(hub.preservesEventOnAbort({ kind: 'status', text: '普通状态', exitCode: null }), false);
   assert.equal(hub.preservesEventOnAbort({
@@ -606,7 +603,7 @@ test('BrowserCapability 在能力 seam 校验 openedTab 并生成动作摘要', 
   }));
   const run = () => ({
     session: { sessionId: randomUUID(), directory: tmpdir() },
-    runId: randomUUID(), signal: new AbortController().signal, active: () => true,
+    runId: randomUUID(), role: 'home' as const, signal: new AbortController().signal, active: () => true,
   });
   const outcome = await capability.execute(run(), { name: 'click', browserId: 'chrome-1', tabId: 1, ref: 'e9' });
   assert.equal(outcome.error, undefined);
@@ -853,14 +850,14 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
 
     // 2. open_tab tabId 与 click openedTabId 落库；人工介入前补采 1 次；后续 observe(screenshot:true) 后交付不重复抓拍
     mode = 'hitl-then-fresh-observe';
-    const task = lead.createTask({ title: '衍生标签与图证' });
-    lead.sendTaskMessage({ taskId: task.id, text: '百度并点开' });
-    for (let i = 0; i < 100 && lead.getTask(task.id).task.pending.length === 0; i++) {
+    const home = lead.ensureHome();
+    const runningHitl = lead.sendHomeMessage({ text: '百度并点开' });
+    for (let i = 0; i < 100 && lead.getHome()!.home.pending.length === 0; i++) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    const pendingReq = lead.getTask(task.id).task.pending[0]!.request!;
+    const pendingReq = lead.getHome()!.home.pending[0]!.request!;
     assert.equal(captureCalls, 1);
-    const eventsBeforeAnswer = lead.events(task.id);
+    const eventsBeforeAnswer = lead.events(home.id);
     const openEvent = eventsBeforeAnswer.find(e => e.browserAction?.name === 'open_tab');
     assert.equal(openEvent?.browserAction?.tabId, 10);
     const clickEvent = eventsBeforeAnswer.find(e => e.browserAction?.name === 'click');
@@ -868,42 +865,42 @@ test('Workbench 记录 openedTabId/open_tab tabId，在人工介入与交付前�
     const hitlShotEvent = eventsBeforeAnswer.find(e => e.browserAction?.summary.includes('人工介入前自动截图'));
     assert.ok(hitlShotEvent?.browserAction?.screenshot);
     assert.match(await lead.taskScreenshot({
-      taskId: task.id,
-      sessionId: task.primarySessionId,
+      taskId: home.id,
+      sessionId: home.primarySessionId,
       eventId: hitlShotEvent.id,
       path: hitlShotEvent.browserAction.screenshot,
     }), /^data:image\/png;base64,/);
 
     lead.answerTaskRequest({
-      taskId: task.id,
-      sessionId: task.primarySessionId,
+      taskId: home.id,
+      sessionId: home.primarySessionId,
       requestId: pendingReq.requestId,
       answer: { confirmed: true },
     });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    await runningHitl;
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
     assert.equal(captureCalls, 1);
 
     // 3. observe(screenshot:true) 后再 click 变更页面，交付前自动补采 1 张截图
     mode = 'mutate-then-deliver';
-    lead.sendTaskMessage({ taskId: task.id, text: '继续点击' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    await lead.sendHomeMessage({ text: '继续点击' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
     assert.equal(captureCalls, 2);
-    const deliveryShot = lead.events(task.id).find(e => e.browserAction?.summary.includes('交付前自动截图'));
+    const deliveryShot = lead.events(home.id).find(e => e.browserAction?.summary.includes('交付前自动截图'));
     assert.ok(deliveryShot?.browserAction?.screenshot);
     assert.match(await lead.taskScreenshot({
-      taskId: task.id,
-      sessionId: task.primarySessionId,
+      taskId: home.id,
+      sessionId: home.primarySessionId,
       eventId: deliveryShot.id,
       path: deliveryShot.browserAction.screenshot,
     }), /^data:image\/png;base64,/);
 
     // 4. 自动补采抛错时不阻断交付
     mode = 'shot-fails';
-    lead.sendTaskMessage({ taskId: task.id, text: '截图失败兜底' });
-    await lead.wait(task.primarySessionId);
-    assert.equal(lead.getTask(task.id).runs[0]?.status, 'succeeded');
+    await lead.sendHomeMessage({ text: '截图失败兜底' });
+    await lead.wait(home.primarySessionId);
+    assert.equal(lead.getHome()!.runs[0]?.status, 'succeeded');
     assert.equal(captureCalls, 3);
   } finally {
     await lead.shutdown();

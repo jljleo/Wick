@@ -134,7 +134,7 @@ export class PathBoundaryGuard {
     }
   }
 
-  /** Rejects roots so broad that one mistake would expose the whole machine or WALLA's own data. */
+  /** Rejects roots so broad that one mistake would expose the whole machine or Wick's own data. */
   assertGrantableRoot(rawOrCanonicalPath: string): void {
     const path = this.#canonicalizeSync(rawOrCanonicalPath);
     const candidates = new Set([path, resolve(rawOrCanonicalPath)]);

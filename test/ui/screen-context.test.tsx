@@ -5,7 +5,7 @@ import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { ImageContextBar, imageFilesFromDataTransfer } from '../../src/renderer/components/ImageContextBar.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 import type { OpenMainWindowInput } from '../../src/electron/contract.ts';
 
 let uninstall: (() => void) | undefined;
@@ -20,7 +20,7 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-function configure(fake: FakeGoalLeadBridge, supportsImage = true) {
+function configure(fake: FakeWickBridge, supportsImage = true) {
   fake.setAgentState({
     available: true,
     settings: {
@@ -42,7 +42,7 @@ function configure(fake: FakeGoalLeadBridge, supportsImage = true) {
   });
 }
 
-async function mount(fake: FakeGoalLeadBridge, taskId: string | null, bootstrap = true) {
+async function mount(fake: FakeWickBridge, taskId: string | null, bootstrap = true) {
   uninstall = fake.installAsWindowGlobal();
   if (bootstrap) {
     await act(async () => {
@@ -58,7 +58,7 @@ async function mount(fake: FakeGoalLeadBridge, taskId: string | null, bootstrap 
   );
 }
 
-async function mountCompanion(fake: FakeGoalLeadBridge) {
+async function mountCompanion(fake: FakeWickBridge) {
   if (fake.companionState.surface === 'idle') {
     fake.companionState.surface = 'input';
     fake.companionState.drawerOpen = true;
@@ -82,7 +82,7 @@ function fileTransfer(files: File[]): DataTransfer {
   } as unknown as DataTransfer;
 }
 
-function seedBrowser(fake: FakeGoalLeadBridge) {
+function seedBrowser(fake: FakeWickBridge) {
   fake.browserTree.browsers = [{
     browserId: 'browser',
     browserName: 'Chrome',
@@ -99,9 +99,9 @@ function seedBrowser(fake: FakeGoalLeadBridge) {
   }];
 }
 
-describe('WALLA multimodal context', () => {
+describe('Wick multimodal context', () => {
   test('任务 Composer 可截取当前屏并显示图片 Context 芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '看屏任务' });
     await mount(fake, task.id);
@@ -115,7 +115,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('常驻对话与伴侣命令栏复用同一个看屏入口', async () => {
-    const permanentFake = new FakeGoalLeadBridge();
+    const permanentFake = new FakeWickBridge();
     configure(permanentFake);
     await mount(permanentFake, null);
     await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
@@ -129,7 +129,7 @@ describe('WALLA multimodal context', () => {
     unsubscribe = undefined;
     uninstall = undefined;
 
-    const companionFake = new FakeGoalLeadBridge();
+    const companionFake = new FakeWickBridge();
     configure(companionFake);
     await mountCompanion(companionFake);
     await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
@@ -138,7 +138,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('窗口下拉展示缩略图并按 sourceId 捕获指定窗口', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{
       id: 'window-42',
@@ -161,7 +161,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('任务 Composer 粘贴与一次拖入多张图片时不设数量上限', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '多图任务' });
     await mount(fake, task.id);
@@ -183,7 +183,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('图片芯片可放大预览并独立移除', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     seedBrowser(fake);
     const task = fake.seedTask({ title: '混合上下文' });
@@ -204,7 +204,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('目录内模型统一支持看图：粘贴图片直接随消息发送且无设置跳转提示', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '视觉模型任务' });
     await mount(fake, task.id);
@@ -225,7 +225,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('屏幕权限未授权时显示系统设置引导且不阻断文字、浏览器或粘贴图片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     seedBrowser(fake);
     fake.screenPermission = 'denied';
@@ -247,7 +247,7 @@ describe('WALLA multimodal context', () => {
 
   for (const status of ['not-determined', 'unknown'] as const) {
     test(`${status} 状态允许用户主动触发首次捕获和窗口选择`, async () => {
-      const fake = new FakeGoalLeadBridge();
+      const fake = new FakeWickBridge();
       configure(fake);
       fake.screenPermission = status;
       fake.screenWindows = [{ id: 'window-first', name: '首次授权窗口', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
@@ -266,7 +266,7 @@ describe('WALLA multimodal context', () => {
   }
 
   test('系统限制与普通捕获失败使用不同反馈，失败后可以重试', async () => {
-    const restrictedFake = new FakeGoalLeadBridge();
+    const restrictedFake = new FakeWickBridge();
     configure(restrictedFake);
     restrictedFake.screenPermission = 'restricted';
     const restrictedTask = restrictedFake.seedTask({ title: '系统限制' });
@@ -279,7 +279,7 @@ describe('WALLA multimodal context', () => {
     uninstall = undefined; unsubscribe = undefined;
     useAppStore.getState().resetForTest();
 
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '捕获失败' });
     await mount(fake, task.id);
@@ -292,7 +292,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('权限拒绝时选择特定窗口会自动收起空列表并显示系统设置引导', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenPermission = 'denied';
     const task = fake.seedTask({ title: '权限拒绝窗口选择' });
@@ -306,10 +306,10 @@ describe('WALLA multimodal context', () => {
   });
 
   test('常驻对话支持仅图片发送并在成功后清空暂存芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
-    const textarea = await screen.findByLabelText('WALLA 消息');
+    const textarea = await screen.findByLabelText('Wick 消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('常驻图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 常驻图片.png' });
 
@@ -323,7 +323,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('工作台图片响应丢失时按相同图片对账并清理本次芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.submission = 'applied';
     const task = fake.seedTask({ title: '图片响应丢失' });
@@ -343,11 +343,11 @@ describe('WALLA multimodal context', () => {
   });
 
   test('常驻对话仅图片发送可独立归因', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.submission = 'applied';
     await mount(fake, null);
-    const textarea = await screen.findByLabelText('WALLA 消息');
+    const textarea = await screen.findByLabelText('Wick 消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('仅图片对账.png')]) });
     await screen.findByRole('button', { name: '预览图片 仅图片对账.png' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -356,7 +356,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('空 MIME 按扩展名处理图片，DataTransfer files/items 不重复暂存', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '空 MIME 图片' });
     await mount(fake, task.id);
@@ -381,7 +381,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('正常 MIME、错误扩展名与混合文件反馈均走现有图片处理流程', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '混合格式' });
     await mount(fake, task.id);
@@ -406,10 +406,10 @@ describe('WALLA multimodal context', () => {
   });
 
   test('响应丢失后修改正文会发送新正文并复用已创建任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
-    const textarea = await screen.findByLabelText('WALLA 消息');
+    const textarea = await screen.findByLabelText('Wick 消息');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('正文图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 正文图片.png' });
     await userEvent.type(textarea, '第一版正文');
@@ -424,7 +424,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('供应商失败时图片芯片保留，恢复后可重试且成功才清理', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.completeImagesImmediately = false;
     const task = fake.seedTask({ title: '供应商失败保图' });
@@ -446,7 +446,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('图片提交后末尾清理失败时，对账识别 screenAttachments 事件并清除对应芯片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.completeImagesImmediately = false;
     const task = fake.seedTask({ title: '提交后清理失败' });
@@ -466,7 +466,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('指定任务跨窗交接保留 Browser Tab 与多图顺序，并替换旧 Context', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     seedBrowser(fake);
     const task = fake.seedTask({ title: '指定交接任务' });
@@ -518,7 +518,7 @@ describe('WALLA multimodal context', () => {
   });
 
   test('仅图片交接失败保留原草稿，成功后可作为新独立任务发送且不重复交接', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     const old = await fake.stageImageAttachment({
       source: 'paste', label: '目标原图片.png', mimeType: 'image/png', dataBase64: 'AA==',
@@ -571,10 +571,10 @@ describe('WALLA multimodal context', () => {
   });
 
   test('草稿清空后才落地的暂存图不会进入新草稿', async () => {
-    class SlowStageBridge extends FakeGoalLeadBridge {
+    class SlowStageBridge extends FakeWickBridge {
       release!: () => void;
       readonly gate = new Promise<void>(resolve => { this.release = resolve; });
-      override async stageImageAttachment(input: Parameters<FakeGoalLeadBridge['stageImageAttachment']>[0]) {
+      override async stageImageAttachment(input: Parameters<FakeWickBridge['stageImageAttachment']>[0]) {
         await this.gate;
         return super.stageImageAttachment(input);
       }
@@ -592,10 +592,10 @@ describe('WALLA multimodal context', () => {
   });
 
   test('切换输入框后待确认交接作废并拒绝岛内核销', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
-    await userEvent.type(screen.getByLabelText('WALLA 消息'), '已有草稿');
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '已有草稿');
 
     act(() => {
       useAppStore.setState({ companionHandoff: { text: '岛上的草稿', taskId: null, handoffId: 'handoff-expire' } });
@@ -608,11 +608,11 @@ describe('WALLA multimodal context', () => {
   });
 
   test('附件装载期间的新交接不被旧交接覆盖，旧交接回报失败', async () => {
-    class SlowAdoptBridge extends FakeGoalLeadBridge {
+    class SlowAdoptBridge extends FakeWickBridge {
       started = 0;
       releaseAdopt!: () => void;
       private gate = new Promise<void>(resolve => { this.releaseAdopt = resolve; });
-      override async adoptStagedImages(input: Parameters<FakeGoalLeadBridge['adoptStagedImages']>[0]) {
+      override async adoptStagedImages(input: Parameters<FakeWickBridge['adoptStagedImages']>[0]) {
         this.started += 1;
         await this.gate;
         return super.adoptStagedImages(input);
@@ -637,22 +637,22 @@ describe('WALLA multimodal context', () => {
     });
     await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff'))
       .toContainEqual([{ handoffId: 'h-new', ok: true }]));
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('新交接');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('新交接');
 
     await act(async () => { fake.releaseAdopt(); });
     await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff'))
       .toContainEqual([{ handoffId: 'h-old', ok: false }]));
-    expect(screen.getByLabelText('WALLA 消息')).toHaveValue('新交接');
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('新交接');
   });
 
   test('新建任务发送失败后收到新任务交接，重试创建独立新任务', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
     await userEvent.click(screen.getByTestId('create-task'));
     const textarea = await screen.findByLabelText('任务消息');
     await userEvent.type(textarea, '第一次发送');
-    fake.setNextCallError('sendTaskMessage', { code: 'GOALLEAD_409', message: '当前有任务正在执行。' });
+    fake.setNextCallError('sendTaskMessage', { code: 'WICK_409', message: '当前有任务正在执行。' });
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('当前有任务正在执行。'));
@@ -680,11 +680,11 @@ describe('WALLA multimodal context', () => {
   });
 
   test('发送成功返回时不会清掉期间接手的交接草稿', async () => {
-    class SlowSendBridge extends FakeGoalLeadBridge {
+    class SlowSendBridge extends FakeWickBridge {
       sendStarted = 0;
       releaseSend!: () => void;
       private gate = new Promise<void>(resolve => { this.releaseSend = resolve; });
-      override async sendTaskMessage(input: Parameters<FakeGoalLeadBridge['sendTaskMessage']>[0]) {
+      override async sendTaskMessage(input: Parameters<FakeWickBridge['sendTaskMessage']>[0]) {
         this.sendStarted += 1;
         await this.gate;
         return super.sendTaskMessage(input);
@@ -715,10 +715,10 @@ describe('WALLA multimodal context', () => {
   });
 
   test('伴侣图片参与草稿脏标记，仅图片发送失败保图且重试成功清空', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
-    const textarea = screen.getByLabelText('告诉 WALLA 你想做什么');
+    const textarea = screen.getByLabelText('告诉 Wick 你想做什么');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('伴侣图片.png')]) });
     await screen.findByRole('button', { name: '预览图片 伴侣图片.png' });
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
@@ -744,9 +744,9 @@ describe('WALLA multimodal context', () => {
   });
 });
 
-describe('WALLA companion fixed canvas', () => {
+describe('Wick companion fixed canvas', () => {
   test('伴侣窗口列表在固定画布内打开且不改变 OS 窗口尺寸', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
@@ -760,10 +760,10 @@ describe('WALLA companion fixed canvas', () => {
   });
 
   test('伴侣图片预览在固定画布内打开，关闭后保留图片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
-    const textarea = screen.getByLabelText('告诉 WALLA 你想做什么');
+    const textarea = screen.getByLabelText('告诉 Wick 你想做什么');
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('预览大图.png')]) });
     await userEvent.click(await screen.findByRole('button', { name: '预览图片 预览大图.png' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('预览大图.png');
@@ -772,7 +772,7 @@ describe('WALLA companion fixed canvas', () => {
   });
 
   test('内层下拉打开时 Escape 只关闭下拉，不收起伴侣小窗', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
@@ -788,7 +788,7 @@ describe('WALLA companion fixed canvas', () => {
   });
 
   test('伴侣多图与任务目标条不改变固定画布尺寸', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.seedTask({ title: '最近任务' });
     await mountCompanion(fake);
@@ -801,7 +801,7 @@ describe('WALLA companion fixed canvas', () => {
   });
 
   test('看屏报错行可独立关闭且不混入动作按钮行', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     fake.setNextCallError('captureScreen', { message: '屏幕捕获失败，请重试。' });
     const task = fake.seedTask({ title: '看屏报错' });
@@ -816,12 +816,12 @@ describe('WALLA companion fixed canvas', () => {
 });
 
 
-describe('WALLA image context scope isolation', () => {
+describe('Wick image context scope isolation', () => {
   test('常驻对话与新任务草稿的暂存图片相互隔离', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
-    fireEvent.paste(screen.getByLabelText('WALLA 消息'), { clipboardData: fileTransfer([imageFile('常驻图.png')]) });
+    fireEvent.paste(screen.getByLabelText('Wick 消息'), { clipboardData: fileTransfer([imageFile('常驻图.png')]) });
     await screen.findByRole('button', { name: '预览图片 常驻图.png' });
 
     await userEvent.click(screen.getByTestId('create-task'));
@@ -830,15 +830,15 @@ describe('WALLA image context scope isolation', () => {
     fireEvent.paste(draftInput, { clipboardData: fileTransfer([imageFile('草稿图.png')]) });
     await screen.findByRole('button', { name: '预览图片 草稿图.png' });
 
-    await userEvent.click(within(screen.getByLabelText('任务列表')).getByRole('button', { name: 'WALLA · 专属对话' }));
+    await userEvent.click(within(screen.getByLabelText('任务列表')).getByRole('button', { name: 'Wick · 专属对话' }));
     await userEvent.click(await screen.findByRole('button', { name: '预览图片 常驻图.png' }));
     expect(screen.queryByRole('button', { name: '预览图片 草稿图.png' })).not.toBeInTheDocument();
   });
 });
 
-describe('WALLA new-task draft multimodal input', () => {
+describe('Wick new-task draft multimodal input', () => {
   test('新建任务 Composer 支持仅图片发送并携带暂存图片', async () => {
-    const fake = new FakeGoalLeadBridge();
+    const fake = new FakeWickBridge();
     configure(fake);
     await mount(fake, null);
     await userEvent.click(screen.getByTestId('create-task'));
@@ -849,7 +849,7 @@ describe('WALLA new-task draft multimodal input', () => {
     expect(send).toBeEnabled();
     await userEvent.click(send);
     await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: 'WALLA 新任务' });
+    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: 'Wick 新任务' });
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
       text: '', stagedImageIds: [expect.any(String)],
     });
@@ -857,7 +857,7 @@ describe('WALLA new-task draft multimodal input', () => {
 });
 
 test('S09-1：图片条卸载与外部删除都会释放浮层状态，避免锁死岛窗 Esc', async () => {
-  const fake = new FakeGoalLeadBridge(); configure(fake);
+  const fake = new FakeWickBridge(); configure(fake);
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   const staged = { id: crypto.randomUUID(), source: 'paste' as const, label: '截图.png',

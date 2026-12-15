@@ -10,7 +10,8 @@ import {
   type FocusBrowserTabInput,
 } from '../browser/browser-bridge-contract.ts';
 import type { BrowserBridgeServer } from '../browser/browser-bridge.ts';
-import type { GoalLeadApi, RendererDiagnosticEvent } from './contract.ts';
+import { resolveBrowserTargetContext } from '../browser/browser-capability.ts';
+import type { WickApi, RendererDiagnosticEvent } from './contract.ts';
 import { usageFilterSchema } from '../storage/workspace-contract.ts';
 import type { AgentState, PiSettings } from '../pi/pi-contract.ts';
 import type { ConnectionTestResult } from './contract.ts';
@@ -96,12 +97,12 @@ import {
 } from '../mcp/mcp-contract.ts';
 import type { McpIpcPort } from '../mcp/mcp-contract.ts';
 
-type ApiResult<K extends IpcMethod> = Awaited<ReturnType<GoalLeadApi[K]>>;
+type ApiResult<K extends IpcMethod> = Awaited<ReturnType<WickApi[K]>>;
 type IpcWireInput<K extends IpcMethod> =
   K extends 'connectProvider' ? { provider: string; authType: 'api_key' | 'oauth' } :
   K extends 'replyProviderAuth' ? { value: string } :
   K extends 'disconnectProvider' | 'openProviderAuth' ? { provider: string } :
-  Parameters<GoalLeadApi[K]> extends [] ? undefined : Parameters<GoalLeadApi[K]>[0];
+  Parameters<WickApi[K]> extends [] ? undefined : Parameters<WickApi[K]>[0];
 
 /** Per-invocation metadata known at the IPC boundary; never read from request bodies. */
 export type IpcInvokeMeta = { senderIsMain: boolean };
@@ -295,21 +296,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const providerInUse = (provider: string) => {
     const workspace = lead.workspace();
     const tasks = [...workspace.tasks, ...(workspace.home ? [workspace.home] : [])];
-    return tasks.some(task => task.status === 'running'
+    return tasks.some(task => (task.status === 'running' || task.status === 'waiting')
       && task.participants.some(participant => participant.model.provider === provider));
   };
   const resolveBrowserTarget = (target: FocusBrowserTabInput | undefined): BrowserTargetContext | undefined => {
-    if (!target) return undefined;
-    const browser = browserBridge.getTree().browsers.find(item => item.browserId === target.browserId);
-    const tab = browser?.tabs.find(item => item.tabId === target.tabId);
-    if (!browser || !tab) throw new UserError('目标标签页不存在或已关闭。', 404);
-    return {
-      browserId: browser.browserId,
-      browserName: browser.browserName,
-      tabId: tab.tabId,
-      title: tab.title,
-      url: tab.url,
-    };
+    return target ? resolveBrowserTargetContext(browserBridge.getTree(), target) : undefined;
   };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
@@ -353,6 +344,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('sendHomeMessage', z.object({
     text: z.string().max(20000),
     requestId: z.uuid().optional(),
+    target: focusBrowserTabInputSchema.optional(),
     stagedImageIds,
     stagedFileContextIds,
   }).strict().superRefine((input, context) => {
@@ -362,7 +354,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   }), async (input, meta) => {
     void dependencies.voice?.interruptPlayback();
     const surface = meta.senderIsMain ? 'workbench' : 'island_text';
-    return (await requireHome().sendHomeMessage({ ...input, surface })).detail;
+    return (await requireHome().sendHomeMessage({
+      ...input,
+      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+      surface,
+    })).detail;
   });
   register('reassignContinuedTask', z.object({ dispatchId: z.uuid() }).strict(),
     input => requireHome().reassignContinuedTask(input));
@@ -377,7 +373,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     }
     const state = agentRuntime.snapshot();
     if (state.configurationLocked && !state.backgroundRefresh) {
-      throw new UserError('任务、设置或认证进行中，请完成后重试。', 409);
+      throw new UserError('设置或认证进行中，请完成后重试。', 409);
     }
     return lead.createTask(input);
   });
@@ -397,6 +393,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       context.addIssue({ code: 'custom', path: ['text'], message: '消息内容不能为空。' });
     }
   }), async (input, meta) => {
+    if (input.target) {
+      throw new UserError('后台任务不能绑定日常浏览器前台标签页，请在专属对话中直接操作。', 403);
+    }
     void dependencies.voice?.interruptPlayback();
     const surface = meta.senderIsMain ? 'workbench' : 'island_text';
     const auto = await dependencies.autoContext?.apply({ surface, stagedImageIds: input.stagedImageIds });
@@ -404,7 +403,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       ...input,
       stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
       autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
-      target: input.target ? () => resolveBrowserTarget(input.target) : undefined,
+      target: undefined,
     });
   });
   register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
@@ -439,6 +438,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       context.addIssue({ code: 'custom', path: ['text'], message: '介入内容不能为空。' });
     }
   }), input => {
+    if (input.target && !lead.getTask(input.taskId).task.home) {
+      throw new UserError('后台任务不能绑定日常浏览器前台标签页，请在专属对话中直接操作。', 403);
+    }
     void dependencies.voice?.interruptPlayback();
     return lead.interveneTask({
       ...input,

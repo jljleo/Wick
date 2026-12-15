@@ -24,8 +24,8 @@ type WorkerPort = {
 };
 
 const port = process.parentPort as unknown as WorkerPort | undefined;
-const logger = process.env.GOALLEAD_LOG_FILE
-  ? createStructuredLogger({ service: 'voice-worker', destination: process.env.GOALLEAD_LOG_FILE })
+const logger = process.env.WICK_LOG_FILE
+  ? createStructuredLogger({ service: 'voice-worker', destination: process.env.WICK_LOG_FILE })
   : null;
 
 function post(message: VoiceWorkerResponse): void {

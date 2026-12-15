@@ -5,8 +5,8 @@ import './styles/app.css';
 import { applyDocumentTheme } from './lib/bridge.ts';
 import { App } from './App.tsx';
 
-applyDocumentTheme(window.goallead?.initialTheme ?? 'dark', false);
-if (window.goallead?.cspNonce) setNonce(window.goallead.cspNonce);
+applyDocumentTheme(window.wick?.initialTheme ?? 'dark', false);
+if (window.wick?.cspNonce) setNonce(window.wick.cspNonce);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

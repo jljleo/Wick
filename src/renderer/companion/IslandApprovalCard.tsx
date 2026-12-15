@@ -4,9 +4,18 @@ import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { selectPendingInterventions, useAppStore } from '../store/app-store.ts';
+import type { PendingInterventionItem } from '../store/app-store.ts';
 import { IslandOverflowBadge } from './IslandOfferCard.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
+
+function interventionKeyFor(item: PendingInterventionItem, latestRunId?: string | null): string {
+  if (item.kind === 'approval' && item.approvalId) return `${item.taskId}:approval:${item.approvalId}`;
+  if (item.kind === 'input' && item.requestId) return `${item.taskId}:request:${item.requestId}`;
+  if (item.kind === 'plan' && item.planId) return `${item.taskId}:plan:${item.planId}:${item.revision ?? 1}`;
+  if (item.kind === 'needs_review' && latestRunId) return `${item.taskId}:review:${latestRunId}`;
+  return `${item.taskId}:${item.sessionId}:${item.kind}`;
+}
 
 export interface IslandApprovalCardProps {
   onDraftDirtyChange?: (dirty: boolean) => void;
@@ -29,7 +38,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
-  const [pendingIndex, setPendingIndex] = useState(0);
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
   const [error, setError] = useState('');
@@ -41,10 +50,46 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   dirtyCallback.current = onDraftDirtyChange;
 
   const tasks = workspace?.tasks ?? [];
-  const allPending = selectPendingInterventions(tasks, companionState?.homeTaskId ?? null);
-  const currentIndex = allPending.length ? Math.min(pendingIndex, allPending.length - 1) : 0;
+  const projectedApprovals = companionState?.projection?.groupedQueue.approvals ?? [];
+  const home = workspace?.home ?? null;
+  const includeHome = Boolean(home && projectedApprovals.some(card => card.taskId === home.id));
+  const candidateTasks = includeHome && home ? [...tasks, home] : tasks;
+  const taskById = new Map(candidateTasks.map(item => [item.id, item]));
+  const keyFor = (item: PendingInterventionItem) => interventionKeyFor(item, taskById.get(item.taskId)?.latestRun?.id);
+  const basePending = [
+    ...selectPendingInterventions(tasks, companionState?.homeTaskId ?? null),
+    ...(includeHome && home ? selectPendingInterventions([home], null) : []),
+  ];
+  const projectedRank = new Map(projectedApprovals.map((card, index) => [card.interventionKey, index]));
+  const allPending = projectedApprovals.length
+    ? [...basePending].sort((left, right) => {
+      const leftRank = projectedRank.get(keyFor(left));
+      const rightRank = projectedRank.get(keyFor(right));
+      if (leftRank !== undefined && rightRank !== undefined) return leftRank - rightRank;
+      if (leftRank !== undefined) return -1;
+      if (rightRank !== undefined) return 1;
+      return 0;
+    })
+    : basePending;
+  const hostFocusKey = companionState?.projection?.focusCard?.kind === 'approval'
+    ? companionState.projection.focusCard.interventionKey
+    : null;
+  const resolvedIndex = (() => {
+    if (!allPending.length) return 0;
+    if (focusedKey) {
+      const pinned = allPending.findIndex(item => keyFor(item) === focusedKey);
+      if (pinned >= 0) return pinned;
+    }
+    if (hostFocusKey) {
+      const fromHost = allPending.findIndex(item => keyFor(item) === hostFocusKey);
+      if (fromHost >= 0) return fromHost;
+    }
+    return 0;
+  })();
+  const currentIndex = resolvedIndex;
   const pending = allPending[currentIndex];
-  const task = tasks.find(item => item.id === pending?.taskId);
+  const activeKey = pending ? keyFor(pending) : null;
+  const task = candidateTasks.find(item => item.id === pending?.taskId);
   const request = pending?.kind === 'input'
     ? task?.pending.find(item => item.sessionId === pending.sessionId && item.request?.requestId === pending.requestId)?.request
     : undefined;
@@ -53,9 +98,12 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const answers = requestKey ? answersMap[requestKey] ?? {} : {};
   const draftsDirty = Boolean(answer.trim())
     || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
-  const pendingKey = pending
-    ? `${pending.taskId}:${pending.sessionId}:${pending.requestId ?? pending.planId ?? pending.kind}`
-    : '';
+  const pendingKey = activeKey ?? '';
+
+  // Anti-hijack: lock focus onto the currently displayed card so newly arriving approvals never swap under the cursor.
+  useEffect(() => {
+    if (activeKey !== focusedKey) setFocusedKey(activeKey);
+  }, [activeKey, focusedKey]);
   const grantScopes = pending?.kind === 'approval' ? pending.grantScopeOptions ?? [] : [];
   const showGrantScope = grantScopes.includes('task') && grantScopes.includes('persistent');
   const selectedGrantScope = grantScopes.includes(grantScope) ? grantScope : grantScopes[0];
@@ -182,7 +230,10 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
                 type="button"
                 className="island-queue-button"
                 aria-label="上一条待处理"
-                onClick={() => setPendingIndex(current => (current - 1 + allPending.length) % allPending.length)}
+                onClick={() => {
+                  const next = allPending[(currentIndex - 1 + allPending.length) % allPending.length];
+                  if (next) setFocusedKey(keyFor(next));
+                }}
               >
                 <ChevronLeft size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>
@@ -191,7 +242,10 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
                 type="button"
                 className="island-queue-button"
                 aria-label="下一条待处理"
-                onClick={() => setPendingIndex(current => (current + 1) % allPending.length)}
+                onClick={() => {
+                  const next = allPending[(currentIndex + 1) % allPending.length];
+                  if (next) setFocusedKey(keyFor(next));
+                }}
               >
                 <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>

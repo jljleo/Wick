@@ -281,7 +281,7 @@ export function BrowserSection() {
       </section>
 
       <p className="settings-note m-0 text-[12px] text-[var(--text-muted)]">
-        暂停、停止、归档、删除任务或退出 WALLA 时，不会关闭你的浏览器或已有标签页。
+        暂停、停止、归档、删除任务或退出 Wick 时，不会关闭你的浏览器或已有标签页。
       </p>
     </section>
   );

@@ -1,17 +1,17 @@
 ---
 name: verify
-description: "Verify WALLA, the local-first Electron desktop assistant (dual window: companion island + workbench), by driving the real app through the repo's isolated Playwright/Electron smoke harness and capturing dark/light screenshots. Use when proving WALLA UI behavior, checking a feature before code-review or PR, or capturing review evidence."
+description: "Verify Wick, the local-first Electron desktop assistant (dual window: companion island + workbench), by driving the real app through the repo's isolated Playwright/Electron smoke harness and capturing dark/light screenshots. Use when proving Wick UI behavior, checking a feature before code-review or PR, or capturing review evidence."
 ---
 
-# Verify WALLA
+# Verify Wick
 
-Drive the real built WALLA Electron app (workbench main window + companion island) in an isolated temp profile via `scripts/ui-smoke.mjs` (`npm run smoke:ui`) and capture dark/light screenshot proof.
+Drive the real built Wick Electron app (workbench main window + companion island) in an isolated temp profile via `scripts/ui-smoke.mjs` (`npm run smoke:ui`) and capture dark/light screenshot proof.
 
 Before driving, read [features/README.md](features/README.md) (baseline preconditions, driving conventions, proof/skip reporting), then the matching feature file.
 
 ## Launch
 
-Preconditions: Node.js `>= 24.0.0`, `node_modules/` installed, and a fresh build (`dist/electron/main.mjs` + `dist/native/walla-helper`):
+Preconditions: Node.js `>= 24.0.0`, `node_modules/` installed, and a fresh build (`dist/electron/main.mjs` + `dist/native/wick-helper`):
 
 ```sh
 npm run build
@@ -24,14 +24,14 @@ RUN_ID=$(date +%Y%m%d-%H%M%S)
 npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID
 ```
 
-The harness (`scripts/ui-smoke.mjs`) creates a disposable `walla-smoke-work-*` temp profile with fixture auth, ephemeral bridge port, and deterministic voice/desktop mocks, asserts both windows + `[data-testid=create-task]` + `surface === 'idle'` readiness before driving, and tears down both Electron and the temp profile in `finally`. Run **serially** on macOS (concurrent real Electron windows steal focus).
+The harness (`scripts/ui-smoke.mjs`) creates a disposable `wick-smoke-work-*` temp profile with fixture auth, ephemeral bridge port, and deterministic voice/desktop mocks, asserts both windows + `[data-testid=create-task]` + `surface === 'idle'` readiness before driving, and tears down both Electron and the temp profile in `finally`. Run **serially** on macOS (concurrent real Electron windows steal focus).
 
 ## Doctor
 
 Two read-only checks, run in this order:
 
 1. **Host health:** `npm run doctor` — redacted, read-only diagnosis of the host profile (profile data files, native helper health, desktop/speech permission probes, voice model/worker log warnings). It answers “is this machine/profile worth driving?” It does not launch any UI. Inspect its text output (resolved profile path/source, Pi SDK versions, git hooks path, native-helper readiness, permission states, redacted recent warnings); it can exit 0 while still reporting degraded items (e.g. a swiftc/module-map conflict with a ready binary, or denied desktop permissions), so read the lines rather than trusting the exit code. A `skipped`/degraded native-helper section on non-macOS is expected, not a failure.
-2. **Instance readiness:** the build artifacts exist (`dist/electron/main.mjs`, and `dist/native/walla-helper` for any desktop-control journey), and the harness readiness asserts in Launch passed. A doctor pass with a stale or missing build is not a go signal.
+2. **Instance readiness:** the build artifacts exist (`dist/electron/main.mjs`, and `dist/native/wick-helper` for any desktop-control journey), and the harness readiness asserts in Launch passed. A doctor pass with a stale or missing build is not a go signal.
 
 Run `npm run doctor` first whenever anything looks off (helper missing, permissions denied, stale build).
 
@@ -52,8 +52,8 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 
 ## Cleanup
 
-- Confirm the screenshots under `work/verify-evidence/` survived harness teardown and no `walla-smoke-work-*` temp dir remains before re-running.
-- Never kill by process name (`pkill -f electron`, `killall WALLA` can terminate the user's own app). If a shell-killed run strands a process, terminate only the PID whose command line contains your run's `walla-smoke-work-*` path.
+- Confirm the screenshots under `work/verify-evidence/` survived harness teardown and no `wick-smoke-work-*` temp dir remains before re-running.
+- Never kill by process name (`pkill -f electron`, `killall Wick` can terminate the user's own app). If a shell-killed run strands a process, terminate only the PID whose command line contains your run's `wick-smoke-work-*` path.
 - Keep evidence until the user asks to delete it or its findings are recorded in the PR/commit evidence.
 
 ## Related harnesses

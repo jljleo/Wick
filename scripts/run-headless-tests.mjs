@@ -44,7 +44,7 @@ async function ensureFreshElectronBuild() {
     process.exit(1);
   }
   if (process.platform === 'darwin') {
-    const helperPath = join(process.cwd(), 'dist/native/walla-helper');
+    const helperPath = join(process.cwd(), 'dist/native/wick-helper');
     const helperDir = join(process.cwd(), 'native/macos-helper');
     try {
       const [helperStat, latestHelperSrc] = await Promise.all([
@@ -52,11 +52,11 @@ async function ensureFreshElectronBuild() {
         latestSourceMtime(helperDir),
       ]);
       if (helperStat.mtimeMs + 1000 < latestHelperSrc.mtime) {
-        console.error(`Built helper "dist/native/walla-helper" is older than "${latestHelperSrc.file}". Run "npm run build" before "npm run test:headless".`);
+        console.error(`Built helper "dist/native/wick-helper" is older than "${latestHelperSrc.file}". Run "npm run build" before "npm run test:headless".`);
         process.exit(1);
       }
     } catch {
-      console.error('Missing built helper "dist/native/walla-helper". Run "npm run build" before "npm run test:headless".');
+      console.error('Missing built helper "dist/native/wick-helper". Run "npm run build" before "npm run test:headless".');
       process.exit(1);
     }
   }

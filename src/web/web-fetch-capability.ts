@@ -444,7 +444,7 @@ export class WebFetchCapability implements CapabilityAdapter {
           redirect: 'manual',
           signal: controller.signal,
           headers: {
-            'user-agent': 'WALLA/0.1 (read-only web fetch)',
+            'user-agent': 'Wick/0.1 (read-only web fetch)',
             accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,text/plain;q=0.7,*/*;q=0.1',
             'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
           },

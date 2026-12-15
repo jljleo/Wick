@@ -9,18 +9,21 @@ const PROFILE_DATA_FILES = [
   join('data', 'bridge.json'),
 ] as const;
 
-/** Return true when a userData directory holds persisted WALLA/GoalLead user data. */
+/** Return true when a userData directory holds persisted Wick/WALLA/GoalLead user data. */
 export function hasProfileData(directory: string): boolean {
   return PROFILE_DATA_FILES.some(relativePath => existsSync(join(directory, relativePath)));
 }
 
 /**
- * Select the legacy GoalLead profile directory when upgrading users already have
- * persisted data there and the new WALLA directory contains no data yet.
+ * Three-tier in-place profile fallback (`Wick ← WALLA ← GoalLead`): when `Wick`
+ * has no persisted data yet, keep using the newest legacy profile (`WALLA`, then
+ * `GoalLead`) in place without copying or deleting user files.
  */
 export function resolveLegacyUserDataDir(appDataDir: string): string | null {
-  const legacyDir = join(appDataDir, 'GoalLead');
-  const wallaDir = join(appDataDir, 'WALLA');
-  if (hasProfileData(legacyDir) && !hasProfileData(wallaDir)) return legacyDir;
+  if (hasProfileData(join(appDataDir, 'Wick'))) return null;
+  for (const legacyName of ['WALLA', 'GoalLead'] as const) {
+    const candidate = join(appDataDir, legacyName);
+    if (hasProfileData(candidate)) return candidate;
+  }
   return null;
 }

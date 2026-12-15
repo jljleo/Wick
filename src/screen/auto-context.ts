@@ -36,7 +36,7 @@ export type AutoContextFrame = {
 export type AutoContextDeps = {
   preferences: { load(): Promise<Pick<ScreenSettings, 'autoContextEnabled'>> };
   desktop: DesktopOsPort | null;
-  /** Our own pid, so a summon that lands on WALLA never becomes the capture target. */
+  /** Our own pid, so a summon that lands on Wick never becomes the capture target. */
   selfPid: number;
   captureFrame(input: { excludePid: number }): Promise<AutoContextFrame>;
 };
@@ -70,7 +70,7 @@ export class AutoContextCoordinator {
     this.#deps = deps;
   }
 
-  /** Zero pixels on summon: only the identity of the last non-WALLA frontmost window is kept. */
+  /** Zero pixels on summon: only the identity of the last non-Wick frontmost window is kept. */
   async noteSummonTarget(): Promise<CapturedTargetRef | null> {
     const desktop = this.#deps.desktop;
     if (!desktop) return null;

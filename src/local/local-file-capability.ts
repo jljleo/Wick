@@ -37,6 +37,7 @@ import {
   type StagedFileContextView,
 } from './local-contract.ts';
 import { PathBoundaryGuard } from './path-boundary.ts';
+import { PathPrefixLockManager, type PathLockManager, type PathLockRequest } from './path-lock.ts';
 import type { LocalCapabilitiesPreferences } from './local-preferences.ts';
 
 type StagedEntry = {
@@ -110,6 +111,7 @@ export interface LocalFileCapabilityOptions {
   dataDirectory: string;
   guard?: PathBoundaryGuard;
   preferences?: LocalCapabilitiesPreferences;
+  pathLocks?: PathLockManager;
   stagedTtlMs?: number;
   /** OS Trash port; `fs_trash` fails closed when it is absent. Never replaced with rm/unlink. */
   trashItem?: (path: string) => Promise<void>;
@@ -125,6 +127,7 @@ export class LocalFileCapability implements CapabilityAdapter {
   readonly id = LOCAL_FILES_CAPABILITY_ID;
   readonly guard: PathBoundaryGuard;
   readonly preferences: LocalCapabilitiesPreferences | null;
+  readonly pathLocks: PathLockManager;
   readonly #dataDirectory: string;
   readonly #staged = new Map<string, StagedEntry>();
   readonly #runEvents = new Map<string, { sessionId: string; event: AgentEvent }>();
@@ -132,8 +135,6 @@ export class LocalFileCapability implements CapabilityAdapter {
   readonly #taskGrants = new Map<string, Set<string>>();
   /** File Context ids explicitly attached to a Task Run; commands may read only these. */
   readonly #taskContexts = new Map<string, Set<string>>();
-  /** Per-canonical-path write locks; released on throw so one failure cannot wedge a path. */
-  readonly #writeLocks = new Map<string, Promise<void>>();
   readonly #stagedTtlMs: number;
   readonly #trashItem: ((path: string) => Promise<void>) | null;
   #approvalHandler: ApprovalHandler | null = null;
@@ -144,6 +145,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.#dataDirectory = input.dataDirectory;
     this.guard = input.guard ?? new PathBoundaryGuard({ dataDirectory: input.dataDirectory });
     this.preferences = input.preferences ?? null;
+    this.pathLocks = input.pathLocks ?? new PathPrefixLockManager();
     this.#stagedTtlMs = input.stagedTtlMs ?? defaultStagedTtlMs;
     this.#trashItem = input.trashItem ?? null;
     if (this.#stagedTtlMs > 0) {
@@ -323,18 +325,13 @@ export class LocalFileCapability implements CapabilityAdapter {
     return { artifactDir, writableGrants, readableContexts };
   }
 
-  /** Serialises mutations of one canonical path; separate paths stay concurrent. */
-  withPathWriteLock<T>(canonicalPath: string, fn: () => Promise<T>): Promise<T> {
-    const key = this.guard.canonicalizeTarget(canonicalPath).then(target => target.canonicalPath);
-    return key.then(path => {
-      const previous = this.#writeLocks.get(path) ?? Promise.resolve();
-      const run = previous.catch(() => {}).then(fn);
-      const tail = run.then(() => {}, () => {});
-      this.#writeLocks.set(path, tail);
-      return run.finally(() => {
-        if (this.#writeLocks.get(path) === tail) this.#writeLocks.delete(path);
-      });
-    });
+  /** Serialises mutations on a canonical path prefix via the shared PathLockManager. */
+  withPathWriteLock<T>(
+    canonicalPath: string,
+    fn: () => Promise<T>,
+    options?: { signal?: AbortSignal },
+  ): Promise<T> {
+    return this.pathLocks.acquire([{ path: canonicalPath, mode: 'write' }], fn, options);
   }
 
   /** One-click restore of the first-overwrite snapshot, re-validating ownership and boundaries. */
@@ -392,7 +389,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       throw new UserError('该路径不在当前任务的产物或有效授权目录内。', 403);
     }
     if (insideArtifacts) return canonical.canonicalPath;
-    // Settings page reveal: any path inside a long-lived Folder Grant is managed by WALLA, but the
+    // Settings page reveal: any path inside a long-lived Folder Grant is managed by Wick, but the
     // stored list is re-validated exactly like the write boundary so hand-edited entries are inert.
     const persistent = this.preferences ? (await this.preferences.load()).folderGrants.map(grant => grant.path) : [];
     const roots = await this.#sanitizeGrantRoots(persistent);
@@ -531,7 +528,6 @@ export class LocalFileCapability implements CapabilityAdapter {
     this.#runEvents.clear();
     this.#taskGrants.clear();
     this.#taskContexts.clear();
-    this.#writeLocks.clear();
     this.#approvalHandler = null;
   }
 
@@ -668,7 +664,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       detailLines: [
         `目标文件：${target.slice(0, 300)}`,
         `授权目录：${directory.canonicalPath.slice(0, 300)}`,
-        '仅本次任务：任务结束或 WALLA 重启后自动失效。',
+        '仅本次任务：任务结束或 Wick 重启后自动失效。',
         '长期授权：写入设置页的授权列表，可随时撤销。',
       ],
       grantScopeOptions: ['task', 'persistent'],
@@ -775,17 +771,23 @@ export class LocalFileCapability implements CapabilityAdapter {
       : run.role === 'task'
         ? [await this.#artifactRoot(run, true)]
         : this.#contextEntries(run).map(entry => entry.canonicalPath);
-    for (const root of roots) {
-      const info = await lstat(root).catch(() => null);
-      if (!info) continue;
-      if (!info.isDirectory()) {
-        push(root, 'file', info.size);
-        continue;
-      }
-      await this.#walk(root, depth, push, () => { truncated = true; });
-    }
-    entries.sort((left, right) => left.path.localeCompare(right.path));
-    return { event: null, data: { entries, truncated } };
+    return this.pathLocks.acquire(
+      roots.map(path => ({ path, mode: 'read' as const })),
+      async () => {
+        for (const root of roots) {
+          const info = await lstat(root).catch(() => null);
+          if (!info) continue;
+          if (!info.isDirectory()) {
+            push(root, 'file', info.size);
+            continue;
+          }
+          await this.#walk(root, depth, push, () => { truncated = true; });
+        }
+        entries.sort((left, right) => left.path.localeCompare(right.path));
+        return { event: null, data: { entries, truncated } };
+      },
+      { signal: run.signal },
+    );
   }
 
   async #walk(
@@ -820,52 +822,54 @@ export class LocalFileCapability implements CapabilityAdapter {
 
   async #read(run: CapabilityRun, request: { path: string; offsetLine?: number; limitLines?: number }): Promise<CapabilityOutcome> {
     const path = await this.#resolveReadPath(run, request.path);
-    const info = await stat(path).catch(() => null);
-    if (!info) throw new UserError('本地文件不存在或不可读取。', 404);
-    if (info.isDirectory()) throw new UserError('该路径是目录，请使用 fs_list。', 400);
-    if (!info.isFile()) throw new UserError('该路径不是普通文件。', 403);
-    const mimeGuess = mimeGuessFor(path);
-    const binaryMeta = (): CapabilityOutcome => ({
-      event: null,
-      data: {
-        kind: 'binary', path, sizeBytes: info.size, mimeGuess,
-        summary: mimeGuess
-          ? `二进制文件（${mimeGuess}），共 ${info.size} 字节，未读取内容。`
-          : `二进制文件，共 ${info.size} 字节，未读取内容。`,
-      },
-    });
-    if (mimeGuess) return binaryMeta();
-    const handle = await open(path, 'r');
-    let bytes: Buffer;
-    try {
-      const length = Math.min(info.size, MAX_READ_BYTES + 1);
-      bytes = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(bytes, 0, length, 0);
-      bytes = bytes.subarray(0, bytesRead);
-    } finally {
-      await handle.close();
-    }
-    if (looksBinary(bytes)) return binaryMeta();
-    const limited = bytes.subarray(0, MAX_READ_BYTES);
-    const text = limited.toString('utf8');
-    const allLines = text.split('\n');
-    const offsetLine = request.offsetLine ?? 1;
-    if (offsetLine > allLines.length) {
-      throw new UserError('分页起始行超出单次读取窗口，请缩小偏移量。', 400);
-    }
-    const limitLines = Math.min(request.limitLines ?? MAX_READ_LINES, MAX_READ_LINES);
-    const selected = allLines.slice(offsetLine - 1, offsetLine - 1 + limitLines);
-    return {
-      event: null,
-      data: {
-        kind: 'text', path, content: selected.join('\n'),
-        offsetLine, lines: selected.length,
-        linesInWindow: allLines.length,
-        totalBytes: info.size,
-        truncatedLines: offsetLine - 1 + selected.length < allLines.length,
-        truncatedBytes: info.size > MAX_READ_BYTES,
-      },
-    };
+    return this.pathLocks.acquire([{ path, mode: 'read' }], async () => {
+      const info = await stat(path).catch(() => null);
+      if (!info) throw new UserError('本地文件不存在或不可读取。', 404);
+      if (info.isDirectory()) throw new UserError('该路径是目录，请使用 fs_list。', 400);
+      if (!info.isFile()) throw new UserError('该路径不是普通文件。', 403);
+      const mimeGuess = mimeGuessFor(path);
+      const binaryMeta = (): CapabilityOutcome => ({
+        event: null,
+        data: {
+          kind: 'binary', path, sizeBytes: info.size, mimeGuess,
+          summary: mimeGuess
+            ? `二进制文件（${mimeGuess}），共 ${info.size} 字节，未读取内容。`
+            : `二进制文件，共 ${info.size} 字节，未读取内容。`,
+        },
+      });
+      if (mimeGuess) return binaryMeta();
+      const handle = await open(path, 'r');
+      let bytes: Buffer;
+      try {
+        const length = Math.min(info.size, MAX_READ_BYTES + 1);
+        bytes = Buffer.alloc(length);
+        const { bytesRead } = await handle.read(bytes, 0, length, 0);
+        bytes = bytes.subarray(0, bytesRead);
+      } finally {
+        await handle.close();
+      }
+      if (looksBinary(bytes)) return binaryMeta();
+      const limited = bytes.subarray(0, MAX_READ_BYTES);
+      const text = limited.toString('utf8');
+      const allLines = text.split('\n');
+      const offsetLine = request.offsetLine ?? 1;
+      if (offsetLine > allLines.length) {
+        throw new UserError('分页起始行超出单次读取窗口，请缩小偏移量。', 400);
+      }
+      const limitLines = Math.min(request.limitLines ?? MAX_READ_LINES, MAX_READ_LINES);
+      const selected = allLines.slice(offsetLine - 1, offsetLine - 1 + limitLines);
+      return {
+        event: null,
+        data: {
+          kind: 'text', path, content: selected.join('\n'),
+          offsetLine, lines: selected.length,
+          linesInWindow: allLines.length,
+          totalBytes: info.size,
+          truncatedLines: offsetLine - 1 + selected.length < allLines.length,
+          truncatedBytes: info.size > MAX_READ_BYTES,
+        },
+      };
+    }, { signal: run.signal });
   }
 
   async #search(run: CapabilityRun, request: { query: string; path?: string; maxResults?: number }): Promise<CapabilityOutcome> {
@@ -903,22 +907,32 @@ export class LocalFileCapability implements CapabilityAdapter {
         matches.push({ path, line: index + 1, text: line.slice(0, 500) });
       }
     };
-    if (request.path) await scan(await this.#resolveReadPath(run, request.path), MAX_SEARCH_DEPTH);
-    else if (run.role === 'task') {
-      await scan(await this.#artifactRoot(run, true), MAX_SEARCH_DEPTH);
-      for (const entry of this.#contextEntries(run)) await scan(entry.canonicalPath, MAX_SEARCH_DEPTH);
-    } else for (const entry of this.#contextEntries(run)) await scan(entry.canonicalPath, MAX_SEARCH_DEPTH);
-    return { event: null, data: { matches, truncated, query: request.query } };
+    const roots = request.path
+      ? [await this.#resolveReadPath(run, request.path)]
+      : run.role === 'task'
+        ? [await this.#artifactRoot(run, true), ...this.#contextEntries(run).map(entry => entry.canonicalPath)]
+        : this.#contextEntries(run).map(entry => entry.canonicalPath);
+    return this.pathLocks.acquire(
+      roots.map(path => ({ path, mode: 'read' as const })),
+      async () => {
+        for (const root of roots) await scan(root, MAX_SEARCH_DEPTH);
+        return { event: null, data: { matches, truncated, query: request.query } };
+      },
+      { signal: run.signal },
+    );
   }
 
   async #write(run: CapabilityRun, request: { path: string; content: string; overwrite?: boolean }): Promise<CapabilityOutcome> {
     const target = await this.#resolveWriteTarget(run, request.path);
-    const existing = await lstat(target.path).catch(() => null);
-    if (existing?.isDirectory()) throw new UserError('目标路径是目录，不能写入文件。', 400);
-    if (existing && request.overwrite === false) throw new UserError('目标文件已存在。', 409);
+    const preExisting = await lstat(target.path).catch(() => null);
+    if (preExisting?.isDirectory()) throw new UserError('目标路径是目录，不能写入文件。', 400);
+    if (preExisting && request.overwrite === false) throw new UserError('目标文件已存在。', 409);
     const bytes = Buffer.byteLength(request.content, 'utf8');
-    return this.withPathWriteLock(target.path, async () => {
-      const backup = await this.#prepareOverwrite(run, target);
+    return this.#withWriteLockAndOverwriteApproval(run, [{ path: target.path, mode: 'write' }], target, async largeFileApproved => {
+      const existing = await lstat(target.path).catch(() => null);
+      if (existing?.isDirectory()) throw new UserError('目标路径是目录，不能写入文件。', 400);
+      if (existing && request.overwrite === false) throw new UserError('目标文件已存在。', 409);
+      const backup = await this.#prepareOverwrite(run, target, existing, largeFileApproved);
       await mkdir(dirname(target.path), { recursive: true, mode: 0o700 });
       await this.#revalidate(target);
       await writeFile(target.path, request.content, { mode: 0o600 });
@@ -937,7 +951,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     const initial = await stat(target.path).catch(() => null);
     if (!initial?.isFile()) throw new UserError('要编辑的本地文件不存在。', 404);
     if (initial.size > MAX_READ_BYTES * 4) throw new UserError('要编辑的文件过大，请拆分后再试。', 413);
-    return this.withPathWriteLock(target.path, async () => {
+    return this.#withWriteLockAndOverwriteApproval(run, [{ path: target.path, mode: 'write' }], target, async largeFileApproved => {
       const info = await stat(target.path).catch(() => null);
       if (!info?.isFile()) throw new UserError('要编辑的本地文件不存在。', 404);
       const bytes = await readFile(target.path);
@@ -947,7 +961,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       const next = request.replaceAll
         ? text.split(request.oldText).join(request.newText)
         : text.replace(request.oldText, request.newText);
-      const backup = await this.#prepareOverwrite(run, target, info);
+      const backup = await this.#prepareOverwrite(run, target, info, largeFileApproved);
       await this.#revalidate(target);
       await writeFile(target.path, next, { mode: 0o600 });
       const replacements = request.replaceAll ? text.split(request.oldText).length - 1 : 1;
@@ -964,31 +978,37 @@ export class LocalFileCapability implements CapabilityAdapter {
   async #move(run: CapabilityRun, request: { from: string; to: string }): Promise<CapabilityOutcome> {
     const from = await this.#resolveWriteTarget(run, request.from);
     const to = await this.#resolveWriteTarget(run, request.to);
-    const info = await lstat(from.path).catch(() => null);
-    if (!info) throw new UserError('要移动的本地文件不存在。', 404);
+    const preInfo = await lstat(from.path).catch(() => null);
+    if (!preInfo) throw new UserError('要移动的本地文件不存在。', 404);
     if (await lstat(to.path).then(() => true).catch(() => false)) {
       throw new UserError('目标路径已存在。', 409);
     }
-    // Lock both canonical paths in a stable order so opposite moves cannot deadlock.
-    const [first, second] = from.path <= to.path ? [from.path, to.path] : [to.path, from.path];
-    return this.withPathWriteLock(first, () => this.withPathWriteLock(second, async () => {
-      if (await lstat(to.path).then(() => true).catch(() => false)) {
-        throw new UserError('目标路径已存在。', 409);
-      }
-      const backup = from.scope === 'grant' && info.isFile()
-        ? await this.#prepareOverwrite(run, from, info)
-        : {};
-      await mkdir(dirname(to.path), { recursive: true, mode: 0o700 });
-      await this.#revalidate(to);
-      await rename(from.path, to.path);
-      const display = this.#displayPath(to);
-      return {
-        event: this.#actionEvent(to, 'move', `已移动本地文件到 ${display}。`, {
-          sizeBytes: info.size, ...backup,
-        }),
-        data: { path: display, scope: to.scope, ...backup },
-      };
-    }));
+    const backupTarget = from.scope === 'grant' && preInfo.isFile() ? from : null;
+    return this.#withWriteLockAndOverwriteApproval(
+      run,
+      [{ path: from.path, mode: 'write' }, { path: to.path, mode: 'write' }],
+      backupTarget,
+      async largeFileApproved => {
+        const info = await lstat(from.path).catch(() => null);
+        if (!info) throw new UserError('要移动的本地文件不存在。', 404);
+        if (await lstat(to.path).then(() => true).catch(() => false)) {
+          throw new UserError('目标路径已存在。', 409);
+        }
+        const backup = from.scope === 'grant' && info.isFile()
+          ? await this.#prepareOverwrite(run, from, info, largeFileApproved)
+          : {};
+        await mkdir(dirname(to.path), { recursive: true, mode: 0o700 });
+        await this.#revalidate(to);
+        await rename(from.path, to.path);
+        const display = this.#displayPath(to);
+        return {
+          event: this.#actionEvent(to, 'move', `已移动本地文件到 ${display}。`, {
+            sizeBytes: info.size, ...backup,
+          }),
+          data: { path: display, scope: to.scope, ...backup },
+        };
+      },
+    );
   }
 
   async #trash(run: CapabilityRun, raw: string): Promise<CapabilityOutcome> {
@@ -1027,14 +1047,68 @@ export class LocalFileCapability implements CapabilityAdapter {
         }),
         data: { path: display, trashed: true, scope: current.scope },
       };
-    });
+    }, { signal: run.signal });
   }
 
-  /** First-overwrite snapshot; files above the limit degrade to a per-action Approval instead. */
+  async #approveLargeOverwrite(run: CapabilityRun, path: string, sizeBytes: number): Promise<void> {
+    const decision = await this.#approval(run, {
+      actionSummary: `覆写超过 50 MiB 的文件 ${labelFor(path)}`,
+      targetApp: '访达',
+      riskReason: '该文件超过自动备份阈值，覆写后无法一键恢复。',
+      detailLines: [
+        `目标文件：${path.slice(0, 300)}`,
+        `文件大小：${sizeBytes} 字节`,
+        '文件超过 50 MiB，无法自动备份，覆写不可一键恢复。',
+      ],
+    });
+    if (!decision.approved) throw new UserError('已拒绝本次覆写，原文件未改动。', 403);
+  }
+
+  /**
+   * Acquires path write locks while guaranteeing human approval for >50 MiB overwrites
+   * never executes while holding any path lock (even if another writer grows the file mid-race).
+   */
+  async #withWriteLockAndOverwriteApproval<T>(
+    run: CapabilityRun,
+    requests: readonly PathLockRequest[],
+    backupTarget: WriteTarget | null,
+    fn: (largeFileApproved: boolean) => Promise<T>,
+  ): Promise<T> {
+    let largeFileApproved = false;
+    while (true) {
+      if (backupTarget && backupTarget.scope === 'grant' && !largeFileApproved) {
+        const preInfo = await lstat(backupTarget.path).catch(() => null);
+        if (preInfo?.isFile() && preInfo.size > MAX_AUTO_BACKUP_BYTES) {
+          await this.#approveLargeOverwrite(run, backupTarget.path, preInfo.size);
+          largeFileApproved = true;
+        }
+      }
+      let needsLargeApprovalSize: number | null = null;
+      const result = await this.pathLocks.acquire(requests, async () => {
+        if (backupTarget && backupTarget.scope === 'grant' && !largeFileApproved) {
+          const current = await lstat(backupTarget.path).catch(() => null);
+          if (current?.isFile() && current.size > MAX_AUTO_BACKUP_BYTES) {
+            needsLargeApprovalSize = current.size;
+            return null;
+          }
+        }
+        return fn(largeFileApproved);
+      }, { signal: run.signal });
+      if (needsLargeApprovalSize !== null && backupTarget) {
+        await this.#approveLargeOverwrite(run, backupTarget.path, needsLargeApprovalSize);
+        largeFileApproved = true;
+        continue;
+      }
+      return result as T;
+    }
+  }
+
+  /** First-overwrite snapshot; files above the limit were pre-approved outside the path lock. */
   async #prepareOverwrite(
     run: CapabilityRun,
     target: WriteTarget,
     info: Stats | null = null,
+    largeFileApproved = false,
   ): Promise<{ backupId?: string }> {
     const taskId = this.#requireTaskId(run);
     const current = info ?? await lstat(target.path).catch(() => null);
@@ -1044,17 +1118,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       return existing ? { backupId: existing.backupId } : {};
     }
     if (current.size > MAX_AUTO_BACKUP_BYTES) {
-      const decision = await this.#approval(run, {
-        actionSummary: `覆写超过 50 MiB 的文件 ${labelFor(target.path)}`,
-        targetApp: '访达',
-        riskReason: '该文件超过自动备份阈值，覆写后无法一键恢复。',
-        detailLines: [
-          `目标文件：${target.path.slice(0, 300)}`,
-          `文件大小：${current.size} 字节`,
-          '文件超过 50 MiB，无法自动备份，覆写不可一键恢复。',
-        ],
-      });
-      if (!decision.approved) throw new UserError('已拒绝本次覆写，原文件未改动。', 403);
+      if (!largeFileApproved) throw new UserError('超过 50 MiB 的文件需先经用户审批。', 403);
       return {};
     }
     const backup = await this.#ensureBackup(taskId, target.path, current.size);

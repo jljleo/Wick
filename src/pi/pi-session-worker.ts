@@ -8,7 +8,7 @@ globalThis.fetch = ((input, init) => net.fetch(input instanceof URL ? input.toSt
 
 // Session-plane only: one resident Agent conversation per process. Control-plane auth and catalog requests never reach this entry.
 const port = process.parentPort;
-const logger = createStructuredLogger({ service: 'pi-session-worker', destination: process.env.GOALLEAD_LOG_FILE });
+const logger = createStructuredLogger({ service: 'pi-session-worker', destination: process.env.WICK_LOG_FILE });
 const post = (message: ResidentOutput) => { if (port) port.postMessage(message); else if (process.connected) process.send?.(message); };
 const finish = () => { setTimeout(() => process.exit(0), 20); };
 const resident = residentWorker(post, finish);

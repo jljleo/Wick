@@ -51,7 +51,7 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: Isl
   const summary = plainSummary(
     reply ?? card?.summary ?? task?.error ?? task?.action ?? (task ? '任务已完成。' : '还没有可预览的交付。'),
   );
-  const title = task?.title ?? card?.title ?? 'WALLA';
+  const title = task?.title ?? card?.title ?? 'Wick';
   const statusMeta = task ? getTaskStatusMeta(task) : null;
 
   useEffect(() => {

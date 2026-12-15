@@ -1,4 +1,4 @@
-export const title = 'WALLA Memory & Dreamer Concurrency Protocol';
+export const title = 'Wick Memory & Dreamer Concurrency Protocol';
 
 export function state(v) {
   if (v.committedWhileDisabled) return 'Dreamer committed after disable';

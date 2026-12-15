@@ -127,10 +127,10 @@ export function resolveMacosHelperBinaryPath(input: {
   resourcesPath?: string;
   appPath: string;
 }): string {
-  if (input.isPackaged) {
-    return join(input.resourcesPath ?? input.appPath, 'native', 'walla-helper');
-  }
-  return join(input.appPath, 'dist', 'native', 'walla-helper');
+  const baseDir = input.isPackaged
+    ? join(input.resourcesPath ?? input.appPath, 'native')
+    : join(input.appPath, 'dist', 'native');
+  return join(baseDir, 'wick-helper');
 }
 
 export class MacosHelperSupervisor {

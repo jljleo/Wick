@@ -59,7 +59,7 @@ export async function createPiRuntime(directory: string) {
     refreshModels: base?.refreshModels,
   });
   await runtime.setRuntimeApiKey('faux', 'synthetic-faux-key');
-  if (process.argv.includes('--goallead-catalog-test')) return runtime;
+  if (process.argv.includes('--wick-catalog-test')) return runtime;
 
   const respond: FauxResponseStep = async (context, options) => {
     const toolResult = context.messages.at(-1)?.role === 'toolResult' ? context.messages.at(-1) : undefined;

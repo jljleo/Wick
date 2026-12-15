@@ -203,14 +203,14 @@ test('S03-8 & S03-9 & S01-4(3)：finishTurn 缺失轮次抛 404、截断保留�
       (error: unknown) => error instanceof UserError && error.status === 404,
     );
     const run = f.store.agents.startTurn(agent.id, '生成长文', null);
-    f.store.agents.finishTurn(agent.id, run.id, 'failed', '未完待续正文', '回复超出单次长度上限已被截断，可让 WALLA 继续。');
+    f.store.agents.finishTurn(agent.id, run.id, 'failed', '未完待续正文', '回复超出单次长度上限已被截断，可让 Wick 继续。');
     const msgs = f.store.agents.messages(agent.id);
     assert.deepEqual(
       msgs.map(m => ({ role: m.role, text: m.text })),
       [
         { role: 'user', text: '生成长文' },
         { role: 'assistant', text: '未完待续正文' },
-        { role: 'system', text: '回复超出单次长度上限已被截断，可让 WALLA 继续。' },
+        { role: 'system', text: '回复超出单次长度上限已被截断，可让 Wick 继续。' },
       ],
     );
     assert.throws(() => messageSchema.parse({

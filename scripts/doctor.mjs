@@ -37,21 +37,25 @@ function hasProfileData(directory) {
 }
 
 /**
- * Resolve WALLA's Electron userData root matching src/electron/profile-paths.ts.
- * WALLA wins; the Wave 7 GoalLead directory is used only when it holds data and WALLA does not.
+ * Resolve Wick's Electron userData root matching src/electron/profile-paths.ts.
+ * Wick wins; legacy WALLA / GoalLead directories are used only when they hold data and Wick does not.
  */
 export function resolveUserDataDir(env = process.env, platform = process.platform, home = homedir()) {
-  const override = env.GOALLEAD_USER_DATA_DIR?.trim();
-  if (override) return { path: override, source: 'env:GOALLEAD_USER_DATA_DIR' };
+  const override = env.WICK_USER_DATA_DIR?.trim();
+  if (override) return { path: override, source: 'env:WICK_USER_DATA_DIR' };
   const appData = platform === 'darwin'
     ? join(home, 'Library', 'Application Support')
     : platform === 'win32'
       ? (env.APPDATA || join(home, 'AppData', 'Roaming'))
       : (env.XDG_CONFIG_HOME || join(home, '.config'));
-  const walla = join(appData, 'WALLA');
-  const legacy = join(appData, 'GoalLead');
-  if (!hasProfileData(walla) && hasProfileData(legacy)) return { path: legacy, source: 'legacy:GoalLead' };
-  return { path: walla, source: 'default' };
+  const wick = join(appData, 'Wick');
+  if (!hasProfileData(wick)) {
+    const walla = join(appData, 'WALLA');
+    if (hasProfileData(walla)) return { path: walla, source: 'legacy:WALLA' };
+    const legacy = join(appData, 'GoalLead');
+    if (hasProfileData(legacy)) return { path: legacy, source: 'legacy:GoalLead' };
+  }
+  return { path: wick, source: 'default' };
 }
 
 function parseTimestampMs(value) {
@@ -100,7 +104,7 @@ function defaultReadGitHooksPath(rootDir) {
 }
 
 async function defaultReadNativeHelperHealth(rootDir, platform = process.platform) {
-  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const helperPath = join(rootDir, 'dist', 'native', 'wick-helper');
   const sourcePath = join(rootDir, 'native', 'macos-helper', 'main.swift');
   const plistPath = join(rootDir, 'native', 'macos-helper', 'Info.plist');
   if (platform !== 'darwin') {
@@ -315,7 +319,7 @@ function defaultReadVoiceHelperCapabilities(rootDir, platform = process.platform
   if (platform !== 'darwin') {
     return Promise.resolve({ supported: false, nativeSpeech: null, permissions: null, exitSignal: null, stderrTail: null });
   }
-  const helperPath = join(rootDir, 'dist', 'native', 'walla-helper');
+  const helperPath = join(rootDir, 'dist', 'native', 'wick-helper');
   const permissionValue = value => (typeof value === 'string' && value ? value : 'unknown');
   return new Promise(resolveProbe => {
     let settled = false;
@@ -527,7 +531,7 @@ export async function collectDoctorReport({
 /** Format a collected doctor report into human-readable sections with zero secret exposure. */
 export function formatDoctorReport(report) {
   const lines = [
-    `GoalLead Doctor (${report.generatedAt})`,
+    `Wick Doctor (${report.generatedAt})`,
     `UserData: ${report.userData.path} [${report.userData.source}, ${report.userData.exists ? 'exists' : 'missing'}]`,
     `Pi SDK: repo=${report.sdk.sdkVersion ?? 'unknown'} (${report.sdk.sdkCheckOk ? 'ok' : 'FAILED'}), global pi=${report.sdk.globalPiVersion ?? 'not installed'}${report.sdk.versionDrift ? ' [VERSION DRIFT]' : ''}`,
     report.gitHooks.configured
@@ -554,10 +558,10 @@ export function formatDoctorReport(report) {
       lines.push('  ! macOS CommandLineTools modulemap conflict — reinstall CommandLineTools (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install)');
     }
     if (nh.helperStale) {
-      lines.push('  ! dist/native/walla-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');
+      lines.push('  ! dist/native/wick-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');
     }
     if (nh.helperPrivacyPlistOk === false) {
-      lines.push('  ! dist/native/walla-helper is missing embedded TCC privacy keys in __TEXT,__info_plist (run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build)');
+      lines.push('  ! dist/native/wick-helper is missing embedded TCC privacy keys in __TEXT,__info_plist (run: WICK_FORCE_HELPER_BUILD=1 npm run build)');
     }
   }
 

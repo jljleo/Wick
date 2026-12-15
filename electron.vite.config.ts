@@ -5,8 +5,8 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 
 const development = process.env.NODE_ENV_ELECTRON_VITE === 'development';
-const devCspNonce = development ? process.env.GOALLEAD_DEV_CSP_NONCE ?? randomUUID() : '';
-if (development) process.env.GOALLEAD_DEV_CSP_NONCE = devCspNonce;
+const devCspNonce = development ? process.env.WICK_DEV_CSP_NONCE ?? randomUUID() : '';
+if (development) process.env.WICK_DEV_CSP_NONCE = devCspNonce;
 
 export default defineConfig({
   main: {

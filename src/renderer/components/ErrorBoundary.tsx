@@ -8,7 +8,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; variant?: 'a
     return { failed: true };
   }
   componentDidCatch(error: Error, _info: ErrorInfo) {
-    void window.goallead?.reportRendererEvent({ event: 'renderer.error', errorName: error.name.slice(0, 80) }).catch(() => {});
+    void window.wick?.reportRendererEvent({ event: 'renderer.error', errorName: error.name.slice(0, 80) }).catch(() => {});
   }
   render() {
     if (!this.state.failed) return this.props.children;

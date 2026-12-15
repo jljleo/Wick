@@ -1,6 +1,9 @@
 import { UserError } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 import type { AgentStoredEvent, AgentTurn, PromptImage } from './agent-contract.ts';
+import { PathPrefixLockManager, type PathLockManager, type PathLockMode, type PathLockRequest } from '../local/path-lock.ts';
+
+export type { PathLockManager, PathLockMode, PathLockRequest };
 
 export type CapabilitySession = {
   sessionId: string;
@@ -57,7 +60,7 @@ export interface CapabilityAdapter {
   captureMilestone(run: CapabilityRun, reason: 'delivery' | 'user_input'): Promise<AgentEvent | null>;
   isOutcomeUncertain(run: AgentTurn | null | undefined, events: AgentStoredEvent[] | undefined): boolean;
   /** Optional dynamic per-turn runtime context line injected into the latest user message. */
-  runtimeContext?(sessionId: string): Promise<string | null> | string | null;
+  runtimeContext?(sessionId: string, role: CapabilityRunRole): Promise<string | null> | string | null;
   /** Whether an event emitted after run abort still carries terminal external-action evidence worth persisting. */
   preservesEventOnAbort?(event: AgentEvent): boolean;
   /** Optional post-run lifecycle hook called before generic session cleanup. */
@@ -78,6 +81,11 @@ export interface CapabilityAdapter {
 /** Capability registry shared by task orchestration, storage projections and Pi sessions. */
 export class CapabilityHub {
   #adapters = new Map<string, CapabilityAdapter>();
+  readonly pathLocks: PathLockManager;
+
+  constructor(options: { pathLocks?: PathLockManager } = {}) {
+    this.pathLocks = options.pathLocks ?? new PathPrefixLockManager();
+  }
 
   register(adapter: CapabilityAdapter) {
     if (this.#adapters.has(adapter.id)) throw new UserError(`能力 ${adapter.id} 已注册。`, 409);
@@ -191,10 +199,10 @@ export class CapabilityHub {
     return false;
   }
 
-  async collectRuntimeContext(sessionId: string): Promise<string[]> {
+  async collectRuntimeContext(sessionId: string, role: CapabilityRunRole): Promise<string[]> {
     const lines: string[] = [];
     for (const adapter of this.#adapters.values()) {
-      const line = await adapter.runtimeContext?.(sessionId);
+      const line = await adapter.runtimeContext?.(sessionId, role);
       if (line?.trim()) lines.push(line.trim());
     }
     return lines;

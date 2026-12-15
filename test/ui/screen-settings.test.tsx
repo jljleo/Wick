@@ -5,7 +5,7 @@ import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
 import { ArtifactGallery } from '../../src/renderer/workbench/ArtifactGallery.tsx';
 import { ExecutionTimeline } from '../../src/renderer/workbench/ExecutionTimeline.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 const at = '2026-01-01T00:00:00.000Z';
 let uninstall: (() => void) | undefined;
@@ -16,13 +16,13 @@ afterEach(() => {
   useAppStore.getState().resetForTest();
 });
 
-function mountScreenSettings(fake: FakeGoalLeadBridge) {
+function mountScreenSettings(fake: FakeWickBridge) {
   uninstall = fake.installAsWindowGlobal();
   render(<SettingsView section="screen" onSelectSection={() => {}} />);
 }
 
 test('看屏与桌面操控读取三开关与双权限状态，不再显示即将推出', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.screenSettings = { version: 2, autoContextEnabled: true, desktopControlEnabled: false, ephemeral: true };
   fake.screenPermission = 'denied';
   fake.desktopPermissions = { screenRecording: 'granted', accessibility: 'restricted' };
@@ -42,7 +42,7 @@ test('看屏与桌面操控读取三开关与双权限状态，不再显示即�
 });
 
 test('看屏与桌面操控三开关各自保存，且发送自动看屏与桌面操控互不影响', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   mountScreenSettings(fake);
 
   await userEvent.click(await screen.findByRole('checkbox', { name: '发送时自动附带当前窗口画面' }));
@@ -56,7 +56,7 @@ test('看屏与桌面操控三开关各自保存，且发送自动看屏与桌�
 });
 
 test('按需看屏开关保存独立设置', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   mountScreenSettings(fake);
 
   const toggle = await screen.findByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' });
@@ -69,7 +69,7 @@ test('按需看屏开关保存独立设置', async () => {
 });
 
 test('按需看屏可刷新权限并打开两类系统设置', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.screenPermission = 'denied';
   mountScreenSettings(fake);
 
@@ -90,7 +90,7 @@ test('按需看屏可刷新权限并打开两类系统设置', async () => {
 });
 
 test('S09-9：保存进行中禁用刷新，保存成功后仍以最新保存为准', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   mountScreenSettings(fake);
   const ephemeralToggle = await screen.findByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' });
   let finishSave: () => void = () => {};
@@ -108,7 +108,7 @@ test('S09-9：保存进行中禁用刷新，保存成功后仍以最新保存为
 });
 
 test('组件卸载后晚到的探测结果不再写入状态', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   let resolvePermission: (status: 'granted' | 'denied') => void = () => {};
   fake.getScreenPermission = () => new Promise(resolve => { resolvePermission = resolve; });
   mountScreenSettings(fake);
@@ -127,7 +127,7 @@ test('组件卸载后晚到的探测结果不再写入状态', async () => {
 });
 
 test('ExecutionTimeline 区分已落盘屏幕附件与阅后即焚记录并可预览', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '看屏时间轴', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   detail.events = [
@@ -164,7 +164,7 @@ test('ExecutionTimeline 区分已落盘屏幕附件与阅后即焚记录并可�
 });
 
 test('ArtifactGallery 收录屏幕附件且跳过阅后即焚记录', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '看屏画廊', status: 'succeeded' });
   const detail = await fake.getTask({ taskId: task.id });
   detail.events = [

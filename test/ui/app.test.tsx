@@ -3,16 +3,16 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import { App } from '../../src/renderer/App.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 let uninstall: (() => void) | undefined;
 afterEach(() => { uninstall?.(); useAppStore.getState().resetForTest(); window.history.replaceState({}, '', '/'); });
 test('伴侣窗口无主窗口导航', async () => {
-  const fake = new FakeGoalLeadBridge(); uninstall = fake.installAsWindowGlobal(); window.history.replaceState({}, '', '/?window=companion');
+  const fake = new FakeWickBridge(); uninstall = fake.installAsWindowGlobal(); window.history.replaceState({}, '', '/?window=companion');
   render(<App />); expect(await screen.findByTestId('companion-root')).toBeInTheDocument(); expect(screen.queryByTestId('nav-workbench')).not.toBeInTheDocument();
 });
 test('主窗口导航、主题和任务选择跨设置切换保留', async () => {
-  const fake = new FakeGoalLeadBridge(); const task = fake.seedTask({ title: '已有任务' }); uninstall = fake.installAsWindowGlobal(); window.history.replaceState({}, '', '/?window=main');
-  render(<App />); expect(screen.getByRole('heading', { name: 'WALLA' })).toBeInTheDocument(); await screen.findByRole('button', { name: /已有任务/ });
+  const fake = new FakeWickBridge(); const task = fake.seedTask({ title: '已有任务' }); uninstall = fake.installAsWindowGlobal(); window.history.replaceState({}, '', '/?window=main');
+  render(<App />); expect(screen.getByRole('heading', { name: 'Wick' })).toBeInTheDocument(); await screen.findByRole('button', { name: /已有任务/ });
   act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench', taskId: task.id }));
   expect(await screen.findByLabelText('任务标题')).toHaveValue('已有任务');
   await userEvent.click(screen.getByTestId('nav-settings')); expect(await screen.findByText('模型与用量', { selector: 'h1' })).toBeInTheDocument();
@@ -23,7 +23,7 @@ test('主窗口导航、主题和任务选择跨设置切换保留', async () =>
 });
 
 test('顶栏仅保留主题与侧栏切换，不再展示浏览器状态或默认模型', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.setAgentState({ available: true, settings: { version: 3, agent: { provider: 'example', model: 'sample', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 } });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
@@ -39,7 +39,7 @@ test('顶栏仅保留主题与侧栏切换，不再展示浏览器状态或默�
 });
 
 test('顶部错误条可关闭或自动清除，快捷键切换任务面板并持久化，导航自动收起预览', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.seedTask({ title: '预览任务', action: '摘要' });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
@@ -63,8 +63,8 @@ test('顶部错误条可关闭或自动清除，快捷键切换任务面板并�
 });
 
 test('首次加载任一快照失败后点击重试会重跑完整初始化恢复全部状态', async () => {
-  const fake = new FakeGoalLeadBridge();
-  fake.setNextCallError('getAgentState', { code: 'GOALLEAD_500', message: '初始化失败' });
+  const fake = new FakeWickBridge();
+  fake.setNextCallError('getAgentState', { code: 'WICK_500', message: '初始化失败' });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
@@ -80,7 +80,7 @@ test('首次加载任一快照失败后点击重试会重跑完整初始化恢�
 });
 
 test('切换顶层工作台与设置视图时保留未保存的模型设置草稿', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
@@ -101,7 +101,7 @@ test('切换顶层工作台与设置视图时保留未保存的模型设置草�
 });
 
 test('workbench 导航按显式意图选择或保留任务，resetTask 回到新对话', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.seedTask({ title: '第一个任务' });
   const second = fake.seedTask({ title: '第二个任务' });
   uninstall = fake.installAsWindowGlobal();
@@ -122,7 +122,7 @@ test('workbench 导航按显式意图选择或保留任务，resetTask 回到新
 });
 
 test('无关的 workbench 导航不会丢弃未保存的任务预览', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.seedTask({ title: '预览任务', action: '摘要' });
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
@@ -136,7 +136,7 @@ test('无关的 workbench 导航不会丢弃未保存的任务预览', async () 
 });
 
 test('主窗点击非语音按钮区域时立即收起语音错误，不影响语音按钮触发和正常聆听', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
@@ -160,7 +160,7 @@ test('主窗点击非语音按钮区域时立即收起语音错误，不影响�
   expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(0);
 
   // 点击主窗其它位置立即消退语音错误。
-  fireEvent.pointerDown(screen.getByRole('heading', { name: 'WALLA' }));
+  fireEvent.pointerDown(screen.getByRole('heading', { name: 'Wick' }));
   await waitFor(() => expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1));
 
   // 正常聆听态点击主窗不得打断采集。
@@ -169,6 +169,6 @@ test('主窗点击非语音按钮区域时立即收起语音错误，不影响�
       patchVoiceState(next: Partial<import('../../src/voice/voice-contract.ts').VoiceStateSnapshot>): void;
     }).patchVoiceState({ phase: 'listening', error: null });
   });
-  fireEvent.pointerDown(screen.getByRole('heading', { name: 'WALLA' }));
+  fireEvent.pointerDown(screen.getByRole('heading', { name: 'Wick' }));
   expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
 });

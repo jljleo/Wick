@@ -6,7 +6,7 @@ import {
   commitmentRecordSchema, muteRecordSchema, offerRecordSchema,
   type CommitmentRecord, type CommitmentStatus, type MuteRecord, type MuteScopeKind,
   type OfferRecord, type OfferStatus,
-} from '../core/proactivity-contract.ts';
+} from './proactivity-contract.ts';
 
 /**
  * Additive v10 tables. Strictly `IF NOT EXISTS`: a v9 file keeps every existing table untouched and

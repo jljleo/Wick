@@ -1,5 +1,5 @@
 import { Mic, Stop, VolumeHigh } from 'reicon-react';
-import type { VoiceTarget } from '../../electron/contract.ts';
+import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { useAppStore } from '../store/app-store.ts';
 import { Button } from './ui/button.tsx';
@@ -13,6 +13,7 @@ export function appendVoiceTranscript(current: string, transcript: string): stri
 
 export interface VoiceInputButtonProps {
   target: VoiceTarget;
+  browserTarget?: BrowserTarget;
   stagedImageIds?: string[];
   disabled?: boolean;
   className?: string;
@@ -20,6 +21,7 @@ export interface VoiceInputButtonProps {
 
 export function VoiceInputButton({
   target,
+  browserTarget,
   stagedImageIds,
   disabled = false,
   className,
@@ -46,6 +48,7 @@ export function VoiceInputButton({
     void getDesktopApi().startVoiceCapture({
       target,
       triggerMode: 'hands_free',
+      ...(browserTarget ? { browserTarget } : {}),
       ...(stagedImageIds?.length ? { stagedImageIds } : {}),
     }).catch(report);
   };

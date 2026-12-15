@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { Store, type Migration } from '../src/storage/store.ts';
+import { Store, type Migration, type MigrationStep } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { seedV8Database } from './storage-v8-fixture.ts';
 import { seedV9Database } from './storage-v9-fixture.ts';
@@ -344,6 +344,131 @@ test('S03-4 & S03-10：Store 配置 busy_timeout=5000 / synchronous=NORMAL 并�
       const second = new Store(f.path);
       second.close();
     } finally { probe.close(); }
+  } finally {
+    await f.close();
+  }
+});
+
+test('混合迁移链按步骤切换 foreign_keys，而不是被任一 foreignKeysOff 步骤全程关闭', async () => {
+  const f = await scratch();
+  try {
+    seedV8(f.path);
+    const seen: number[] = [];
+    const store = new Store(f.path, {
+      targetVersion: 10,
+      migrations: {
+        8: db => {
+          seen.push((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys);
+          db.exec('CREATE TABLE normal_migration(id TEXT PRIMARY KEY);');
+        },
+        9: {
+          foreignKeysOff: true,
+          run: db => {
+            seen.push((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys);
+            db.exec('CREATE TABLE rebuild_migration(id TEXT PRIMARY KEY);');
+          },
+        },
+      },
+    });
+    try {
+      assert.deepEqual(seen, [1, 0]);
+      assert.equal(version(f.path), 10);
+    } finally {
+      store.close();
+    }
+    const db = new DatabaseSync(f.path);
+    try {
+      assert.equal((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys, 1);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('foreignKeysOff 表重建迁移在事务外关闭外键、提交前校验外键并在成功后恢复外键级联', async () => {
+  const f = await scratch();
+  try {
+    const seeded = seedV8(f.path);
+    const beforeUsage = usageRows(f.path);
+    let fkDuringMigration: number | undefined;
+    const rebuild: MigrationStep = {
+      foreignKeysOff: true,
+      run: db => {
+        fkDuringMigration = (db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys;
+        db.exec(`
+          CREATE TABLE agents_next(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          INSERT INTO agents_next(id, data) SELECT id, data FROM agents;
+          DROP TABLE agents;
+          ALTER TABLE agents_next RENAME TO agents;
+        `);
+      },
+    };
+    const store = new Store(f.path, { targetVersion: 10, migrations: { 8: rebuild } });
+    try {
+      assert.equal(fkDuringMigration, 0);
+      assert.equal(version(f.path), 10);
+      assert.deepEqual(usageRows(f.path), beforeUsage);
+      assert.deepEqual(foreignKeyViolations(f.path), []);
+      // Live Store handle must have PRAGMA foreign_keys=ON restored so delete cascades child rows.
+      store.agents.finishTurn(seeded.sessionId, seeded.runId, 'succeeded', '已完成', null);
+      store.workspace.deleteTask(seeded.taskId);
+      assert.deepEqual(store.agents.all(), []);
+    } finally {
+      store.close();
+    }
+    const raw = new DatabaseSync(f.path, { readOnly: true });
+    try {
+      assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM agent_messages').get() as { n: number }).n, 0);
+      assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM agent_turns').get() as { n: number }).n, 0);
+      assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM agent_events').get() as { n: number }).n, 0);
+    } finally { raw.close(); }
+  } finally {
+    await f.close();
+  }
+});
+
+test('foreignKeysOff 迁移若留下外键违例则抛 409 并完整回滚，默认函数迁移保持外键开启', async () => {
+  const f = await scratch();
+  try {
+    const seeded = seedV8(f.path);
+    const beforeBytes = await readFile(f.path);
+    const badRebuild: MigrationStep = {
+      foreignKeysOff: true,
+      run: db => {
+        db.exec(`
+          CREATE TABLE agents_next(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+          DROP TABLE agents;
+          ALTER TABLE agents_next RENAME TO agents;
+        `);
+      },
+    };
+    assert.throws(
+      () => new Store(f.path, { targetVersion: 10, migrations: { 8: badRebuild } }),
+      error => errorStatus(error) === 409,
+    );
+    assert.equal(version(f.path), 8);
+    assert.deepEqual(await readFile(f.path), beforeBytes);
+    assert.deepEqual(foreignKeyViolations(f.path), []);
+
+    // Normal function migration without foreignKeysOff must fail immediately with FK ON.
+    let fkDuringNormal: number | undefined;
+    assert.throws(() => new Store(f.path, {
+      targetVersion: 10,
+      migrations: {
+        8: db => {
+          fkDuringNormal = (db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys;
+          db.exec("INSERT INTO agent_messages(id,agent_id,data) VALUES('orphan-msg','missing-agent','{}');");
+        },
+      },
+    }), /FOREIGN KEY/i);
+    assert.equal(fkDuringNormal, 1);
+    assert.equal(version(f.path), 8);
+    const reopened = new Store(f.path);
+    try {
+      assert.equal(reopened.workspace.task(seeded.taskId).id, seeded.taskId);
+    } finally { reopened.close(); }
   } finally {
     await f.close();
   }

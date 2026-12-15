@@ -51,6 +51,12 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
+test('Home 桌面提示词明确前台归属，不与后台 Task 角色冲突', () => {
+  assert.match(HOME_SYSTEM_PROMPT, /桌面工具（仅 Home 前台）/);
+  assert.doesNotMatch(HOME_SYSTEM_PROMPT, /桌面工具（仅后台任务）/);
+  assert.doesNotMatch(TASK_SYSTEM_PROMPT, /桌面工具（仅 Home 前台）|桌面工具（仅后台任务）/);
+});
+
 test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需加载已绑定技能', async () => {
   const f = await fixture(); const requested: unknown[] = []; const systems: string[] = [];
   try {
@@ -69,12 +75,12 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
         systems.push(systemPromptOf(context));
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
         assert.deepEqual(names.sort(), [...TASK_AGENT_TOOL_IDS].sort());
+        assert.equal(names.some(name => name === 'list_tabs' || name.startsWith('desktop_')), false,
+          'Task 会话绝不能装配浏览器或桌面操控工具');
         const serialized = JSON.stringify(context);
-        assert.match(serialized, /WALLA/);
+        assert.match(serialized, /Wick/);
         assert.doesNotMatch(serialized, /Browser Agent/);
-        assert.match(serialized, /网页操作规则/);
-        assert.match(serialized, /openedTab/);
-        assert.match(serialized, /切勿跨轮复用旧 ref/);
+        assert.doesNotMatch(serialized, /网页操作规则/);
         assert.match(serialized, /web_fetch/);
         return call('load_skill', { skillId: 'browser-use' });
       },
@@ -136,7 +142,7 @@ test('Task 会话按宿主下发的可信缓存注册 mcp__ 代理工具，Home 
   } finally { await f.clean(); }
 });
 
-test('Home 角色只暴露网页与编排工具，系统提示词静态且不含浏览器或技能工具', async () => {
+test('Home 角色装配前台浏览器/桌面、只读网页与编排工具，系统提示词静态且不含技能/受控命令工具', async () => {
   const f = await fixture(); const requested: PeerAction[] = []; const systems: string[] = [];
   const taskId = randomUUID();
   try {
@@ -152,10 +158,17 @@ test('Home 角色只暴露网页与编排工具，系统提示词静态且不含
         systems.push(systemPromptOf(context));
         const names = context.messages.flatMap(message => message.role === 'system' ? message.toolsAdded?.map(tool => tool.name) ?? [] : []);
         assert.deepEqual(names.sort(), [...HOME_AGENT_TOOL_IDS].sort());
+        assert.ok(names.includes('list_tabs'), 'Home 必须装配日常浏览器工具');
+        assert.ok(names.includes('desktop_observe'), 'Home 必须装配桌面操控工具');
+        assert.equal(names.includes('run_command'), false, 'Home 绝不装配受控命令工具');
+        assert.equal(names.includes('load_skill'), false, 'Home 绝不装配技能加载工具');
         const serialized = JSON.stringify(context);
-        assert.match(serialized, /WALLA 的 Home 伙伴/);
+        assert.match(serialized, /Wick 的 Home 伙伴/);
+        assert.match(serialized, /当面直接做 vs 交给后台跑/);
+        assert.match(serialized, /网页操作规则/);
+        assert.match(serialized, /openedTab/);
+        assert.match(serialized, /切勿跨轮复用旧 ref/);
         assert.doesNotMatch(serialized, /Browser Agent/);
-        assert.doesNotMatch(serialized, /list_tabs/);
         return call('dispatch_tasks', { tasks: [{ title: '资料核对', prompt: '核对三个来源' }] });
       },
       context => {
@@ -674,7 +687,7 @@ test('cancel releases a pending browser tool without closing the resident sessio
   const f = await fixture(); let notifyTool!: () => void;
   const toolStarted = new Promise<void>(resolve => { notifyTool = resolve; });
   try {
-    const session = await openPiSession(f.input, async action => {
+    const session = await openPiSession({ ...f.input, role: 'home' }, async action => {
       assert.equal(action.kind, 'capability');
       notifyTool();
       return new Promise<PeerResult>(() => {});

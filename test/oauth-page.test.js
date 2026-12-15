@@ -39,7 +39,7 @@ test('OAuth page installer is repeatable and refuses unreviewed dependency chang
     const success = oauthSuccessHtml('ChatGPT authentication completed.');
     assert.match(success, /lang="zh-CN"/);
     assert.match(success, /已收到授权/);
-    assert.match(success, /返回 CodeLead 查看连接结果/);
+    assert.match(success, /返回 Wick 查看连接结果/);
     assert.doesNotMatch(success, /<svg|class="logo"/);
     assert.doesNotMatch(success, /Authentication successful|ChatGPT authentication completed/);
     const error = oauthErrorHtml('<script>alert(1)</script>', '"<&\'');
@@ -48,6 +48,17 @@ test('OAuth page installer is repeatable and refuses unreviewed dependency chang
     assert.match(error, /&lt;script&gt;/);
     assert.match(error, /&quot;&lt;&amp;&#39;/);
     assert.doesNotMatch(error, /<script>/);
+
+    const numericError = oauthErrorHtml(12345, 678);
+    assert.match(numericError, /12345/);
+    assert.match(numericError, /678/);
+    assert.doesNotThrow(() => oauthErrorHtml(null, undefined));
+    const emptyError = oauthErrorHtml(null, undefined);
+    assert.doesNotMatch(emptyError, /null|undefined/);
+    const objectError = oauthErrorHtml({ toString: () => '<script>"\'&' }, { tag: 'x' });
+    assert.match(objectError, /&lt;script&gt;&quot;&#39;&amp;/);
+    assert.match(objectError, /\[object Object\]/);
+    assert.doesNotMatch(objectError, /<script>/);
     await writeFile(manifest, JSON.stringify({ version: '1.7.0', type: 'module' }));
     assert.throws(install, /Unsupported pi-ai version/);
     assert.equal(await readFile(target, 'utf8'), first);

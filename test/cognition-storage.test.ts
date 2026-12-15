@@ -163,7 +163,7 @@ test('A01-3 记忆与关注更新强制 CAS 版本校验，陈旧写入返回明
     const store = new Store(f.path);
     try {
       const created = store.cognition.upsertMemory({
-        id: 'memory-1', scope: 'project', scopeKey: 'CodeLead', condition: '汇报进展',
+        id: 'memory-1', scope: 'project', scopeKey: 'Wick', condition: '汇报进展',
         content: '先给结论再给细节', origin: 'explicit', evidenceRefs: ['session:a'],
         nowIso: '2026-12-01T00:00:00.000Z',
       });
@@ -175,7 +175,7 @@ test('A01-3 记忆与关注更新强制 CAS 版本校验，陈旧写入返回明
       });
       assert.deepEqual(duplicate, { ok: false, code: 'duplicate', current: created.ok ? created.item : null });
       const corrected = store.cognition.upsertMemory({
-        id: 'memory-1', scope: 'project', scopeKey: 'CodeLead', condition: '汇报进展',
+        id: 'memory-1', scope: 'project', scopeKey: 'Wick', condition: '汇报进展',
         content: '先给结论，再给三条细节', origin: 'explicit', expectedVersion: 1,
         nowIso: '2026-12-02T00:00:00.000Z',
       });

@@ -1,5 +1,5 @@
 /**
- * Isolated Electron UI smoke & screenshot harness for WALLA.
+ * Isolated Electron UI smoke & screenshot harness for Wick.
  * WARNING: Never copy a real host `data/pi/auth.json` into temporary smoke profiles;
  * OAuth refresh tokens are single-use and consuming them here invalidates host login state.
  */
@@ -41,7 +41,7 @@ function parseArgs(argv) {
       i++;
     }
   }
-  if (!opts.outDir) opts.outDir = join(tmpdir(), `walla-ui-smoke-${Date.now()}`);
+  if (!opts.outDir) opts.outDir = join(tmpdir(), `wick-ui-smoke-${Date.now()}`);
   return opts;
 }
 
@@ -100,12 +100,12 @@ async function pasteImages(page, label, images) {
 
 async function ensureCompanionDrawer(page, context) {
   await page.bringToFront();
-  let state = await page.evaluate(() => window.goallead.getCompanionState());
+  let state = await page.evaluate(() => window.wick.getCompanionState());
   if (!state.drawerOpen) {
-    await page.evaluate(() => window.goallead.setCompanionSurface({
+    await page.evaluate(() => window.wick.setCompanionSurface({
       action: 'open_drawer', tab: 'chat', focus: true,
     }));
-    state = await page.evaluate(() => window.goallead.getCompanionState());
+    state = await page.evaluate(() => window.wick.getCompanionState());
   }
   if (!state.drawerOpen || state.surface !== 'input') {
     throw new Error(`${context}：灵动岛抽屉未保持打开（surface=${state.surface}, drawerOpen=${state.drawerOpen}）`);
@@ -113,7 +113,7 @@ async function ensureCompanionDrawer(page, context) {
   await page.bringToFront();
   await page.locator('.island-drawer').focus().catch(() => {});
   await page.getByRole('group', { name: '灵动岛视图' }).waitFor({ state: 'visible', timeout: 3000 });
-  state = await page.evaluate(() => window.goallead.getCompanionState());
+  state = await page.evaluate(() => window.wick.getCompanionState());
   if (!state.drawerOpen || state.surface !== 'input') {
     throw new Error(`${context}：聚焦后灵动岛抽屉被收起（surface=${state.surface}, drawerOpen=${state.drawerOpen}）`);
   }
@@ -151,7 +151,7 @@ try {
 }
 
 await mkdir(opts.outDir, { recursive: true });
-const workRoot = await mkdtemp(join(tmpdir(), 'walla-smoke-work-'));
+const workRoot = await mkdtemp(join(tmpdir(), 'wick-smoke-work-'));
 const appDir = join(workRoot, 'app');
 const profile = join(workRoot, 'profile');
 const dataDir = join(profile, 'data');
@@ -163,7 +163,7 @@ await writeFile(join(piDir, 'auth.json'), JSON.stringify({ openai: { type: 'api_
 await writeFile(join(piDir, 'settings.json'), JSON.stringify({ version: 3, agent: model, timeoutMinutes: 5, maxTurns: 16 }));
 
 const store = new Store(join(dataDir, TASK_DATABASE));
-const home = store.workspace.createTask({ title: 'WALLA 常驻对话', model });
+const home = store.workspace.createTask({ title: 'Wick 常驻对话', model });
 const longTask = store.workspace.createTask({ title: '双代码块长回复卡', model });
 const shotDir = join(dataDir, 'browser-tasks', longTask.session.id);
 await mkdir(shotDir, { recursive: true });
@@ -230,7 +230,7 @@ const secondLiveTask = store.workspace.createTask({ title: '第二条实时任�
 if (opts.preset === 'cognition' || opts.preset === 'all') {
   const nowIso = new Date().toISOString();
   store.cognition.upsertMemory({
-    id: '11111111-1111-4111-8111-111111111111', scope: 'project', scopeKey: 'CodeLead',
+    id: '11111111-1111-4111-8111-111111111111', scope: 'project', scopeKey: 'Wick',
     condition: '汇报进展', content: '先给结论，再给三条细节', origin: 'explicit',
     evidenceRefs: ['session:seed#turn:1'], nowIso,
   });
@@ -383,7 +383,7 @@ await writeFile(join(dataDir, 'window-state.json'), JSON.stringify({
 }));
 await writeFile(
   join(appDir, 'package.json'),
-  JSON.stringify({ name: 'walla-ui-smoke', version: '1.0.0', type: 'module', main: 'dist/electron/main.mjs' }),
+  JSON.stringify({ name: 'wick-ui-smoke', version: '1.0.0', type: 'module', main: 'dist/electron/main.mjs' }),
 );
 await symlink(join(rootDir, 'node_modules'), join(appDir, 'node_modules'), 'dir');
 await cp(join(rootDir, 'dist'), join(appDir, 'dist'), { recursive: true });
@@ -391,12 +391,12 @@ await cp(join(rootDir, 'dist'), join(appDir, 'dist'), { recursive: true });
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && typeof v === 'string'),
 );
-env.GOALLEAD_USER_DATA_DIR = profile;
+env.WICK_USER_DATA_DIR = profile;
 // 确定性假采集：避免烟测触发 macOS 麦克风 TCC 弹窗。
-env.GOALLEAD_VOICE_SMOKE_MOCK = '1';
+env.WICK_VOICE_SMOKE_MOCK = '1';
 // 确定性桌面操控急停条：不连接真实辅助功能，也不注入任何输入。
-env.GOALLEAD_DESKTOP_SMOKE_MOCK = '1';
-env.GOALLEAD_BRIDGE_PORT = '0';
+env.WICK_DESKTOP_SMOKE_MOCK = '1';
+env.WICK_BRIDGE_PORT = '0';
 delete env.ELECTRON_RENDERER_URL;
 
 const consoleErrors = [];
@@ -405,6 +405,7 @@ const shots = [];
 let app;
 let main;
 let companion;
+let smokeBrowserSocket = null;
 
 try {
   app = await electron.launch({ executablePath: electronPath, args: [appDir], env });
@@ -427,13 +428,33 @@ try {
   companion.on('console', m => { if (m.type() === 'error') consoleErrors.push(m.text()); });
 
   await main.setViewportSize({ width: opts.width, height: opts.height });
+  // Pair a disposable browser through the real loopback protocol so BrowserTargetPicker has a live tab.
+  // This is fixture arrangement only; proof still comes from selecting the tab in the rendered composers.
+  const bridgeInfo = await main.evaluate(() => window.wick.getBrowserBridgeInfo());
+  assert.ok(bridgeInfo.port, 'smoke bridge must listen on an ephemeral port');
+  smokeBrowserSocket = new WebSocket(`ws://127.0.0.1:${bridgeInfo.port}/bridge`);
+  await new Promise((resolveOpen, rejectOpen) => {
+    const timer = setTimeout(() => rejectOpen(new Error('smoke browser websocket open timeout')), 5000);
+    smokeBrowserSocket.addEventListener('open', () => { clearTimeout(timer); resolveOpen(true); }, { once: true });
+    smokeBrowserSocket.addEventListener('error', () => { clearTimeout(timer); rejectOpen(new Error('smoke browser websocket failed')); }, { once: true });
+  });
+  smokeBrowserSocket.send(JSON.stringify({ type: 'pair_request', browserId: 'smoke-chrome', browserName: 'Chrome' }));
+  await main.waitForFunction(() => window.wick.getBrowserTree().then(tree => tree.pendingPairings.length === 1));
+  const pairingRequestId = await main.evaluate(() => window.wick.getBrowserTree().then(tree => tree.pendingPairings[0].requestId));
+  await main.evaluate(requestId => window.wick.respondBrowserPairing({ requestId, approved: true }), pairingRequestId);
+  smokeBrowserSocket.send(JSON.stringify({
+    type: 'tabs_snapshot',
+    tabs: [{ tabId: 8, windowId: 1, title: 'Smoke 示例页', url: 'https://example.com/', active: true, pinned: false }],
+  }));
+  await main.waitForFunction(() => window.wick.getBrowserTree().then(tree => tree.browsers.some(browser =>
+    browser.browserId === 'smoke-chrome' && browser.tabs.some(tab => tab.tabId === 8 && tab.title === 'Smoke 示例页'))));
   await main.waitForSelector('[data-testid=create-task]', { timeout: 15000 });
   await main.bringToFront();
   await main.waitForTimeout(250);
   await app.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=main'))?.focus();
   });
-  await companion.waitForFunction(async () => (await window.goallead.getCompanionState()).surface === 'idle');
+  await companion.waitForFunction(async () => (await window.wick.getCompanionState()).surface === 'idle');
   const companionVisible = await app.evaluate(({ BrowserWindow }) => {
     const companion = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=companion'));
     return companion ? companion.isVisible() : null;
@@ -483,7 +504,7 @@ try {
       id: standaloneId, sourceKind: 'dreamer_candidates', dedupKey: 'smoke:standalone-offer',
       evidenceFingerprint: 'smoke:standalone-fp', category: 'review', taskId: null,
       title: '晨间候选：先整理今日会议要点', reason: '昨晚提到今天要交周报，可以先列出会议重点。',
-      actions: [{ id: 'ask', label: '让 WALLA 看看', kind: 'dispatch_home', prompt: '请先整理今日会议要点' }],
+      actions: [{ id: 'ask', label: '让 Wick 看看', kind: 'dispatch_home', prompt: '请先整理今日会议要点' }],
       preview: '今日 10:00 产品评审 / 14:00 设计对齐',
       invalidation: { expiresAt }, status: 'active', expiresAt,
       surfacedAt: at, respondedAt: null, createdAt: new Date(now + 1000).toISOString(),
@@ -509,11 +530,11 @@ try {
   };
 
   for (const theme of themes) {
-    await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
+    await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), theme);
     await main.waitForTimeout(250);
     // Isolate theme passes: a previous pass may leave the island drawer/surface open while the
     // next pass hides the main window, which turns a shared-window smoke into a focus race.
-    await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' })).catch(() => {});
+    await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' })).catch(() => {});
     await app.evaluate(({ BrowserWindow }) => {
       const mainWindow = BrowserWindow.getAllWindows()
         .find(win => win.webContents.getURL().includes('window=main'));
@@ -529,7 +550,7 @@ try {
 
     if (opts.preset !== 'onboarding') {
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
+      await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
       await main.locator(`[data-dispatch-id="${continuedDispatch}"]`).waitFor({ state: 'visible' });
       await main.getByRole('button', { name: '改为新任务' }).first().waitFor({ state: 'visible' });
       await main.locator(`[data-dispatch-id="${secondDispatchId}"]`).waitFor({ state: 'visible' });
@@ -543,6 +564,10 @@ try {
       });
       assert.equal(homeRefClip.scrollWidth <= homeRefClip.clientWidth + 1, true, `Home 任务卡横向溢出: ${JSON.stringify(homeRefClip)}`);
       assert.equal(homeRefClip.clipped, false, `Home 任务卡被裁切: ${JSON.stringify(homeRefClip)}`);
+      await main.getByRole('button', { name: '选择浏览器标签页' }).click();
+      await main.getByRole('option', { name: 'Chrome · Smoke 示例页' }).click();
+      await main.locator('[data-radix-popper-content-wrapper]').waitFor({ state: 'detached' });
+      await main.getByRole('button', { name: '选择浏览器标签页' }).filter({ hasText: 'Chrome · Smoke 示例页' }).waitFor({ state: 'visible' });
       const homeShot = join(opts.outDir, `workbench-home-refs-${theme}.png`);
       await main.screenshot({ path: homeShot });
       shots.push(homeShot);
@@ -550,8 +575,8 @@ try {
 
     if (opts.preset === 'cognition' || opts.preset === 'all') {
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: 'WALLA 眼中的我' }).click();
-      await main.getByRole('heading', { name: 'WALLA 眼中的我' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: 'Wick 眼中的我' }).click();
+      await main.getByRole('heading', { name: 'Wick 眼中的我' }).waitFor({ state: 'visible' });
       await main.getByText('你告诉我的', { exact: true }).first().waitFor({ state: 'visible' });
       await main.getByText('我推测的', { exact: true }).first().waitFor({ state: 'visible' });
       await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
@@ -646,8 +671,8 @@ try {
 
     if (opts.preset === 'onboarding') {
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
-      await main.getByRole('heading', { name: 'WALLA · 专属对话' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
+      await main.getByRole('heading', { name: 'Wick · 专属对话' }).waitFor({ state: 'visible' });
       await main.getByTestId('walla-buddy-svg').waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const emptyShot = join(opts.outDir, `workbench-empty-${theme}.png`);
@@ -731,12 +756,12 @@ try {
         const deadline = Date.now() + 10_000;
         while (Date.now() < deadline) {
           if (await companion.evaluate(async expected =>
-            (await window.goallead.getCompanionState()).surface === expected, surface)) return;
+            (await window.wick.getCompanionState()).surface === expected, surface)) return;
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         throw new Error(`岛表面未进入 ${surface}: ${JSON.stringify(await companion.evaluate(async () => ({
-          state: await window.goallead.getCompanionState(),
-          tasks: (await window.goallead.getWorkspace()).tasks.map(task => ({
+          state: await window.wick.getCompanionState(),
+          tasks: (await window.wick.getWorkspace()).tasks.map(task => ({
             title: task.title, status: task.status, archivedAt: task.archivedAt,
           })),
         })))}`);
@@ -744,7 +769,7 @@ try {
 
       await saveIslandShot('island-idle');
 
-      // 桌面操控急停条：横幅来自 GOALLEAD_DESKTOP_SMOKE_MOCK=1 的一次启动注入；
+      // 桌面操控急停条：横幅来自 WICK_DESKTOP_SMOKE_MOCK=1 的一次启动注入；
       // 急停后无法再次注入，只在首个主题截屏并验证收起，浅色主题不重复伪造该状态。
       if (theme === themes[0]) {
       await waitForSurface('desktop_control');
@@ -770,17 +795,17 @@ try {
       if (themes.length > 1) {
         // 急停横幅只注入一次，切到另一主题补一张真实渲染的浅色文案，再恢复主题继续。
         const otherTheme = themes.find(t => t !== theme);
-        await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), otherTheme);
+        await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), otherTheme);
         await companion.waitForFunction(t => document.documentElement.dataset.theme === t, otherTheme, { timeout: 3000 });
         await companion.waitForTimeout(120);
         const themedPath = join(opts.outDir, `companion-desktop-control-${otherTheme}.png`);
         await companion.screenshot({ path: themedPath });
         shots.push(themedPath);
-        await main.evaluate(t => window.goallead.setAppPreferences({ theme: t }), theme);
+        await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), theme);
         await companion.waitForFunction(t => document.documentElement.dataset.theme === t, theme, { timeout: 3000 });
         await companion.waitForTimeout(120);
       }
-      await companion.evaluate(() => window.goallead.stopDesktopControl());
+      await companion.evaluate(() => window.wick.stopDesktopControl());
       for (let attempt = 0; attempt < 100; attempt += 1) {
         if (await companion.locator('[data-surface="desktop_control"]').count() === 0) break;
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -800,7 +825,7 @@ try {
       const secondRun = liveStore.agents.startTurn(secondLiveTask.session.id, '等待网页结果', null, randomUUID());
       liveStore.agents.event(secondLiveTask.session.id, secondRun.id, { kind: 'change', exitCode: null, text: '等待网页返回' });
       liveStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
       await waitForSurface('live_tasks');
       await companion.locator('.island-wings-grid[aria-label="后台任务实况"]').waitFor({ state: 'visible' });
       assert.equal(await companion.locator('.island-wings-grid .island-wing').count(), 2);
@@ -808,7 +833,7 @@ try {
       assert.equal(await companion.getByRole('button', { name: /^第二条实时任务：/ }).count(), 1);
       await saveIslandShot('island-live-tasks');
 
-      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+      await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
       // macOS can keep the hidden main window as the active window; bring the island forward
       // explicitly so the drawer is not collapsed by a blur race, then pin focus inside the
       // focusable drawer section so screenshot/theme transitions cannot start the blur timer.
@@ -841,6 +866,10 @@ try {
       assert.ok(commandClip.inputHeight >= 28 && commandClip.inputBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
       assert.ok(commandClip.sendTop >= 0 && commandClip.sendBottom <= commandClip.innerHeight, JSON.stringify(commandClip));
       await assertVisibleInViewport(companion, '[data-testid="companion-command-input"]', '灵动岛输入框', { minWidth: 260, minHeight: 28 });
+      await companion.getByRole('button', { name: '选择浏览器标签页' }).click();
+      await companion.getByRole('option', { name: 'Chrome · Smoke 示例页' }).click();
+      await companion.locator('[data-radix-popper-content-wrapper]').waitFor({ state: 'detached' });
+      await companion.getByRole('button', { name: '选择浏览器标签页' }).filter({ hasText: 'Chrome · Smoke 示例页' }).waitFor({ state: 'visible' });
       await saveIslandShot('island-drawer-chat');
 
       const islandTabs = companion.getByRole('group', { name: '灵动岛视图' });
@@ -881,7 +910,9 @@ try {
       );
       await saveIslandShot('island-model-picker');
       await companion.keyboard.press('Escape');
-      await companion.getByRole('option').first().waitFor({ state: 'hidden' });
+      // Wait for the actual model Popper, not the first option (the browser-target options are a separate set).
+      await companion.locator('[data-radix-popper-content-wrapper]').waitFor({ state: 'detached' });
+      await companion.waitForFunction(() => document.querySelector('[data-surface]')?.getAttribute('data-surface') === 'input');
       // Playwright's `waitFor(visible)` can stay false for this textarea even when
       // `isVisible()`/checkVisibility() are true after the island popover closes; assert both
       // attachment and the visibility predicate directly instead.
@@ -903,7 +934,7 @@ try {
         type: index % 2 ? '' : 'image/png',
         base64: imageBase64,
       }));
-      await pasteImages(companion, '告诉 WALLA 你想做什么', companionImages);
+      await pasteImages(companion, '告诉 Wick 你想做什么', companionImages);
       await companion.getByRole('button', { name: `预览图片 ${companionImages[5].name}` }).waitFor({ state: 'visible' });
       const companionImagesClip = await companion.evaluate(() => {
         const input = document.querySelector('[data-testid="companion-command-input"]')?.getBoundingClientRect();
@@ -930,8 +961,8 @@ try {
       // --theme both 复用同一 Electron 实例：清掉上一轮交接留在永久对话里的草稿和图片，
       // 否则工作台会判定“目标已有未发送内容”而停在替换确认框，交接永远不会 ACK。
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: 'WALLA · 专属对话' }).click();
-      const permanentInput = main.getByLabel('WALLA 消息');
+      await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
+      const permanentInput = main.getByLabel('Wick 消息');
       await permanentInput.waitFor({ state: 'visible' });
       const stagedChip = main.getByRole('button', { name: /^移除图片 / });
       for (let remaining = await stagedChip.count(); remaining > 0; remaining -= 1) {
@@ -977,7 +1008,7 @@ try {
         target.__handoffAck = null;
         if (target.__handoffAckBound) return;
         target.__handoffAckBound = true;
-        window.goallead.onCompanionEvent(event => { if (event.kind === 'handoff-ack') target.__handoffAck = event; });
+        window.wick.onCompanionEvent(event => { if (event.kind === 'handoff-ack') target.__handoffAck = event; });
       });
       // Keep one real file Context chip on the island through the handoff to prove the new
       // stagedFileContextIds transport and the island-side ACK cleanup.
@@ -1017,7 +1048,7 @@ try {
         plan: { planId: approvalPlanId, revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
       });
       approvalStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '等待方案确认' }), approval.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '等待方案确认' }), approval.task.id);
       await waitForSurface('approval');
       await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
       assert.equal(await companion.getByTestId('island-approval-card').count(), 1);
@@ -1025,7 +1056,7 @@ try {
       assert.equal(await companion.getByLabel('待处理队列切换').count(), 0);
       await saveIslandShot('island-approval');
 
-      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), approval.task.id);
+      await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), approval.task.id);
 
       // 桌面操控审批面：同时校验目标应用、风险与已有的真实批准入口（前一个待办已归档，单卡渲染）。
       const desktopApprovalStore = new Store(join(dataDir, TASK_DATABASE));
@@ -1039,14 +1070,14 @@ try {
         },
       });
       desktopApprovalStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '桌面操控待批准' }), desktopApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '桌面操控待批准' }), desktopApprovalTask.task.id);
       await waitForSurface('approval');
       await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
       assert.equal(await companion.getByText('目标应用：备忘录').count(), 1);
       assert.equal(await companion.getByText('风险：会修改你的文档内容').count(), 1);
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
       await saveIslandShot('companion-approval');
-      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), desktopApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), desktopApprovalTask.task.id);
 
       // Stage B Folder-Grant approval: detail rows, sandbox warning, and the task/persistent
       // scope switch (default task-only) must render before the two terminal buttons.
@@ -1064,7 +1095,7 @@ try {
         },
       });
       stageBApprovalStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '文件夹授权待批准' }), stageBApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '文件夹授权待批准' }), stageBApprovalTask.task.id);
       await waitForSurface('approval');
       await companion.getByTestId('island-approval-card').waitFor({ state: 'visible' });
       await companion.getByText('文件夹：granted-folder').waitFor({ state: 'visible' });
@@ -1077,7 +1108,7 @@ try {
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
       assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
       await saveIslandShot('island-stage-b-approval');
-      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), stageBApprovalTask.task.id);
 
       // Command and MCP approvals share the same card contract but have their own labels and no
       // Folder-Grant scope switch; seed each once to prove the two-button/no-scope variant.
@@ -1094,14 +1125,14 @@ try {
         },
       });
       commandApprovalStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '命令待批准' }), commandApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '命令待批准' }), commandApprovalTask.task.id);
       await waitForSurface('approval');
       await companion.getByText('命令：python3 -c "print(1)"').first().waitFor({ state: 'visible' });
       assert.equal(await companion.getByRole('group', { name: '授权范围' }).count(), 0);
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
       assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
       await saveIslandShot('island-command-approval');
-      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), commandApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), commandApprovalTask.task.id);
 
       const mcpApprovalStore = new Store(join(dataDir, TASK_DATABASE));
       const mcpApprovalTask = mcpApprovalStore.workspace.createTask({ title: 'MCP 待批准', model });
@@ -1115,32 +1146,32 @@ try {
         },
       });
       mcpApprovalStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: 'MCP 待批准' }), mcpApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: 'MCP 待批准' }), mcpApprovalTask.task.id);
       await waitForSurface('approval');
       await companion.getByText('MCP Server：本地工具示例').first().waitFor({ state: 'visible' });
       assert.equal(await companion.getByRole('group', { name: '授权范围' }).count(), 0);
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
       assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
       await saveIslandShot('island-mcp-approval');
-      await companion.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), mcpApprovalTask.task.id);
+      await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), mcpApprovalTask.task.id);
 
       const finishStore = new Store(join(dataDir, TASK_DATABASE));
       finishStore.agents.finishTurn(activeTask.session.id, liveRun.id, 'succeeded', '已整理 3 条要点。', null);
       finishStore.agents.finishTurn(secondLiveTask.session.id, secondRun.id, 'succeeded', '网页结果已核对。', null);
       finishStore.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '实时运行任务' }), activeTask.task.id);
       await waitForSurface('delivery');
       await companion.getByTestId('island-delivery-card').waitFor({ state: 'visible' });
       assert.equal(await companion.getByTestId('island-delivery-card').count(), 1);
       await saveIslandShot('island-delivery');
       const deliveryUnread = await companion.evaluate(async () =>
-        (await window.goallead.getCompanionState()).unreadTaskIds ?? []);
+        (await window.wick.getCompanionState()).unreadTaskIds ?? []);
       assert.ok(deliveryUnread.length > 0);
-      await companion.evaluate(ids => window.goallead.setCompanionSurface({
+      await companion.evaluate(ids => window.wick.setCompanionSurface({
         action: 'dismiss_delivery', clearUnreadTaskIds: ids,
       }), deliveryUnread);
 
-      await companion.evaluate(taskId => window.goallead.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
+      await companion.evaluate(taskId => window.wick.setCompanionSurface({ action: 'open_preview', taskId, focus: true }), longTask.task.id);
       await companion.getByLabel('岛内预览').waitFor({ state: 'visible' });
       await saveIslandShot('island-quicklook');
       // `任务截图` is an image alt/h2, not a form label: getByLabel can never match it.
@@ -1194,7 +1225,7 @@ try {
       await saveIslandShot('island-artifact');
       await companion.keyboard.press('Escape');
       await companion.getByRole('dialog', { name: '截图预览' }).waitFor({ state: 'hidden' });
-      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' }));
+      await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
 
       await app.evaluate(({ BrowserWindow }) => {
         const mainWindow = BrowserWindow.getAllWindows()
@@ -1217,7 +1248,7 @@ try {
       // Stage C: standalone offer, then the same-task unread delivery + offer composite and the
       // pinned three-group queue. Offers are seeded after the idle proof so they cannot mask it.
       const stageC = await seedStageCOffers();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
       await waitForSurface('offer');
       await companion.getByTestId('island-offer-card').waitFor({ state: 'visible' });
       assert.equal(await companion.getByTestId('island-offer-card').count(), 1);
@@ -1227,7 +1258,7 @@ try {
       const stageCFinish = new Store(join(dataDir, TASK_DATABASE));
       stageCFinish.agents.finishTurn(stageC.sessionId, stageC.runId, 'succeeded', '需求写密码，设计稿写验证码，两份材料仍不一致。', null);
       stageCFinish.close();
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
       await waitForSurface('delivery');
       await companion.getByTestId('island-delivery-card').waitFor({ state: 'visible' });
       await companion.getByTestId('island-delivery-merged-offer').waitFor({ state: 'visible' });
@@ -1246,23 +1277,23 @@ try {
       await saveIslandShot('island-queue');
 
       // Clear the seeded Stage C items so later recipes keep their single-card expectations.
-      await companion.evaluate(() => window.goallead.setCompanionSurface({ action: 'collapse' }));
+      await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
       const stageCUnread = await companion.evaluate(async () =>
-        (await window.goallead.getCompanionState()).unreadTaskIds ?? []);
-      await companion.evaluate(ids => window.goallead.setCompanionSurface({
+        (await window.wick.getCompanionState()).unreadTaskIds ?? []);
+      await companion.evaluate(ids => window.wick.setCompanionSurface({
         action: 'dismiss_delivery', clearUnreadTaskIds: ids,
       }), stageCUnread.length ? stageCUnread : [stageC.taskId]);
       await companion.evaluate(async ids => {
         // Composite convergence already withdrew the task-bound offer when its delivery was dismissed.
-        const state = await window.goallead.proactivityState();
+        const state = await window.wick.proactivityState();
         const active = new Set(state.activeOffers.map(offer => offer.id));
         for (const offerId of ids) {
           if (active.has(offerId)) {
-            await window.goallead.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
+            await window.wick.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
           }
         }
       }, stageC.offerIds);
-      await companion.evaluate(id => window.goallead.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
 
       await main.getByTestId('nav-workbench').click();
       await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
@@ -1291,7 +1322,7 @@ try {
       await main.keyboard.press('Escape');
       await main.getByRole('option').first().waitFor({ state: 'hidden' });
 
-      await pasteImages(main, 'WALLA 消息', [
+      await pasteImages(main, 'Wick 消息', [
         { name: '普通图片.png', type: 'image/png', base64: imageBase64 },
         { name: '空-MIME-图片.PNG', type: '', base64: imageBase64 },
       ]);
@@ -1307,7 +1338,7 @@ try {
       // Stage B routes non-image drops to file Context; a synthetic File has no filesystem path,
       // so the composer must explain that the native picker is required instead of the old
       // image-only rejection.
-      await pasteImages(main, 'WALLA 消息', [{ name: '不支持的文件.txt', type: '', base64: imageBase64 }]);
+      await pasteImages(main, 'Wick 消息', [{ name: '不支持的文件.txt', type: '', base64: imageBase64 }]);
       await main.getByRole('alert').filter({ hasText: '无法获取这些文件的本地路径' }).waitFor({ state: 'visible' });
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const imageHandoffShot = join(opts.outDir, `workbench-image-handoff-${theme}.png`);
@@ -1384,7 +1415,7 @@ try {
       const workbenchLiveRun = workbenchLiveStore.agents.startTurn(activeTask.session.id, '验证实时进度', null, randomUUID());
       workbenchLiveStore.agents.event(activeTask.session.id, workbenchLiveRun.id, { kind: 'change', exitCode: null, text: '正在整理实时步骤' });
       workbenchLiveStore.close();
-      await main.evaluate(taskId => window.goallead.renameTask({ taskId, title: '实时运行任务' }), activeTask.task.id);
+      await main.evaluate(taskId => window.wick.renameTask({ taskId, title: '实时运行任务' }), activeTask.task.id);
       await main.locator('.task-sidebar button', { hasText: '实时运行任务' }).first().click();
       await main.getByText('正在执行 · 正在整理实时步骤').waitFor({ state: 'visible', timeout: 8000 });
       const activeProgress = main.getByRole('progressbar', { name: '当前执行进度' });
@@ -1394,9 +1425,9 @@ try {
       const runningShot = join(opts.outDir, `workbench-running-${theme}.png`);
       await main.screenshot({ path: runningShot });
       shots.push(runningShot);
-      await main.evaluate(() => window.goallead.setAppPreferences({ reduceMotion: true }));
+      await main.evaluate(() => window.wick.setAppPreferences({ reduceMotion: true }));
       await main.waitForFunction(() => getComputedStyle(document.querySelector('.progress-indeterminate')).animationName === 'none');
-      await main.evaluate(() => window.goallead.setAppPreferences({ reduceMotion: false }));
+      await main.evaluate(() => window.wick.setAppPreferences({ reduceMotion: false }));
       const finishedStore = new Store(join(dataDir, TASK_DATABASE));
       for (const run of finishedStore.agents.runningRuns()) {
         finishedStore.agents.finishTurn(run.agentId, run.id, 'interrupted', null, '烟测结束');
@@ -1411,7 +1442,7 @@ try {
         plan: { planId: randomUUID(), revision: 1, change: 'initial', summary: '整理并输出报告', details: '先核对页面，再整理结论。', reason: '需要确认执行路线', basis: '当前页面内容', phase: 'proposed' },
       });
       workbenchApprovalStore.close();
-      await main.evaluate(id => window.goallead.renameTask({ taskId: id, title: '工作台方案确认' }), workbenchApproval.task.id);
+      await main.evaluate(id => window.wick.renameTask({ taskId: id, title: '工作台方案确认' }), workbenchApproval.task.id);
       await main.locator('.task-sidebar button', { hasText: '工作台方案确认' }).first().click();
       const approveButton = main.getByRole('button', { name: '批准执行' });
       await approveButton.waitFor({ state: 'visible', timeout: 8000 });
@@ -1438,7 +1469,7 @@ try {
       await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
       assert.equal(await moreButton.evaluate(element => element === document.activeElement), true);
       await main.getByRole('button', { name: '返回专属对话' }).click();
-      await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), workbenchApproval.task.id);
+      await main.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), workbenchApproval.task.id);
 
       // 工作台侧的 Stage B 审批卡与灵动岛共用字段：详情行、沙箱告警、默认仅本次任务。
       const stageBWorkbenchStore = new Store(join(dataDir, TASK_DATABASE));
@@ -1455,7 +1486,7 @@ try {
         },
       });
       stageBWorkbenchStore.close();
-      await main.evaluate(id => window.goallead.renameTask({ taskId: id, title: '工作台文件夹授权' }), stageBWorkbench.task.id);
+      await main.evaluate(id => window.wick.renameTask({ taskId: id, title: '工作台文件夹授权' }), stageBWorkbench.task.id);
       await main.locator('.task-sidebar button', { hasText: '工作台文件夹授权' }).first().click();
       await main.getByText('文件夹：granted-folder').waitFor({ state: 'visible', timeout: 8000 });
       await main.getByText('文件：plan.md').waitFor({ state: 'visible' });
@@ -1472,16 +1503,16 @@ try {
       await main.screenshot({ path: stageBWorkbenchShot });
       shots.push(stageBWorkbenchShot);
       await main.getByRole('button', { name: '返回专属对话' }).click();
-      await main.evaluate(id => window.goallead.archiveTask({ taskId: id, archived: true }), stageBWorkbench.task.id);
+      await main.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), stageBWorkbench.task.id);
 
-      // 语音聆听态：依赖 GOALLEAD_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
+      // 语音聆听态：依赖 WICK_VOICE_SMOKE_MOCK=1 的确定性假采集，不触发 TCC。
       // 关闭自动发送，避免 mock 周期性 final 在长截图期间派生真实 Home 轮次干扰后续步骤。
       const surfaceBeforeVoice = await companion.evaluate(async () =>
-        (await window.goallead.getCompanionState()).surface);
+        (await window.wick.getCompanionState()).surface);
       await companion.evaluate(async () => {
-        const state = await window.goallead.getVoiceState();
-        await window.goallead.setVoiceSettings({ ...state.settings, autoSendAfterTranscription: false });
-        await window.goallead.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+        const state = await window.wick.getVoiceState();
+        await window.wick.setVoiceSettings({ ...state.settings, autoSendAfterTranscription: false });
+        await window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
       });
       await waitForSurface('voice_listening');
       const voiceLayout = await companion.evaluate(() => {
@@ -1513,7 +1544,7 @@ try {
       assert.ok(inside(voiceLayout.stop), `「停止并识别」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
       assert.ok(inside(voiceLayout.cancel), `「取消语音」按钮必须完整位于视口内: ${JSON.stringify(voiceLayout)}`);
       await saveIslandShot('companion-voice-listening');
-      await companion.evaluate(() => window.goallead.cancelVoiceCapture());
+      await companion.evaluate(() => window.wick.cancelVoiceCapture());
       await waitForSurface(surfaceBeforeVoice);
       assert.equal(await companion.locator('[data-surface="voice_listening"]').count(), 0, '取消语音后必须退出聆听态');
     }
@@ -1592,8 +1623,8 @@ try {
     // After both themes are captured, mutate the disposable profile once to prove the actual
     // edit/remove/clear write path (the per-theme passes only open and cancel dialogs).
     await main.getByTestId('nav-workbench').click();
-    await main.getByRole('button', { name: 'WALLA 眼中的我' }).click();
-    await main.getByRole('heading', { name: 'WALLA 眼中的我' }).waitFor({ state: 'visible' });
+    await main.getByRole('button', { name: 'Wick 眼中的我' }).click();
+    await main.getByRole('heading', { name: 'Wick 眼中的我' }).waitFor({ state: 'visible' });
     await main.getByRole('tab', { name: /我推测的/ }).click();
     const edited = '烟测编辑后的推测';
     await main.getByRole('button', { name: /编辑 解释原理时给一个具体例子/ }).click();
@@ -1660,6 +1691,7 @@ try {
   throw error;
 } finally {
   // 断言失败时也必须收掉 Electron / helper / worker：它们持有 workRoot 里的 profile。
+  smokeBrowserSocket?.close();
   await app?.close().catch(() => {});
   await rm(workRoot, { recursive: true, force: true });
 }

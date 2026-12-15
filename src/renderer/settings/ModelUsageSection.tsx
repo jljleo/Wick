@@ -166,8 +166,12 @@ export function ModelUsageSection({
   }
 
   const locked = agent.configurationLocked === true && !agent.backgroundRefresh;
-  const runningProviders = new Set((workspace?.tasks ?? [])
-    .filter(task => task.status === 'running')
+  const activeContainers = [
+    ...(workspace?.home ? [workspace.home] : []),
+    ...(workspace?.tasks ?? []),
+  ];
+  const runningProviders = new Set(activeContainers
+    .filter(task => task.status === 'running' || task.status === 'waiting')
     .flatMap(task => task.participants.map(participant => participant.model.provider)));
   const provider = agent.catalog.find(item => item.id === settings.agent.provider);
   const model = provider?.models.find(item => item.id === settings.agent.model);

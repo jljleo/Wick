@@ -3,21 +3,21 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import { SettingsView } from '../../src/renderer/settings/SettingsView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
-import { FakeGoalLeadBridge } from './helpers/fake-bridge.ts';
+import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
 let uninstall: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 
 afterEach(() => { unsubscribe?.(); uninstall?.(); useAppStore.getState().resetForTest(); });
 
-async function mount(fake: FakeGoalLeadBridge) {
+async function mount(fake: FakeWickBridge) {
   uninstall = fake.installAsWindowGlobal();
   await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
   render(<SettingsView section="commands-skills-mcp" onSelectSection={() => {}} />);
 }
 
 test('技能设置展示内置/本机/外部技能、冲突诊断并即时切换启停', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   const externalDirId = crypto.randomUUID();
   fake.skillsState.skills = [
     { id: 'browser-use', name: '浏览器操作', description: '依据真实网页结果执行和核对操作。', source: 'builtin', enabled: true },
@@ -72,11 +72,11 @@ test('技能设置展示内置/本机/外部技能、冲突诊断并即时切换
 });
 
 test('技能切换失败时展示可操作错误且不改动开关', async () => {
-  const fake = new FakeGoalLeadBridge();
+  const fake = new FakeWickBridge();
   fake.skillsState.skills.push(
     { id: 'notes', name: '笔记整理', description: '本地技能。', source: 'local', enabled: true },
   );
-  fake.setNextCallError('toggleSkill', { code: 'GOALLEAD_404', message: '找不到该技能，可能已被移除。' });
+  fake.setNextCallError('toggleSkill', { code: 'WICK_404', message: '找不到该技能，可能已被移除。' });
   await mount(fake);
 
   const notes = await screen.findByRole('checkbox', { name: '启用 笔记整理' });

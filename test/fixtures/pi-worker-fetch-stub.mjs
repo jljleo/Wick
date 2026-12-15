@@ -8,8 +8,8 @@ Object.defineProperty(net, 'fetch', { configurable: true, writable: true, value:
   assert.equal(url.origin, 'https://pi.dev');
   assert.equal(url.pathname, '/api/models/providers/kimi-coding');
   assert.equal(new Headers(init?.headers).has('authorization'), false);
-  appendFileSync(process.env.GOALLEAD_CATALOG_LOG, `${url.pathname}${url.search}\n`);
-  const fixture = JSON.parse(readFileSync(process.env.GOALLEAD_CATALOG_FIXTURE, 'utf8'));
+  appendFileSync(process.env.WICK_CATALOG_LOG, `${url.pathname}${url.search}\n`);
+  const fixture = JSON.parse(readFileSync(process.env.WICK_CATALOG_FIXTURE, 'utf8'));
   if (fixture.delayMs) await new Promise((resolve, reject) => {
     const timer = setTimeout(resolve, fixture.delayMs);
     init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('synthetic catalog refresh cancelled')); }, { once: true });

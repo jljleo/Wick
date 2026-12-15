@@ -21,7 +21,7 @@ test('结构化日志携带服务与事件，并脱敏凭证和用户文本', as
     apiKey: 'secret-key',
     nested: { token: 'secret-token', deeper: { secret: 'deep-secret', list: [{ authorization: 'Bearer abc' }] } },
     text: '用户私有消息',
-    code: 'GOALLEAD_409',
+    code: 'WICK_409',
     url: 'https://auth.example/authorize?code=secret',
     message: 'request failed with Bearer tok123 and ?access_token=abc123',
     error: new Error('upstream sk-1234567890abcdef failed'),
@@ -40,7 +40,7 @@ test('结构化日志携带服务与事件，并脱敏凭证和用户文本', as
   assert.equal(line.nested.deeper.secret, '[REDACTED]');
   assert.equal(line.nested.deeper.list[0].authorization, '[REDACTED]');
   assert.equal(line.text, '[REDACTED]');
-  assert.equal(line.code, 'GOALLEAD_409');
+  assert.equal(line.code, 'WICK_409');
   assert.equal(line.url, '[REDACTED]');
   assert.ok(!line.message.includes('tok123') && !line.message.includes('abc123'));
   assert.ok(!JSON.stringify(line.error).includes('sk-1234567890abcdef'));

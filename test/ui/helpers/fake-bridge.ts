@@ -1,4 +1,4 @@
-import type { AppTheme, GoalLeadApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
+import type { AppTheme, WickApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
 import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
 import type { VoiceModelId, VoiceModelRuntimeState } from '../../../src/voice/voice-contract.ts';
 import { projectIslandSurface, summarizeIslandEnvironment } from '../../../src/electron/island-projector.ts';
@@ -60,10 +60,10 @@ const defaultVoiceState = (): VoiceStateSnapshot => ({
   workerStatus: 'ready',
 });
 
-export class FakeGoalLeadBridge implements GoalLeadApi {
+export class FakeWickBridge implements WickApi {
   readonly cspNonce = 'test-nonce';
   initialTheme: AppTheme = 'dark';
-  workspace: WorkspaceSnapshot = { tasks: [], home: null, busy: false, skills: [
+  workspace: WorkspaceSnapshot = { tasks: [], home: null, skills: [
     { id: 'browser-use', name: '日常浏览器', description: '使用已连接的浏览器' },
     { id: 'research', name: '调研', description: '收集和整理信息' },
     { id: 'review', name: '审阅', description: '检查已有内容' },
@@ -126,8 +126,6 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   /** Path returned by the fake native folder picker; `null` simulates a cancelled dialog. */
   pickedFolderGrantPath: string | null = '/Users/test/Projects/new-folder';
   completeImagesImmediately = true;
-  /** Opt-in legacy 409 busy rejection for tests verifying busy-error UI recovery. */
-  rejectWhenBusy = false;
   draftDirty = false;
   voiceState: VoiceStateSnapshot = defaultVoiceState();
   private voiceListeningActive = false;
@@ -145,12 +143,12 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   private proactivityListeners = new Set<(state: ProactivityActiveState) => void>();
   private operations = new Map<string, { taskId: string; input: string }>();
   private submissions = new Map<string, { text: string; runId: string }>();
-  private calls = new Map<keyof GoalLeadApi, unknown[][]>();
-  private errors = new Map<keyof GoalLeadApi, { code?: string; message: string }>();
+  private calls = new Map<keyof WickApi, unknown[][]>();
+  private errors = new Map<keyof WickApi, { code?: string; message: string }>();
 
   constructor() { this.seedHome(); }
 
-  private async run<T>(method: keyof GoalLeadApi, args: unknown[], action: () => T | Promise<T>): Promise<T> {
+  private async run<T>(method: keyof WickApi, args: unknown[], action: () => T | Promise<T>): Promise<T> {
     const calls = this.calls.get(method) ?? []; calls.push(clone(args)); this.calls.set(method, calls);
     const failure = this.errors.get(method);
     if (failure) { this.errors.delete(method); throw Object.assign(new Error(failure.message), { code: failure.code }); }
@@ -158,12 +156,12 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }
   private task(taskId: string): TaskSummary {
     const task = this.workspace.tasks.find(item => item.id === taskId);
-    if (!task) throw Object.assign(new Error('任务不存在。'), { code: 'GOALLEAD_404' });
+    if (!task) throw Object.assign(new Error('任务不存在。'), { code: 'WICK_404' });
     return task;
   }
   private detail(taskId: string): TaskDetail {
     const detail = this.details.get(taskId);
-    if (!detail) throw Object.assign(new Error('任务不存在。'), { code: 'GOALLEAD_404' });
+    if (!detail) throw Object.assign(new Error('任务不存在。'), { code: 'WICK_404' });
     detail.task = this.task(taskId);
     return detail;
   }
@@ -302,9 +300,9 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }
 
   installAsWindowGlobal(): () => void {
-    const previous = Object.getOwnPropertyDescriptor(window, 'goallead');
-    Object.defineProperty(window, 'goallead', { configurable: true, writable: true, value: this });
-    return () => { if (previous) Object.defineProperty(window, 'goallead', previous); else Reflect.deleteProperty(window, 'goallead'); };
+    const previous = Object.getOwnPropertyDescriptor(window, 'wick');
+    Object.defineProperty(window, 'wick', { configurable: true, writable: true, value: this });
+    return () => { if (previous) Object.defineProperty(window, 'wick', previous); else Reflect.deleteProperty(window, 'wick'); };
   }
   emitCompanionEvent(event: CompanionEvent): void { for (const listener of [...this.listeners]) listener(clone(event)); }
   seedTask(summary: Partial<TaskSummary>, detail?: Partial<TaskDetail>): TaskSummary {
@@ -353,22 +351,15 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     detail.task.status = status;
     if (emit) this.sync('workspace');
   }
-  setNextCallError(method: keyof GoalLeadApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
-  recordCalls(method: keyof GoalLeadApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
+  setNextCallError(method: keyof WickApi, error: { code?: string; message: string }): void { this.errors.set(method, error); }
+  recordCalls(method: keyof WickApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
-  private hasRunningWorkTask(): boolean {
-    return this.workspace.tasks.some(task => !task.home && task.id !== this.companionState.homeTaskId && task.status === 'running');
-  }
   getWorkspace() {
-    return this.run('getWorkspace', [], () => {
-      const snapshot = clone(this.workspace);
-      snapshot.busy = snapshot.busy || this.hasRunningWorkTask();
-      return snapshot;
-    });
+    return this.run('getWorkspace', [], () => clone(this.workspace));
   }
   seedHome(summary: Partial<TaskSummary> = {}): TaskSummary {
     const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
-    const home: TaskSummary = { id, primarySessionId: sessionId, title: 'WALLA · 专属对话', paused: false, archivedAt: null,
+    const home: TaskSummary = { id, primarySessionId: sessionId, title: 'Wick · 专属对话', paused: false, archivedAt: null,
       createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: true, status: 'idle', action: '', error: null, failure: null,
       latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
     this.workspace.home = home;
@@ -377,7 +368,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }
   private homeDetail(): HomeDetail {
     const home = this.workspace.home;
-    if (!home) throw Object.assign(new Error('Home 尚未创建。'), { code: 'GOALLEAD_404' });
+    if (!home) throw Object.assign(new Error('Home 尚未创建。'), { code: 'WICK_404' });
     const detail = this.homeDetails.get(home.id);
     if (!detail) {
       const created: HomeDetail = { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 };
@@ -390,7 +381,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   getHome(): Promise<HomeDetail> {
     try { return Promise.resolve(clone(this.homeDetail())); } catch (error) { return Promise.reject(error); }
   }
-  sendHomeMessage(input: Parameters<GoalLeadApi['sendHomeMessage']>[0]) {
+  sendHomeMessage(input: Parameters<WickApi['sendHomeMessage']>[0]) {
     return this.run('sendHomeMessage', [input], () => {
       const detail = this.homeDetail();
       const at = new Date().toISOString();
@@ -405,41 +396,38 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       detail.home.status = 'succeeded';
       detail.home.updatedAt = at;
       detail.messages.push({ id: uuid(), role: 'user', text: input.text, at, senderAgentId: null, runId: run.id,
-        sessionId, agentName: 'WALLA', senderName: null });
+        sessionId, agentName: 'Wick', senderName: null });
       detail.events.push({ id: detail.events.length + 1, agentId: sessionId, runId: run.id, at, kind: 'status', text: '完成', exitCode: 0 });
       this.sync('workspace');
       return clone(detail);
     });
   }
-  reassignContinuedTask(input: Parameters<GoalLeadApi['reassignContinuedTask']>[0]) {
-    return this.run('reassignContinuedTask', [input], () => { throw Object.assign(new Error('没有可改派的任务。'), { code: 'GOALLEAD_404' }); });
+  reassignContinuedTask(input: Parameters<WickApi['reassignContinuedTask']>[0]) {
+    return this.run('reassignContinuedTask', [input], () => { throw Object.assign(new Error('没有可改派的任务。'), { code: 'WICK_404' }); });
   }
-  getTask(input: Parameters<GoalLeadApi['getTask']>[0]) { return this.run('getTask', [input], () => clone(this.detail(input.taskId))); }
-  createTask(input: Parameters<GoalLeadApi['createTask']>[0]) { return this.run('createTask', [input], () => {
+  getTask(input: Parameters<WickApi['getTask']>[0]) { return this.run('getTask', [input], () => clone(this.detail(input.taskId))); }
+  createTask(input: Parameters<WickApi['createTask']>[0]) { return this.run('createTask', [input], () => {
     const existing = input.operationId && this.operations.get(input.operationId);
     const operationInput = JSON.stringify({ title: input.title, model: input.model });
     if (existing) {
-      if (existing.input !== operationInput) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' });
+      if (existing.input !== operationInput) throw Object.assign(new Error('请求内容不一致。'), { code: 'WICK_409' });
       return clone(this.task(existing.taskId));
     }
     const task = this.seedTask({ title: input.title });
     if (input.operationId) this.operations.set(input.operationId, { taskId: task.id, input: operationInput });
     this.sync('workspace'); return task;
   }); }
-  renameTask(input: Parameters<GoalLeadApi['renameTask']>[0]) { return this.run('renameTask', [input], () => { const task = this.task(input.taskId); task.title = input.title; this.sync('workspace'); return clone(task); }); }
-  archiveTask(input: Parameters<GoalLeadApi['archiveTask']>[0]) { return this.run('archiveTask', [input], () => { const task = this.task(input.taskId); task.archivedAt = input.archived ? new Date().toISOString() : null; this.sync('workspace'); return clone(task); }); }
-  sendTaskMessage(input: Parameters<GoalLeadApi['sendTaskMessage']>[0]) { return this.run('sendTaskMessage', [input], () => {
+  renameTask(input: Parameters<WickApi['renameTask']>[0]) { return this.run('renameTask', [input], () => { const task = this.task(input.taskId); task.title = input.title; this.sync('workspace'); return clone(task); }); }
+  archiveTask(input: Parameters<WickApi['archiveTask']>[0]) { return this.run('archiveTask', [input], () => { const task = this.task(input.taskId); task.archivedAt = input.archived ? new Date().toISOString() : null; this.sync('workspace'); return clone(task); }); }
+  sendTaskMessage(input: Parameters<WickApi['sendTaskMessage']>[0]) { return this.run('sendTaskMessage', [input], () => {
     const key = `${input.taskId}:${input.requestId}`;
     const existing = this.submissions.get(key);
-    if (existing) { if (existing.text !== input.text) throw Object.assign(new Error('请求内容不一致。'), { code: 'GOALLEAD_409' }); return { runId: existing.runId }; }
-    if (needsBrowserOutcomeReview(this.task(input.taskId))) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
-    const busy = this.workspace.busy || this.hasRunningWorkTask();
-    if (busy && this.rejectWhenBusy) throw Object.assign(new Error('当前有任务正在执行。'), { code: 'GOALLEAD_409' });
+    if (existing) { if (existing.text !== input.text) throw Object.assign(new Error('请求内容不一致。'), { code: 'WICK_409' }); return { runId: existing.runId }; }
+    if (needsBrowserOutcomeReview(this.task(input.taskId))) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'WICK_409' });
     const detail = this.detail(input.taskId); const runId = uuid(); const task = detail.task;
     detail.messages.push({ id: uuid(), role: 'user', text: input.text, at: new Date().toISOString(), senderAgentId: null, runId,
-      sessionId: task.primarySessionId, agentName: 'WALLA', senderName: null });
+      sessionId: task.primarySessionId, agentName: 'Wick', senderName: null });
     detail.messageCursor = detail.messages.length;
-    const queued = busy && !(input.stagedImageIds?.length && this.completeImagesImmediately);
     const runStatus = input.stagedImageIds?.length && this.completeImagesImmediately ? 'succeeded' as const : 'running' as const;
     const run = {
       id: runId, agentId: task.primarySessionId, senderAgentId: null, requestId: input.requestId,
@@ -450,9 +438,9 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     task.latestRun = run;
     task.browserOutcomeUncertain = false;
     detail.runs.unshift(run);
-    task.status = queued ? 'queued' : runStatus; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
+    task.status = runStatus; this.submissions.set(key, { text: input.text, runId }); this.sync('workspace'); return { runId };
   }); }
-  getTaskSubmission(input: Parameters<GoalLeadApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => {
+  getTaskSubmission(input: Parameters<WickApi['getTaskSubmission']>[0]) { return this.run('getTaskSubmission', [input], () => {
     const key = `${input.taskId}:${input.requestId}`;
     if (this.submission === 'applied' && !this.submissions.has(key)) {
       const detail = this.detail(input.taskId); const task = detail.task; const runId = uuid();
@@ -468,18 +456,18 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     }
     return this.submission;
   }); }
-  reviewBrowserOutcome(input: Parameters<GoalLeadApi['reviewBrowserOutcome']>[0]) { return this.run('reviewBrowserOutcome', [input], () => {
+  reviewBrowserOutcome(input: Parameters<WickApi['reviewBrowserOutcome']>[0]) { return this.run('reviewBrowserOutcome', [input], () => {
     const task = this.task(input.taskId);
-    if (!task.browserOutcomeUncertain || !task.latestRun) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'GOALLEAD_409' });
+    if (!task.browserOutcomeUncertain || !task.latestRun) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'WICK_409' });
     task.browserOutcomeReviewedRunId = task.latestRun.id; this.sync('workspace'); return clone(task);
   }); }
-  pauseTask(input: Parameters<GoalLeadApi['pauseTask']>[0]) { return this.run('pauseTask', [input], () => { const task = this.task(input.taskId); task.status = 'paused'; task.paused = true; this.sync('workspace'); return clone(task); }); }
-  cancelTask(input: Parameters<GoalLeadApi['cancelTask']>[0]) { return this.run('cancelTask', [input], () => { const task = this.task(input.taskId); task.status = 'cancelled'; this.sync('workspace'); return clone(task); }); }
-  exitTask(input: Parameters<GoalLeadApi['exitTask']>[0]) { return this.run('exitTask', [input], () => { this.task(input.taskId); this.sync('workspace'); }); }
-  deleteTask(input: Parameters<GoalLeadApi['deleteTask']>[0]) { return this.run('deleteTask', [input], () => { this.task(input.taskId); this.workspace.tasks = this.workspace.tasks.filter(task => task.id !== input.taskId); this.details.delete(input.taskId); this.sync('workspace'); }); }
-  interveneTask(input: Parameters<GoalLeadApi['interveneTask']>[0]) { return this.run('interveneTask', [input], () => {
+  pauseTask(input: Parameters<WickApi['pauseTask']>[0]) { return this.run('pauseTask', [input], () => { const task = this.task(input.taskId); task.status = 'paused'; task.paused = true; this.sync('workspace'); return clone(task); }); }
+  cancelTask(input: Parameters<WickApi['cancelTask']>[0]) { return this.run('cancelTask', [input], () => { const task = this.task(input.taskId); task.status = 'cancelled'; this.sync('workspace'); return clone(task); }); }
+  exitTask(input: Parameters<WickApi['exitTask']>[0]) { return this.run('exitTask', [input], () => { this.task(input.taskId); this.sync('workspace'); }); }
+  deleteTask(input: Parameters<WickApi['deleteTask']>[0]) { return this.run('deleteTask', [input], () => { this.task(input.taskId); this.workspace.tasks = this.workspace.tasks.filter(task => task.id !== input.taskId); this.details.delete(input.taskId); this.sync('workspace'); }); }
+  interveneTask(input: Parameters<WickApi['interveneTask']>[0]) { return this.run('interveneTask', [input], () => {
     const task = this.task(input.taskId);
-    if (needsBrowserOutcomeReview(task)) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'GOALLEAD_409' });
+    if (needsBrowserOutcomeReview(task)) throw Object.assign(new Error('请先核对浏览器执行结果。'), { code: 'WICK_409' });
     const runId = uuid();
     if (input.stagedImageIds?.length) {
       const detail = this.detail(input.taskId);
@@ -495,10 +483,10 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     } else task.status = 'running';
     this.sync('workspace'); return { runId };
   }); }
-  respondToTaskRequest(input: Parameters<GoalLeadApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
-  respondToTaskPlan(input: Parameters<GoalLeadApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
-  respondToTaskApproval(input: Parameters<GoalLeadApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
-  getTaskScreenshot(input: Parameters<GoalLeadApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'GOALLEAD_404' }); return image; }); }
+  respondToTaskRequest(input: Parameters<WickApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
+  respondToTaskPlan(input: Parameters<WickApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
+  respondToTaskApproval(input: Parameters<WickApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
+  getTaskScreenshot(input: Parameters<WickApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'WICK_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
   setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {
     this.screenSettings = clone({ ...this.screenSettings, ...input });
@@ -510,8 +498,8 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   listScreenWindows() { return this.run('listScreenWindows', [], () => {
     if (this.screenPermission === 'denied') {
       throw Object.assign(
-        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。'),
-        { code: 'GOALLEAD_403' },
+        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 Wick 重试。'),
+        { code: 'WICK_403' },
       );
     }
     return clone(this.screenWindows);
@@ -519,12 +507,12 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   captureScreen(input: CaptureScreenInput) { return this.run('captureScreen', [input], () => {
     if (this.screenPermission === 'denied') {
       throw Object.assign(
-        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 WALLA 重试。'),
-        { code: 'GOALLEAD_403' },
+        new Error('需要屏幕录制权限。请在 macOS「系统设置 → 隐私与安全性 → 录屏与系统录音」中允许本应用（开发模式请允许启动终端或 Electron），然后重启 Wick 重试。'),
+        { code: 'WICK_403' },
       );
     }
     const window = input.mode === 'window' ? this.screenWindows.find(item => item.id === input.sourceId) : undefined;
-    if (input.mode === 'window' && !window) throw Object.assign(new Error('目标窗口已关闭。'), { code: 'GOALLEAD_404' });
+    if (input.mode === 'window' && !window) throw Object.assign(new Error('目标窗口已关闭。'), { code: 'WICK_404' });
     return this.seedStagedImage({
       source: window ? 'window' : 'screen',
       label: window?.name ?? '光标所在屏幕',
@@ -538,7 +526,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return this.run('adoptStagedImages', [input], () => {
       const read = (id: string) => {
         const image = this.stagedImages.get(id);
-        if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'GOALLEAD_404' });
+        if (!image) throw Object.assign(new Error('暂存图片不存在或已被发送。'), { code: 'WICK_404' });
         return image;
       };
       const images = input.ids.map(read);
@@ -563,7 +551,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
 
   stageFileContext(input: { scope: string; taskId?: string; paths: string[] }): Promise<StagedFileContextResult> {
     return this.run('stageFileContext', [input], () => {
-      if (input.paths.length > 20) throw Object.assign(new Error('单条消息最多附带 20 项本地文件。'), { code: 'GOALLEAD_400' });
+      if (input.paths.length > 20) throw Object.assign(new Error('单条消息最多附带 20 项本地文件。'), { code: 'WICK_400' });
       const result: StagedFileContextResult = { items: [], rejected: [] };
       for (const path of input.paths) {
         if (this.blockedFileContextPaths.has(path) || path.split('/').some(part => part === '.env' || part === 'id_rsa')) {
@@ -583,7 +571,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     return this.run('adoptFileContext', [input], () => {
       const items = input.ids.map(id => {
         const item = this.stagedFileContexts.get(id);
-        if (!item) throw Object.assign(new Error('附带的本地文件已失效，请重新添加。'), { code: 'GOALLEAD_404' });
+        if (!item) throw Object.assign(new Error('附带的本地文件已失效，请重新添加。'), { code: 'WICK_404' });
         return item;
       });
       for (const id of input.discardIds ?? []) if (!input.ids.includes(id)) this.stagedFileContexts.delete(id);
@@ -617,7 +605,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   revokeSkillDir(input: RevokeSkillDirInput) {
     return this.run('revokeSkillDir', [input], () => {
       const exists = this.skillsState.externalDirs.some(directory => directory.id === input.dirId);
-      if (!exists) throw Object.assign(new Error('找不到该外部技能目录。'), { code: 'GOALLEAD_404' });
+      if (!exists) throw Object.assign(new Error('找不到该外部技能目录。'), { code: 'WICK_404' });
       this.skillsState.externalDirs = this.skillsState.externalDirs.filter(directory => directory.id !== input.dirId);
       this.sync('workspace');
       return clone(this.skillsState);
@@ -626,7 +614,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   toggleSkill(input: ToggleSkillInput) {
     return this.run('toggleSkill', [input], () => {
       const skill = this.skillsState.skills.find(item => item.id === input.skillId);
-      if (!skill) throw Object.assign(new Error('找不到该技能，可能已被移除。'), { code: 'GOALLEAD_404' });
+      if (!skill) throw Object.assign(new Error('找不到该技能，可能已被移除。'), { code: 'WICK_404' });
       skill.enabled = input.enabled;
       this.syncSkillWorkspace();
       this.sync('workspace');
@@ -649,10 +637,10 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       const path = input.path ?? this.pickedFolderGrantPath;
       if (!path) return clone(this.localCapabilities);
       if (['/', '/Users', '/System', '/Library', '/Applications'].includes(path)) {
-        throw Object.assign(new Error('该目录范围过大，不能授权为本地文件根目录。'), { code: 'GOALLEAD_400' });
+        throw Object.assign(new Error('该目录范围过大，不能授权为本地文件根目录。'), { code: 'WICK_400' });
       }
       if (this.localCapabilities.folderGrants.some(grant => grant.path === path)) {
-        throw Object.assign(new Error('该文件夹已在授权列表中。'), { code: 'GOALLEAD_409' });
+        throw Object.assign(new Error('该文件夹已在授权列表中。'), { code: 'WICK_409' });
       }
       this.localCapabilities.folderGrants.push({
         id: uuid(), path, addedAt: new Date().toISOString(),
@@ -673,7 +661,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       const before = this.localCapabilities.folderGrants.length;
       this.localCapabilities.folderGrants = this.localCapabilities.folderGrants.filter(grant => grant.id !== input.grantId);
       if (this.localCapabilities.folderGrants.length === before) {
-        throw Object.assign(new Error('找不到该文件夹授权，可能已经撤销。'), { code: 'GOALLEAD_404' });
+        throw Object.assign(new Error('找不到该文件夹授权，可能已经撤销。'), { code: 'WICK_404' });
       }
       return clone(this.localCapabilities);
     });
@@ -805,7 +793,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   }> {
     return this.run('proactivityRespondOffer', [input], () => {
       const offer = this.proactivitySnapshot.activeOffers.find(item => item.id === input.offerId);
-      if (!offer) throw Object.assign(new Error('找不到这条主动提醒。'), { code: 'GOALLEAD_404' });
+      if (!offer) throw Object.assign(new Error('找不到这条主动提醒。'), { code: 'WICK_404' });
       const action = input.action;
       let outcome: OfferHostOutcome = { kind: 'none' };
       const removeOffer = () => {
@@ -922,15 +910,15 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       return clone(this.proactivitySnapshot);
     });
   }
-  getUsage(input?: Parameters<GoalLeadApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
-  reportRendererEvent(input: Parameters<GoalLeadApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
+  getUsage(input?: Parameters<WickApi['getUsage']>[0]) { return this.run('getUsage', input === undefined ? [] : [input], () => clone(this.usage)); }
+  reportRendererEvent(input: Parameters<WickApi['reportRendererEvent']>[0]) { return this.run('reportRendererEvent', [input], () => {}); }
   getAgentState() { return this.run('getAgentState', [], () => clone(this.agentState)); }
-  selectModel(input: Parameters<GoalLeadApi['selectModel']>[0]) { return this.run('selectModel', [input], () => {
+  selectModel(input: Parameters<WickApi['selectModel']>[0]) { return this.run('selectModel', [input], () => {
     this.agentState.settings = clone(input);
     this.sync('agent');
     return clone(this.agentState);
   }); }
-  selectTaskModel(input: Parameters<GoalLeadApi['selectTaskModel']>[0]) { return this.run('selectTaskModel', [input], () => {
+  selectTaskModel(input: Parameters<WickApi['selectTaskModel']>[0]) { return this.run('selectTaskModel', [input], () => {
     const task = this.task(input.taskId);
     this.sync('workspace');
     return clone(task);
@@ -945,29 +933,29 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
   dismissProviderAuth() { return this.run('dismissProviderAuth', [], () => { this.agentState.auth = { state: 'idle' }; this.agentState.authProvider = null; this.sync('agent'); return clone(this.agentState); }); }
   disconnectProvider(provider: string) { return this.run('disconnectProvider', [provider], () => { const item = this.agentState.catalog.find(entry => entry.id === provider); if (item) item.configured = false; this.sync('agent'); return clone(this.agentState); }); }
   openProviderAuth(provider: string) { return this.run('openProviderAuth', [provider], () => {}); }
-  testProviderConnection(input: Parameters<GoalLeadApi['testProviderConnection']>[0]) { return this.run('testProviderConnection', [input], () => {
+  testProviderConnection(input: Parameters<WickApi['testProviderConnection']>[0]) { return this.run('testProviderConnection', [input], () => {
     const supplier = this.agentState.catalog.find(item => item.id === input.provider);
     if (!supplier) return { ok: false, latencyMs: 12, message: '未找到所选供应商。' };
     if (!supplier.configured) return { ok: false, latencyMs: 12, message: '该供应商尚未完成账号或密钥认证。' };
     if (!supplier.models.some(m => m.id === input.model)) return { ok: false, latencyMs: 12, message: '模型目录中暂未找到所选模型。' };
     return { ok: true, latencyMs: 18, message: '连接正常，模型配置与认证可用。' };
   }); }
-  revealAppDirectory(input: Parameters<GoalLeadApi['revealAppDirectory']>[0]) { return this.run('revealAppDirectory', [input], () => {}); }
+  revealAppDirectory(input: Parameters<WickApi['revealAppDirectory']>[0]) { return this.run('revealAppDirectory', [input], () => {}); }
   getBrowserTree() { return this.run('getBrowserTree', [], () => clone(this.browserTree)); }
   getBrowserBridgeInfo() { return this.run('getBrowserBridgeInfo', [], () => clone(this.browserBridgeInfo)); }
-  respondBrowserPairing(input: Parameters<GoalLeadApi['respondBrowserPairing']>[0]) { return this.run('respondBrowserPairing', [input], () => {
+  respondBrowserPairing(input: Parameters<WickApi['respondBrowserPairing']>[0]) { return this.run('respondBrowserPairing', [input], () => {
     const pairing = this.browserTree.pendingPairings.find(item => item.requestId === input.requestId);
     this.browserTree.pendingPairings = this.browserTree.pendingPairings.filter(item => item.requestId !== input.requestId);
     if (pairing && input.approved) this.browserBridgeInfo.pairedBrowsers.push({ browserId: pairing.browserId, browserName: pairing.browserName, approvedAt: Date.now(), connected: true });
     this.sync('browser');
   }); }
-  revokeBrowserPairing(input: Parameters<GoalLeadApi['revokeBrowserPairing']>[0]) { return this.run('revokeBrowserPairing', [input], () => { this.browserBridgeInfo.pairedBrowsers = this.browserBridgeInfo.pairedBrowsers.filter(item => item.browserId !== input.browserId); this.browserTree.browsers = this.browserTree.browsers.filter(item => item.browserId !== input.browserId); this.sync('browser'); }); }
+  revokeBrowserPairing(input: Parameters<WickApi['revokeBrowserPairing']>[0]) { return this.run('revokeBrowserPairing', [input], () => { this.browserBridgeInfo.pairedBrowsers = this.browserBridgeInfo.pairedBrowsers.filter(item => item.browserId !== input.browserId); this.browserTree.browsers = this.browserTree.browsers.filter(item => item.browserId !== input.browserId); this.sync('browser'); }); }
   revealBrowserExtension() { return this.run('revealBrowserExtension', [], () => {}); }
   restartBrowserBridge() { return this.run('restartBrowserBridge', [], () => clone(this.browserBridgeInfo)); }
-  focusBrowserTab(input: Parameters<GoalLeadApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
-  openBrowserTab(input: Parameters<GoalLeadApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
+  focusBrowserTab(input: Parameters<WickApi['focusBrowserTab']>[0]) { return this.run('focusBrowserTab', [input], () => { this.sync('browser'); }); }
+  openBrowserTab(input: Parameters<WickApi['openBrowserTab']>[0]) { return this.run('openBrowserTab', [input], () => { this.sync('browser'); return { tabId: 1 }; }); }
   getCompanionState() { return this.run('getCompanionState', [], () => clone(this.companionState)); }
-  setCompanionStealth(input: Parameters<GoalLeadApi['setCompanionStealth']>[0]) { return this.run('setCompanionStealth', [input], () => {
+  setCompanionStealth(input: Parameters<WickApi['setCompanionStealth']>[0]) { return this.run('setCompanionStealth', [input], () => {
     this.companionState.stealth = input.stealth;
     if (input.stealth) {
       this.hovering = false;
@@ -976,15 +964,15 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.syncCompanionSurface();
     return this.state();
   }); }
-  setCompanionMousePassthrough(input: Parameters<GoalLeadApi['setCompanionMousePassthrough']>[0]) {
+  setCompanionMousePassthrough(input: Parameters<WickApi['setCompanionMousePassthrough']>[0]) {
     return this.run('setCompanionMousePassthrough', [input], () => clone(this.companionState));
   }
-  setCompanionHover(input: Parameters<GoalLeadApi['setCompanionHover']>[0]) { return this.run('setCompanionHover', [input], () => {
+  setCompanionHover(input: Parameters<WickApi['setCompanionHover']>[0]) { return this.run('setCompanionHover', [input], () => {
     this.hovering = input.hovering;
     this.syncCompanionSurface();
     return this.state();
   }); }
-  setCompanionSurface(input: Parameters<GoalLeadApi['setCompanionSurface']>[0]) { return this.run('setCompanionSurface', [input], () => {
+  setCompanionSurface(input: Parameters<WickApi['setCompanionSurface']>[0]) { return this.run('setCompanionSurface', [input], () => {
     this.syncCompanionSurface();
     const env = summarizeIslandEnvironment(this.workspace.tasks as IslandTaskSnapshot[], this.companionState.homeTaskId);
     if (input.clearUnreadTaskIds?.length && this.companionState.unreadTaskIds?.length) {
@@ -1060,11 +1048,11 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.syncCompanionSurface();
     return this.state();
   }); }
-  setCompanionHotkey(input: Parameters<GoalLeadApi['setCompanionHotkey']>[0]) { return this.run('setCompanionHotkey', [input], () => { this.companionState.hotkey = input.hotkey; return this.state(); }); }
-  setCompanionDraftDirty(input: Parameters<GoalLeadApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {
+  setCompanionHotkey(input: Parameters<WickApi['setCompanionHotkey']>[0]) { return this.run('setCompanionHotkey', [input], () => { this.companionState.hotkey = input.hotkey; return this.state(); }); }
+  setCompanionDraftDirty(input: Parameters<WickApi['setCompanionDraftDirty']>[0]) { return this.run('setCompanionDraftDirty', [input], () => {
     this.draftDirty = input.dirty;
   }); }
-  ackCompanionDelivery(input: Parameters<GoalLeadApi['ackCompanionDelivery']>[0]) { return this.run('ackCompanionDelivery', [input], () => {
+  ackCompanionDelivery(input: Parameters<WickApi['ackCompanionDelivery']>[0]) { return this.run('ackCompanionDelivery', [input], () => {
     if (this.companionState.unreadTaskIds?.length) {
       const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
       if (next.length) this.companionState.unreadTaskIds = next;
@@ -1073,7 +1061,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.syncCompanionSurface();
     return this.state();
   }); }
-  setCompanionFocusTask(input: Parameters<GoalLeadApi['setCompanionFocusTask']>[0]) { return this.run('setCompanionFocusTask', [input], () => {
+  setCompanionFocusTask(input: Parameters<WickApi['setCompanionFocusTask']>[0]) { return this.run('setCompanionFocusTask', [input], () => {
     this.focusedTaskId = input.taskId;
     if (input.taskId && this.companionState.unreadTaskIds?.length) {
       const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
@@ -1082,13 +1070,13 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     }
     this.syncCompanionSurface();
   }); }
-  collapseCompanionOffer(input: Parameters<GoalLeadApi['collapseCompanionOffer']>[0]) { return this.run('collapseCompanionOffer', [input], () => {
+  collapseCompanionOffer(input: Parameters<WickApi['collapseCompanionOffer']>[0]) { return this.run('collapseCompanionOffer', [input], () => {
     if (!this.collapsedOfferIds.includes(input.offerId)) this.collapsedOfferIds = [...this.collapsedOfferIds, input.offerId];
     this.syncCompanionSurface();
     return this.state();
   }); }
-  setAppPreferences(input: Parameters<GoalLeadApi['setAppPreferences']>[0]) { return this.run('setAppPreferences', [input], () => { Object.assign(this.companionState, input); const state = this.state(); this.sync('preferences'); return state; }); }
-  openMainWindow(input?: Parameters<GoalLeadApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => {
+  setAppPreferences(input: Parameters<WickApi['setAppPreferences']>[0]) { return this.run('setAppPreferences', [input], () => { Object.assign(this.companionState, input); const state = this.state(); this.sync('preferences'); return state; }); }
+  openMainWindow(input?: Parameters<WickApi['openMainWindow']>[0]) { return this.run('openMainWindow', input ? [input] : [], () => {
     if (input?.taskId && this.companionState.unreadTaskIds?.length) {
       const next = this.companionState.unreadTaskIds.filter(id => id !== input.taskId);
       if (next.length) this.companionState.unreadTaskIds = next;
@@ -1102,7 +1090,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
       this.emitCompanionEvent({ kind: 'handoff-ack', handoffId: input.handoffId, ok: input.ok });
     });
   }
-  openExternalUrl(input: Parameters<GoalLeadApi['openExternalUrl']>[0]) { return this.run('openExternalUrl', [input], () => {
+  openExternalUrl(input: Parameters<WickApi['openExternalUrl']>[0]) { return this.run('openExternalUrl', [input], () => {
     const parsed = new URL(input.url);
     if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
       throw Object.assign(new Error('仅支持打开安全的 HTTP/HTTPS 外部链接。'), { code: 'INVALID_INPUT' });
@@ -1115,22 +1103,22 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.listeners.add(listener); return () => this.listeners.delete(listener);
   }
   getVoiceState() { return this.run('getVoiceState', [], () => clone(this.voiceState)); }
-  setVoiceSettings(input: Parameters<GoalLeadApi['setVoiceSettings']>[0]) { return this.run('setVoiceSettings', [input], () => this.patchVoiceState({ settings: clone(input) })); }
-  startVoiceCapture(input: Parameters<GoalLeadApi['startVoiceCapture']>[0]) { return this.run('startVoiceCapture', [input], () => this.patchVoiceState({
+  setVoiceSettings(input: Parameters<WickApi['setVoiceSettings']>[0]) { return this.run('setVoiceSettings', [input], () => this.patchVoiceState({ settings: clone(input) })); }
+  startVoiceCapture(input: Parameters<WickApi['startVoiceCapture']>[0]) { return this.run('startVoiceCapture', [input], () => this.patchVoiceState({
     phase: 'listening', target: clone(input.target), triggerMode: input.triggerMode ?? 'push_to_talk', error: null,
   })); }
   stopVoiceCapture() { return this.run('stopVoiceCapture', [], () => this.patchVoiceState({ phase: 'transcribing' })); }
   cancelVoiceCapture() { return this.run('cancelVoiceCapture', [], () => this.patchVoiceState({ phase: 'idle', target: null, triggerMode: null, partialTranscript: '', audioLevel: 0, error: null })); }
   stopVoicePlayback() { return this.run('stopVoicePlayback', [], () => this.patchVoiceState({ phase: 'idle', activeTtsTier: null })); }
-  downloadVoiceModel(input: Parameters<GoalLeadApi['downloadVoiceModel']>[0]) { return this.run('downloadVoiceModel', [input], () => {
+  downloadVoiceModel(input: Parameters<WickApi['downloadVoiceModel']>[0]) { return this.run('downloadVoiceModel', [input], () => {
     this.voiceState.models[input.modelId] = { ...this.voiceState.models[input.modelId], status: 'downloading', progress: 0.5 };
     return this.emitVoiceState();
   }); }
-  cancelVoiceModelDownload(input: Parameters<GoalLeadApi['cancelVoiceModelDownload']>[0]) { return this.run('cancelVoiceModelDownload', [input], () => {
+  cancelVoiceModelDownload(input: Parameters<WickApi['cancelVoiceModelDownload']>[0]) { return this.run('cancelVoiceModelDownload', [input], () => {
     this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
     return this.emitVoiceState();
   }); }
-  deleteVoiceModel(input: Parameters<GoalLeadApi['deleteVoiceModel']>[0]) { return this.run('deleteVoiceModel', [input], () => {
+  deleteVoiceModel(input: Parameters<WickApi['deleteVoiceModel']>[0]) { return this.run('deleteVoiceModel', [input], () => {
     this.voiceState.models[input.modelId] = { ...voiceModel(input.modelId) };
     return this.emitVoiceState();
   }); }
@@ -1138,7 +1126,7 @@ export class FakeGoalLeadBridge implements GoalLeadApi {
     this.voiceState.permissions = { microphone: 'granted', speechRecognition: 'granted' };
     return this.emitVoiceState();
   }); }
-  openVoicePermissionSettings(input: Parameters<GoalLeadApi['openVoicePermissionSettings']>[0]) { return this.run('openVoicePermissionSettings', [input], () => this.emitVoiceState()); }
+  openVoicePermissionSettings(input: Parameters<WickApi['openVoicePermissionSettings']>[0]) { return this.run('openVoicePermissionSettings', [input], () => this.emitVoiceState()); }
   onVoiceState(listener: (state: VoiceStateSnapshot) => void) {
     const calls = this.calls.get('onVoiceState') ?? []; calls.push([listener]); this.calls.set('onVoiceState', calls);
     this.voiceListeners.add(listener); return () => this.voiceListeners.delete(listener);

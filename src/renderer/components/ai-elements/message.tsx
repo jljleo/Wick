@@ -54,7 +54,7 @@ export function Message({ role, content, label, className, footer }: MessageProp
           <Box size={12} aria-hidden="true" />
         </span>
         <strong className="text-[12px] font-semibold text-[var(--text-secondary)]">
-          {label ?? (role === 'assistant' ? 'WALLA' : '系统')}
+          {label ?? (role === 'assistant' ? 'Wick' : '系统')}
         </strong>
         {content.trim() && (
           <Button

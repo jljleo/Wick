@@ -17,7 +17,7 @@ Pending items surface where the user cannot miss them: the island shows a single
 ## How to get to it (user POV)
 
 - Island: when a task waits on approval, the companion island switches to its approval surface with one card (`data-testid=island-approval-card`); when a run delivers, it switches to the delivery surface (`data-testid=island-delivery-card`).
-- Island: when WALLA has a proactive follow-up, an Offer card appears; a delivery for the same task merges into the composite card, and its `+N 项` badge opens the tasks tab's pinned queue.
+- Island: when Wick has a proactive follow-up, an Offer card appears; a delivery for the same task merges into the composite card, and its `+N 项` badge opens the tasks tab's pinned queue.
 - Workbench: open the waiting task from the task sidebar; its page shows `批准执行`.
 - Desktop emergency: during desktop control, the island shows the `桌面操控` banner naming the current action; the `急停…` button stops it.
 
@@ -26,7 +26,7 @@ Pending items surface where the user cannot miss them: the island shows a single
 Preconditions:
 
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
-- Preset is `workbench` or `all`. Approval and delivery fixtures are seeded by the harness; the desktop emergency banner is injected once at startup via `GOALLEAD_DESKTOP_SMOKE_MOCK=1`.
+- Preset is `workbench` or `all`. Approval and delivery fixtures are seeded by the harness; the desktop emergency banner is injected once at startup via `WICK_DESKTOP_SMOKE_MOCK=1`.
 
 - **Emergency stop (first theme only).** The `desktop_control` surface appears, the banner contains `点击「导出」并选择 PDF`, and the stop button's rect is fully inside the viewport (`companion-desktop-control-<theme>.png`). Activating stop removes `[data-surface="desktop_control"]` entirely. The banner is injected once, so this is asserted only on the first theme.
 - **Island plan approval.** A seeded plan event (`整理并输出报告`) puts exactly one `[data-testid=island-approval-card]` on screen with that summary; there is no `待处理队列切换` control (`island-approval-<theme>.png`). The harness then archives that task to clear the single-card surface.

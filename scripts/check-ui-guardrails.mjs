@@ -68,7 +68,7 @@ const CORE_GUARDRAIL_TEST_SPECS = [
   {
     file: 'test/electron-ipc-channels.test.ts',
     minTests: 2,
-    anchors: ['IPC_MANIFEST', 'GoalLeadApi', 'registerIpcActions', 'IPC_EVENTS', 'debugger'],
+    anchors: ['IPC_MANIFEST', 'WickApi', 'registerIpcActions', 'IPC_EVENTS', 'debugger'],
   },
 ];
 const RUNS_AT_LAST_RE = /\.\s*runs\s*\??\.\s*at\s*\(\s*-\s*1\s*\)/;
@@ -1000,7 +1000,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   if (await pathExists(workspaceStorePath)) {
     const cleaned = stripCommentsPreservingStrings(await readFile(workspaceStorePath, 'utf8'));
     if (/\b(?:BROWSER_AGENT_NAME|BROWSER_AGENT_TOOL_IDS|BROWSER_AGENT_INSTRUCTIONS|BROWSER_AGENT_SKILL_IDS)\b/.test(cleaned) || /Browser Agent/.test(cleaned)) {
-      errors.push('src/storage/workspace-store.ts writes retired Browser Agent identity/tools/instructions; use WALLA_AGENT_NAME, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS and TASK_SKILL_IDS (keep legacy names read-only in workspace-contract.ts).');
+      errors.push('src/storage/workspace-store.ts writes retired Browser Agent identity/tools/instructions; use WICK_AGENT_NAME, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS and TASK_SKILL_IDS (keep legacy names read-only in workspace-contract.ts).');
     }
   }
 
@@ -1092,7 +1092,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     const rel = toPosixRelative(rootDir, file);
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (POWER_SAVE_BLOCKER_RE.test(masked)) {
-      errors.push(`${rel} references powerSaveBlocker; WALLA must never block macOS lid-close sleep (ADR-0005).`);
+      errors.push(`${rel} references powerSaveBlocker; Wick must never block macOS lid-close sleep (ADR-0005).`);
     }
   }
 

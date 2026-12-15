@@ -2,18 +2,20 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { UserError } from './domain.ts';
-import { newAgent } from '../core/agent-contract.ts';
+import { newAgent } from './agent-contract.ts';
 import type { AgentRecords } from './agent-store.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import {
   TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS,
-  HOME_AGENT_INSTRUCTIONS, HOME_AGENT_TOOL_IDS, WALLA_AGENT_NAME,
-  taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageTotalsSchema,
+  HOME_AGENT_INSTRUCTIONS, HOME_AGENT_TOOL_IDS, WICK_AGENT_NAME,
+  taskRecordSchema, taskParticipantSchema, usageEntrySchema, usageFilterSchema, usageOwnerSnapshotSchema,
+  usageTotalsSchema,
 } from './workspace-contract.ts';
 import { nowIso, parseJsonRow, runTransaction } from './db-helpers.ts';
 import type {
-  TaskRecord, TaskParticipant, UsageEntry, UsageFilter, UsageSummary, UsageTotals,
+  TaskRecord, TaskParticipant, UsageEntry, UsageFilter, UsageOwnerSnapshot, UsageSummary, UsageTotals,
 } from './workspace-contract.ts';
+export type { UsageOwnerSnapshot } from './workspace-contract.ts';
 
 const emptyTotals = (): UsageTotals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 });
 function addTotals(target: UsageTotals, entry: UsageTotals) {
@@ -60,6 +62,23 @@ export class WorkspaceRecords {
       .map(row => parseJsonRow(taskParticipantSchema, row));
   }
 
+  participantsForTasks(taskIds: string[]): Map<string, TaskParticipant[]> {
+    const unique = [...new Set(taskIds)];
+    const grouped = new Map<string, TaskParticipant[]>(unique.map(id => [id, []]));
+    for (let i = 0; i < unique.length; i += 500) {
+      const batch = unique.slice(i, i + 500);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = this.#db.prepare(
+        `SELECT task_id, data FROM task_participants WHERE task_id IN (${placeholders}) ORDER BY rowid`,
+      ).all(...batch);
+      for (const row of rows) {
+        const participant = parseJsonRow(taskParticipantSchema, row);
+        grouped.get(String(row.task_id))?.push(participant);
+      }
+    }
+    return grouped;
+  }
+
   participant(taskId: string, sessionId: string): TaskParticipant {
     const result = this.forSession(sessionId);
     if (!result || result.taskId !== taskId) throw new UserError('找不到该任务中的参与会话。', 404);
@@ -87,7 +106,7 @@ export class WorkspaceRecords {
       const participant = taskParticipantSchema.parse({
         taskId: task.id, sessionId: session.id,
         agent: {
-          name: WALLA_AGENT_NAME,
+          name: WICK_AGENT_NAME,
           instructions: home ? HOME_AGENT_INSTRUCTIONS : TASK_AGENT_INSTRUCTIONS,
           model: input.model,
           toolIds: home ? HOME_AGENT_TOOL_IDS : TASK_AGENT_TOOL_IDS,
@@ -159,16 +178,22 @@ export class WorkspaceRecords {
     return this.#db.prepare('SELECT 1 FROM usage_records WHERE session_id=? LIMIT 1').get(sessionId) !== undefined;
   }
 
-  recordUsage(sessionId: string, runId: string | null, entry: UsageEntry): void {
+  recordUsage(sessionId: string, runId: string | null, entry: UsageEntry, owner?: UsageOwnerSnapshot): void {
     const value = usageEntrySchema.parse(entry);
-    const participant = this.forSession(sessionId);
-    if (!participant) throw new UserError('找不到用量对应的任务会话。', 404);
-    const task = this.task(participant.taskId);
+    let resolvedOwner: UsageOwnerSnapshot;
+    if (owner !== undefined) {
+      resolvedOwner = usageOwnerSnapshotSchema.parse(owner);
+    } else {
+      const participant = this.forSession(sessionId);
+      if (!participant) throw new UserError('找不到用量对应的任务会话。', 404);
+      const task = this.task(participant.taskId);
+      resolvedOwner = { taskId: task.id, taskTitle: task.title, agentName: participant.agent.name };
+    }
     if (runId && !this.#db.prepare('SELECT 1 FROM agent_turns WHERE id=? AND agent_id=?').get(runId, sessionId)) {
       throw new UserError('用量执行归属不符。', 409);
     }
     this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
-      sessionId, value.entryId, task.id, task.title, participant.agent.name, runId,
+      sessionId, value.entryId, resolvedOwner.taskId, resolvedOwner.taskTitle, resolvedOwner.agentName, runId,
       new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
     );
   }
@@ -180,7 +205,7 @@ export class WorkspaceRecords {
   recordCognitiveUsage(entry: UsageEntry): void {
     const value = usageEntrySchema.parse(entry);
     this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
-      'cognition:dreamer', value.entryId, 'cognition:dreamer', 'WALLA 认知整理', 'Dreamer', null,
+      'cognition:dreamer', value.entryId, 'cognition:dreamer', 'Wick 认知整理', 'Dreamer', null,
       new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
     );
   }
@@ -192,7 +217,7 @@ export class WorkspaceRecords {
   recordProactiveUsage(entry: UsageEntry): void {
     const value = usageEntrySchema.parse(entry);
     this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
-      'proactivity:gate', value.entryId, 'proactivity:gate', 'WALLA 主动提醒', 'Proactivity', null,
+      'proactivity:gate', value.entryId, 'proactivity:gate', 'Wick 主动提醒', 'Proactivity', null,
       new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
     );
   }
@@ -204,7 +229,7 @@ export class WorkspaceRecords {
     }
     if (parsed.from) { where.push('u.at>=?'); args.push(new Date(parsed.from).toISOString()); }
     if (parsed.to) { where.push('u.at<?'); args.push(new Date(parsed.to).toISOString()); }
-    const rows = this.#db.prepare(`SELECT u.*, t.id AS available FROM usage_records u
+    const rows = this.#db.prepare(`SELECT u.*, t.id AS available, t.data AS task_data FROM usage_records u
       LEFT JOIN workspace_tasks t ON t.id=u.task_id
       ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY u.at,u.rowid`).all(...args);
     const summary: UsageSummary = {
@@ -232,9 +257,17 @@ export class WorkspaceRecords {
       })() : entry.timestamp.slice(0, 10);
       addTotals(group(byDay, date, () => ({ date, totals: emptyTotals() })).totals, entry);
       const taskId = z.string().parse(row.task_id), sessionId = z.string().parse(row.session_id);
-      addTotals(group(byTask, taskId, () => ({
-        taskId, title: z.string().parse(row.task_title), available: row.available !== null, totals: emptyTotals(),
-      })).totals, entry);
+      addTotals(group(byTask, taskId, () => {
+        const available = row.available !== null;
+        let title = z.string().parse(row.task_title);
+        if (available && typeof row.task_data === 'string') {
+          try {
+            const live = taskRecordSchema.safeParse(JSON.parse(row.task_data));
+            if (live.success) title = live.data.title;
+          } catch { /* 退回插入时的快照标题 */ }
+        }
+        return { taskId, title, available, totals: emptyTotals() };
+      }).totals, entry);
       addTotals(group(byAgent, sessionId, () => ({
         sessionId, name: z.string().parse(row.agent_name), totals: emptyTotals(),
       })).totals, entry);

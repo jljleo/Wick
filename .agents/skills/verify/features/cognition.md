@@ -1,6 +1,6 @@
-# WALLA in my eyes (cognition panel)
+# Wick in my eyes (cognition panel)
 
-The workbench exposes a transparent cognition panel where the user reviews, edits, adds, and retracts the preferences WALLA carries into conversations, sees active attentions, and controls idle consolidation.
+The workbench exposes a transparent cognition panel where the user reviews, edits, adds, and retracts the preferences Wick carries into conversations, sees active attentions, and controls idle consolidation.
 
 ## Sub-features
 
@@ -13,7 +13,7 @@ The workbench exposes a transparent cognition panel where the user reviews, edit
 
 ## How to get to it (user POV)
 
-- In the main workbench window, select the `WALLA 眼中的我` sidebar button.
+- In the main workbench window, select the `Wick 眼中的我` sidebar button.
 - Use `已解决` / `取消关注` on an attention, `编辑` / `移除` on a preference, or the 「现在整理」 button in the idle-consolidation section.
 - In the「守约与主动提醒」section: use `取消` on a pending commitment, `撤销` on a mute rule, `新增静音`, the `A 稳妥` / `B 扩展` tier toggle, the source switches, the daily budget select, and `新增信号源` / `编辑` / `移除` for read-only MCP bindings.
 
@@ -24,7 +24,7 @@ Preconditions:
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
 - Preset is `cognition` or `all` (the seeded preference, inference, attention, and last-report fixtures exist only for these presets).
 
-- **Open the panel.** Run `npm run --silent smoke:ui -- --preset cognition --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `WALLA 眼中的我` button.
+- **Open the panel.** Run `npm run --silent smoke:ui -- --preset cognition --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `Wick 眼中的我` button.
 - **Sources and controls render.** `你告诉我的`, `我推测的`, and `现在整理` become visible; `cognition-<theme>.png` captures the panel.
 - **Inferred view is reachable.** The harness selects the `我推测的` source tab, waits for the active tab state and the `清空推测` button, and captures `cognition-inferred-<theme>.png`; 52 seeded preference cards (mixed explicit/inferred) must not hide that entry point.
 - **Controls are operable.** From the inferred view it opens the edit form, opens the remove confirmation (asserting the L1 wording), and opens `清空推测`, cancelling each without mutating the seeded rows.

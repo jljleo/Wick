@@ -99,7 +99,7 @@ export function parseSkillFrontmatter(raw: string):
 }
 
 /**
- * Main-process dynamic Skill registry: 4 built-in read-only baselines, WALLA's `data/skills`
+ * Main-process dynamic Skill registry: 4 built-in read-only baselines, Wick's `data/skills`
  * directory, then user-registered external read-only directories in configuration order.
  * Malformed entries are reported as diagnostics and skipped; conflicts never override the
  * higher-priority source (builtin > local > external configuration order).

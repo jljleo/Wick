@@ -333,13 +333,13 @@ export function CompanionRoot(): JSX.Element {
           {geometry.form === 'pill' && (
             <span className="island-idle-pill" aria-hidden="true">
               <i className="island-idle-dot" />
-              WALLA
+              Wick
             </span>
           )}
           <button
             type="button"
             className="island-idle-trigger"
-            aria-label="WALLA 灵动岛"
+            aria-label="Wick 灵动岛"
             onClick={() => openDrawer('chat')}
           />
           {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}

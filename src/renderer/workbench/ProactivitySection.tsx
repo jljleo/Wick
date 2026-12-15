@@ -356,7 +356,7 @@ export function ProactivitySection() {
               <h3 className="m-0 text-[12px] font-medium text-[var(--text-muted)]">守约（进行中与最近完成）</h3>
               {commitments.length === 0 ? (
                 <p className="m-0 rounded-lg border border-dashed border-[var(--border-subtle)] px-4 py-4 text-center text-[12px] text-[var(--text-muted)]">
-                  还没有守约。对 WALLA 说「九点半再查一次」时，它会放在这里。
+                  还没有守约。对 Wick 说「九点半再查一次」时，它会放在这里。
                 </p>
               ) : commitments.map(commitment => {
                 const label = commitmentLabel(commitment.status);

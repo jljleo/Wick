@@ -17,7 +17,7 @@ import { InterventionCoordinator } from '../src/core/intervention-coordinator.ts
 import { createTaskInteractionTools } from '../src/core/task-interaction.ts';
 import { CapabilityHub } from '../src/core/capability-hub.ts';
 import type { CapabilityAdapter, CapabilityPreparedAttachments } from '../src/core/capability-hub.ts';
-import { TASK_AGENT_TOOL_IDS, interventionPrompt } from '../src/storage/workspace-contract.ts';
+import { TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import { FakeRuntime, fixture, settings, tick, waitForAbort } from './agent-fixture.ts';
 import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
@@ -1754,7 +1754,7 @@ test('恢复历史 SDK 会话用量，重复恢复不重复累计且不打开模
   }
 });
 
-test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且不污染原文与幂等检查', async () => {
+test('sendHomeMessage 支持 target 元数据隔离拼装且不污染原文与幂等检查，后台任务拒绝绑定 target', async () => {
   const seenPrompts: string[] = [];
   const runtime = new FakeRuntime(async turn => {
     // Ticket 02：页面元数据走独立的 contextPrompt，这里按模型实际看到的顺序拼回。
@@ -1784,11 +1784,12 @@ test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且�
     };
   };
   try {
-    const cursor0 = f.lead.getTask(f.task.id).messageCursor;
+    const home = f.lead.ensureHome();
+    const cursor0 = f.lead.getHome()!.messageCursor;
     const sendText = '帮我提取该标签页的价格';
     const sendReqId = randomUUID();
-    const sent = f.lead.sendTaskMessage({ taskId: f.task.id, text: sendText, requestId: sendReqId, target });
-    await f.lead.wait(f.task.primarySessionId);
+    const sent = await f.lead.sendHomeMessage({ text: sendText, requestId: sendReqId, target });
+    await f.lead.wait(home.primarySessionId);
 
     assert.equal(seenPrompts.length, 1);
     assert.match(seenPrompts[0]!, /不可信页面元数据/);
@@ -1803,47 +1804,34 @@ test('sendTaskMessage 与 interveneTask 支持 target 元数据隔离拼装且�
     assert.equal(meta1.url.length, 512);
     assert.equal(meta1.url.endsWith('…'), true);
 
-    const detail1 = f.lead.getTask(f.task.id);
-    assert.equal(detail1.runs[0]?.id, sent.runId);
+    const detail1 = f.lead.getHome()!;
+    assert.equal(detail1.runs[0]?.id, sent.run.id);
     assert.equal(detail1.runs[0]?.text, sendText);
     assert.equal(detail1.messages.filter(message => message.role === 'user').at(-1)?.text, sendText);
-    assert.equal(f.lead.sendTaskMessage({ taskId: f.task.id, text: sendText, requestId: sendReqId, target }).runId, sent.runId);
-    assert.throws(
-      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '冲突正文', requestId: sendReqId, target }),
+    assert.equal((await f.lead.sendHomeMessage({ text: sendText, requestId: sendReqId, target })).run.id, sent.run.id);
+    await assert.rejects(
+      () => f.lead.sendHomeMessage({ text: '冲突正文', requestId: sendReqId, target }),
       /操作状态已变化，请刷新后重试/,
     );
     assert.equal(f.lead.taskSubmission({
-      taskId: f.task.id,
-      sessionId: f.task.primarySessionId,
+      taskId: home.id,
+      sessionId: home.primarySessionId,
       requestId: sendReqId,
       kind: 'message',
       text: sendText,
       messageBaseline: cursor0,
     }), 'applied');
 
+    // ADR-0006：后台任务禁止绑定日常浏览器前台标签页。
+    assert.throws(
+      () => f.lead.sendTaskMessage({ taskId: f.task.id, text: sendText, requestId: randomUUID(), target }),
+      (error: unknown) => error instanceof UserError && error.status === 403,
+    );
     await f.lead.pauseTask(f.task.id);
-    const cursor1 = f.lead.getTask(f.task.id).messageCursor;
-    const interveneText = '改用这个标签核对结算金额';
-    const interveneReqId = randomUUID();
-    const intervened = f.lead.interveneTask({ taskId: f.task.id, text: interveneText, requestId: interveneReqId, target });
-    await f.lead.wait(f.task.primarySessionId);
-
-    assert.equal(seenPrompts.length, 2);
-    assert.equal(seenPrompts[1]!.endsWith(`\n\n${interventionPrompt(interveneText)}`), true);
-    extractMetadata(seenPrompts[1]!);
-    const detail2 = f.lead.getTask(f.task.id);
-    assert.equal(detail2.runs[0]?.id, intervened.runId);
-    assert.equal(detail2.runs[0]?.text, interventionPrompt(interveneText));
-    assert.equal(detail2.messages.filter(message => message.role === 'user').at(-1)?.text, interventionPrompt(interveneText));
-    assert.equal(f.lead.interveneTask({ taskId: f.task.id, text: interveneText, requestId: interveneReqId, target }).runId, intervened.runId);
-    assert.equal(f.lead.taskSubmission({
-      taskId: f.task.id,
-      sessionId: f.task.primarySessionId,
-      requestId: interveneReqId,
-      kind: 'intervention',
-      text: interveneText,
-      messageBaseline: cursor1,
-    }), 'applied');
+    assert.throws(
+      () => f.lead.interveneTask({ taskId: f.task.id, text: '改用这个标签核对结算金额', requestId: randomUUID(), target }),
+      (error: unknown) => error instanceof UserError && error.status === 403,
+    );
   } finally {
     await f.close();
   }
@@ -2491,29 +2479,27 @@ test('Phase 2A：模型与交付成功但末尾 cleanupSession 失败时不篡�
       }),
     });
     try {
-      const task = lead.createTask({ title: '提交后清理失败边界' });
+      const home = lead.ensureHome();
       const staged = await screen.stageRawImage({
         source: 'screen',
         label: '已提交截图.png',
         mimeType: 'image/png',
         bytes: onePixelPng,
       });
-      lead.sendTaskMessage({
-        taskId: task.id,
+      await lead.sendHomeMessage({
         text: '保留已提交截图',
         requestId: randomUUID(),
         stagedImageIds: [staged.id],
       });
-      await lead.wait(task.primarySessionId);
-      const detail = lead.getTask(task.id);
+      const detail = lead.getHome()!;
       assert.equal(detail.runs[0]?.status, 'succeeded');
       assert.equal(detail.runs[0]?.error ?? null, null);
       assert.equal(screen.listStaged().length, 0);
       const attachment = detail.events.flatMap(event => event.screenAttachments ?? [])[0];
       assert.ok(attachment?.path);
       const screenshot = await lead.taskScreenshot({
-        taskId: task.id,
-        sessionId: task.primarySessionId,
+        taskId: home.id,
+        sessionId: home.primarySessionId,
         eventId: detail.events.find(event => event.screenAttachments?.length)!.id,
         path: attachment.path,
       });
@@ -2719,7 +2705,7 @@ test('BUG-0130：执行中的任务不再阻塞新建任务，被拒的发送不
     await until(() => f.store.agents.runningRuns().length === 1);
     const other = f.lead.createTask({ title: '第二项任务' });
     f.lead.sendTaskMessage({ taskId: other.id, text: '第二项任务' });
-    assert.equal(f.lead.getTask(other.id).task.status, 'queued');
+    assert.equal(f.lead.getTask(other.id).task.status, 'running');
     assert.equal(f.store.agents.latestRun(other.primarySessionId)?.status, 'running');
     release();
     await f.lead.wait(f.sessionId);
@@ -2843,8 +2829,7 @@ test('[S01-3+S02-5]：20,000 字消息携带 browserTarget 时独立透传 conte
   const f = await fixture(runtime);
   try {
     const maxText = '字'.repeat(20000);
-    f.lead.sendTaskMessage({
-      taskId: f.task.id,
+    await f.lead.sendHomeMessage({
       text: maxText,
       target: {
         browserId: 'chrome-1',
@@ -2854,7 +2839,6 @@ test('[S01-3+S02-5]：20,000 字消息携带 browserTarget 时独立透传 conte
         url: 'https://example.com/path',
       },
     });
-    await f.lead.wait(f.sessionId);
     assert.equal(turns.length, 1);
     assert.equal(turns[0]!.text, maxText);
     assert.equal(turns[0]!.text.length, 20000);
@@ -2874,7 +2858,7 @@ test('[S01-3+S02-5]：20,000 字消息携带 browserTarget 时独立透传 conte
 test('S02-4 & S01-4(3) & S06-15：交付截屏中止不写入死图事件、截断保留部分助手回复且 shutdown 释放 ScreenCapability', async () => {
   const runtime = new FakeRuntime(async turn => {
     if (turn.text.includes('截断测试')) {
-      throw new UserError('回复超出单次长度上限已被截断，可让 WALLA 继续。', 400, null, { partialText: '已生成的半截答案' });
+      throw new UserError('回复超出单次长度上限已被截断，可让 Wick 继续。', 400, null, { partialText: '已生成的半截答案' });
     }
     return { text: '完整回复' };
   });
@@ -2891,7 +2875,7 @@ test('S02-4 & S01-4(3) & S06-15：交付截屏中止不写入死图事件、截�
       afterTruncate.messages.slice(-2).map(m => ({ role: m.role, text: m.text })),
       [
         { role: 'assistant', text: '已生成的半截答案' },
-        { role: 'system', text: '回复超出单次长度上限已被截断，可让 WALLA 继续。' },
+        { role: 'system', text: '回复超出单次长度上限已被截断，可让 Wick 继续。' },
       ],
     );
 
@@ -2917,16 +2901,15 @@ test('S02-4 & S01-4(3) & S06-15：交付截屏中止不写入死图事件、截�
         async close() {},
       }),
     });
-    const t2 = lead2.createTask({ title: '交付中止防死图' });
-    abortDelivery = () => { void lead2.cancelTask(t2.id).catch(() => {}); };
+    const home2 = lead2.ensureHome();
+    abortDelivery = () => { void lead2.cancelTask(home2.id).catch(() => {}); };
     // First drive a browser call so browser peer is registered on session
     runtime.onRun = async turn => {
       await turn.onPeerAction({ kind: 'capability', capability: 'browser', action: { name: 'list_tabs' } });
       return { text: '模型已返回' };
     };
-    lead2.sendTaskMessage({ taskId: t2.id, text: '带图发送', stagedImageIds: [staged.id] });
-    await lead2.wait(t2.primarySessionId);
-    const events2 = lead2.getTask(t2.id).events;
+    await assert.rejects(lead2.sendHomeMessage({ text: '带图发送', stagedImageIds: [staged.id] }));
+    const events2 = lead2.getHome()!.events;
     assert.equal(events2.some(e => e.screenAttachments?.length), false, '中止时不得持久化 screenAttachments');
     assert.deepEqual(screen.listStaged().map(i => i.id), [staged.id]);
 
@@ -3227,7 +3210,7 @@ test('⑬：shutdown 必须等在途进程探测收尾，探测返回后复查�
   const workerScript = join(f.root, 'pi-worker.mjs');
   await writeFile(workerScript, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);\n");
   // 命令行必须同时带上 worker 名与 marker，才是本应用自己的旧进程。
-  const stubborn = spawn(process.execPath, [workerScript, '--goallead-agent', marker], { stdio: 'ignore' });
+  const stubborn = spawn(process.execPath, [workerScript, '--wick-agent', marker], { stdio: 'ignore' });
   await new Promise(resolve => setTimeout(resolve, 120));
   try {
     f.store.agents.save({ ...f.store.agents.get(f.sessionId), pid: stubborn.pid! });
@@ -3290,15 +3273,17 @@ test('W06：急停中止当前 Run，保留 desktopAction 事件并把结果标�
   });
   const f = await fixture(runtime, 600000, { desktopPort: desktopPort() });
   try {
-    f.lead.sendTaskMessage({ taskId: f.task.id, text: '点击导出' });
+    const home = f.lead.ensureHome();
+    const pending = f.lead.sendHomeMessage({ text: '点击导出' });
     await clicked;
     assert.deepEqual(clicks, [{ x: 5, y: 10 }]);
     assert.equal(await f.lead.emergencyStopDesktopControl('user_takeover'), true);
-    await f.lead.wait(f.sessionId);
-    const detail = f.lead.getTask(f.task.id);
+    await assert.rejects(pending);
+    const detail = f.lead.getHome()!;
     assert.ok(detail.events.some(event =>
       event.desktopAction?.tool === 'desktop_click' && event.desktopAction.outcome === 'completed'));
-    assert.equal(detail.task.browserOutcomeUncertain, true, '中止的变更多 Run 应交人工复核而不是静默重试');
+    assert.equal(detail.home.browserOutcomeUncertain, true, '中止的变更多 Run 应交人工复核而不是静默重试');
+    void home;
   } finally {
     await f.close();
   }

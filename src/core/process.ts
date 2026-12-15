@@ -27,8 +27,9 @@ export async function recoverAgentProcess(pid: number, marker: string): Promise<
   const marked = command.includes(marker);
   if (/Electron Helper/i.test(command)) {
     // Helper command lines can be truncated by the OS, so only our agent flag proves identity.
-    if (!marked || !/--goallead-(?:agent|pi)\b/.test(command)) return false;
-  } else if (/pi-(?:(?:control|session)-)?worker\.mjs|--goallead-pi/i.test(command)) {
+    // Accept both current `--wick-*` and pre-D2 legacy worker flags for safe post-upgrade recovery.
+    if (!marked || !/--(?:wick|goallead)-(?:agent|pi)\b/.test(command)) return false;
+  } else if (/pi-(?:(?:control|session)-)?worker\.mjs|--(?:wick|goallead)-pi/i.test(command)) {
     if (!marked) return false;
   } else {
     // A foreign command line without our marker means the OS recycled this PID to an unrelated

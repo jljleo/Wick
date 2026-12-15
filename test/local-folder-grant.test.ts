@@ -481,13 +481,16 @@ test('withPathWriteLock 按规范化路径串行执行，抛错时释放锁', as
   try {
     const order: string[] = [];
     let release!: () => void;
+    let notifyFirstStarted!: () => void;
+    const firstStarted = new Promise<void>(resolve => { notifyFirstStarted = resolve; });
     const gate = new Promise<void>(resolve => { release = resolve; });
     const first = f.capability.withPathWriteLock('/tmp/lock-target', async () => {
       order.push('first-start');
+      notifyFirstStarted();
       await gate;
       order.push('first-end');
     });
-    await until(() => order.length === 1, 'first lock holder');
+    await firstStarted;
     const second = f.capability.withPathWriteLock('/tmp/lock-target', async () => {
       order.push('second');
     });
