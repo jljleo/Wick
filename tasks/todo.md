@@ -38,7 +38,6 @@ M1 聚焦 Wick 发起的单次外部委托。并发会话用于检验隔离，�
 - 首版不同时接通 Claude Code、OpenCode 或用户安装的 Pi，暂缓跨 Agent 自动审查、复杂编排、默认接管外部会话和全量历史学习。
 - 暂缓向量检索、独立简报中心、周期简报、连接器市场和复杂角色动画。外部应用事件与自定义连接器的接入技术在具体实施时再调研。现有能力继续保留。
 - 交互迁移时处理[灵动岛](../src/renderer/companion/IslandDrawer.tsx)与[侧栏](../src/renderer/workbench/TaskSidebar.tsx)的手动新建入口，保留宿主建任务与旧会话续接。现有 [Workbench](../src/core/workbench.ts) 按[全部任务记录](../src/storage/workspace-store.ts)检查 100 项上限，归档也计入。自动建任务扩大使用前需明确历史保留策略，不能静默删记录。
-- 复核[灵动岛审批](../src/renderer/companion/IslandApprovalCard.tsx)与[工作台审批](../src/renderer/workbench/InterventionPanel.tsx)的文件夹授权文案。选长期授权后按钮仍写“批准本次”，需让确认文字与实际授权范围一致。
 
 ## 当前基线
 

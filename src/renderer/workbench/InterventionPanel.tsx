@@ -428,7 +428,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                   }
                 >
                   <Check size={13} aria-hidden="true" />
-                  <span>批准本次</span>
+                  <span>{selectedGrantScope === 'persistent' ? '确认长期授权' : '批准本次'}</span>
                 </Button>
                 <Button
                   type="button"

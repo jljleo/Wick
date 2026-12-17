@@ -362,7 +362,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
                 }))}
               >
                 <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                <span>批准本次</span>
+                <span>{selectedGrantScope === 'persistent' ? '确认长期授权' : '批准本次'}</span>
               </button>
             </div>
           </div>

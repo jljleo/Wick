@@ -1117,9 +1117,12 @@ try {
       await companion.getByRole('note').waitFor({ state: 'visible' });
       await companion.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
       assert.equal(await companion.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
-      await companion.getByRole('button', { name: '长期授权' }).click();
-      assert.equal(await companion.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
       assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 1);
+      const islandPersistent = companion.getByRole('button', { name: '长期授权', exact: true });
+      await islandPersistent.click();
+      assert.equal(await islandPersistent.getAttribute('aria-pressed'), 'true');
+      assert.equal(await companion.getByRole('button', { name: '批准本次' }).count(), 0);
+      assert.equal(await companion.getByRole('button', { name: '确认长期授权' }).count(), 1);
       assert.equal(await companion.getByRole('button', { name: '拒绝' }).count(), 1);
       await saveIslandShot('island-stage-b-approval');
       await companion.evaluate(id => window.wick.archiveTask({ taskId: id, archived: true }), stageBApprovalTask.task.id);
@@ -1518,13 +1521,20 @@ try {
       await main.getByRole('note').waitFor({ state: 'visible' });
       await main.getByRole('group', { name: '授权范围' }).waitFor({ state: 'visible' });
       assert.equal(await main.getByRole('button', { name: '仅本次任务' }).getAttribute('aria-pressed'), 'true');
-      await main.getByRole('button', { name: '长期授权' }).click();
-      assert.equal(await main.getByRole('button', { name: '长期授权' }).getAttribute('aria-pressed'), 'true');
-      const stageBApprove = main.getByRole('button', { name: '批准本次' });
+      assert.equal(await main.getByRole('button', { name: '批准本次' }).count(), 1);
+      const workbenchPersistent = main.getByRole('button', { name: '长期授权', exact: true });
+      await workbenchPersistent.click();
+      assert.equal(await workbenchPersistent.getAttribute('aria-pressed'), 'true');
+      assert.equal(await main.getByRole('button', { name: '批准本次' }).count(), 0);
+      const stageBApprove = main.getByRole('button', { name: '确认长期授权' });
       await stageBApprove.scrollIntoViewIfNeeded();
       await stageBApprove.waitFor({ state: 'visible', timeout: 5000 });
       assert.equal(await main.getByRole('button', { name: '拒绝' }).count(), 1);
       const stageBWorkbenchShot = join(opts.outDir, `workbench-stage-b-approval-${theme}.png`);
+      await main.waitForFunction(
+        () => document.querySelector('[role="group"][aria-label="授权范围"]')?.getAnimations({ subtree: true }).length === 0,
+        undefined, { timeout: 2000 },
+      );
       await main.screenshot({ path: stageBWorkbenchShot });
       shots.push(stageBWorkbenchShot);
       await main.getByRole('button', { name: '返回专属对话' }).click();

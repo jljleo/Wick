@@ -481,9 +481,11 @@ describe('IslandApprovalCard', () => {
     expect(screen.getByRole('button', { name: '仅本次任务' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: '长期授权' })).toHaveAttribute('aria-pressed', 'false');
 
+    expect(screen.getByRole('button', { name: '批准本次' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '长期授权' }));
     expect(screen.getByRole('button', { name: '长期授权' })).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    expect(screen.queryByRole('button', { name: '批准本次' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认长期授权' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
       { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'persistent' },
     ]));

@@ -652,8 +652,10 @@ describe('Wick workbench', () => {
     expect(await screen.findByText('路径：~/Documents/项目')).toBeInTheDocument();
     expect(screen.getByText('当前环境无法启用 OS 沙箱，请确认命令来源。')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '仅本次任务' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '批准本次' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '长期授权' }));
-    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    expect(screen.queryByRole('button', { name: '批准本次' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认长期授权' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
       { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'persistent' },
     ]));
