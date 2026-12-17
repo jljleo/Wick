@@ -92,7 +92,7 @@ test('桌面操控被关闭时不接触端口，直接返回可解释失败', as
   assert.deepEqual(recorder.sentinel, []);
 });
 
-test('ADR-0006 角色门禁：DesktopCapability 仅放行 Home，Task 或缺省角色直接 403 且零副作用', async () => {
+test('角色门禁：DesktopCapability 仅放行 Home，Task 或缺省角色直接 403 且零副作用', async () => {
   const recorder: Recorder = { clicks: [], sentinel: [], aborted: 0, types: [] };
   const approvals: DesktopApprovalRequest[] = [];
   let portTouched = false;

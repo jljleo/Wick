@@ -1030,7 +1030,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await rejected('home:send', {
       text: '标签不存在', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 999 },
     }, 'WICK_404');
-    // ADR-0006：后台任务禁止绑定日常浏览器前台标签页。
+    // 后台任务禁止绑定日常浏览器前台标签页。
     await rejected('tasks:send', {
       taskId: task.id, text: '后台任务绑定标签', requestId: randomUUID(), target: { browserId: 'chrome-1', tabId: 8 },
     }, 'WICK_403');

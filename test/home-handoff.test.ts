@@ -276,7 +276,7 @@ test('H01-7 list_tasks 与 inspect_task 零副作用：不新增 Run、不改任
   }
 });
 
-test('ADR-0006：Home 可直接执行浏览器与桌面操控且不创建 Task，保留审批与急停，Task 双层 403 拒绝', async () => {
+test('Home 可直接执行浏览器与桌面操控且不创建 Task，保留审批与急停，Task 双层 403 拒绝', async () => {
   const browserCalls: string[] = [];
   let browserClosedTabs = 0;
   let desktopClicks = 0;
@@ -413,7 +413,7 @@ test('ADR-0006：Home 可直接执行浏览器与桌面操控且不创建 Task�
   }
 });
 
-test('ADR-0006：sendHomeMessage 携带有效 BrowserTargetContext 注入上下文，后台 Task 绑定 target 返 403', async () => {
+test('sendHomeMessage 携带有效 BrowserTargetContext 注入上下文，后台 Task 绑定 target 返 403', async () => {
   const seenPrompts: Array<string | undefined> = [];
   const runtime = new FakeRuntime(async turn => {
     seenPrompts.push(turn.contextPrompt);

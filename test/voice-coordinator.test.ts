@@ -246,7 +246,7 @@ test('R3 主工作台发起的语音按 workbench 表面提交', async () => {
   coordinator.dispose();
 });
 
-test('ADR-0006：语音浏览器目标由宿主补全元数据，失败草稿保留同一目标', async () => {
+test('语音浏览器目标由宿主补全元数据，失败草稿保留同一目标', async () => {
   const sent: Array<Record<string, unknown>> = [];
   const drafts: Array<Record<string, unknown>> = [];
   const coordinator = new VoiceCoordinator({

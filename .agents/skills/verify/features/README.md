@@ -51,4 +51,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Settings](./settings.md) covers all eight settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, and the no-horizontal-overflow proof.
 - [Task artifacts](./task-artifacts.md) covers screenshots, managed files, modified grant files, preview/reveal, and restore.
 - [File Context](./file-context.md) covers read-only local file/folder chips in composers, the cumulative 20-item limit, and island handoff.
-- [Wick in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / tier / read-only MCP signal-source section.
+- [Wick in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / source switches / read-only MCP signal-source section.

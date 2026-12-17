@@ -1,25 +1,8 @@
 # Wick
 
-Wick 是一个本地优先的受控桌面个人助手。当前版本提供双窗桌面体验：顶部灵动岛用于快捷发起任务、语音输入与处理待处理事项，经典工作台用于管理并发后台任务、查看执行结果与配置设置。
+Wick 是一款[本地优先、以语音为主的桌面个人 AI 助手](PRODUCT.md)。你可以留在正在使用的应用里，问屏幕上的问题，交代一件后台任务，稍后再问结果。
 
-工作台接入模型认证、历史用量、日常浏览器连接（`Home` 独占前台交互）、按需/自动看屏、桌面操控、开源离线优先语音、`Home` 前台与不限并发后台 `Task` 协同，以及本地个人认知与「Wick 眼中的我」；当前能力边界、架构与配置字典见 [PRODUCT.md](PRODUCT.md) 与 [docs/architecture.md](docs/architecture.md)。
-
-## 核心目录
-
-- `src/electron/`：Electron 主进程、Preload 桥接、严格 nonce CSP 与 Typed IPC 注册
-- `native/macos-helper/`：macOS 轻量 Swift Helper（`main.swift`、`DesktopControl.swift`、`Info.plist`；由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/wick-helper`）
-- `src/core/`：Workbench 任务协调、Scheduler、CapabilityHub、协同门禁与进程管理
-- `src/browser/`：本机回环 `BrowserBridgeServer`、CDP 中转、Playwright 驱动与衍生标签追踪
-- `src/web/`：无扩展只读公开网页抓取（SSRF/重定向/大小/超时护栏）
-- `src/screen/`：按需/静默自动看屏权限与捕获、多格式图片暂存/落盘与阅后即焚留存策略
-- `src/desktop/`：混合桌面操控（`AXUIElement` / `CGEvent`）、前台互斥锁与急停接管边界
-- `src/voice/`：宿主语音状态机、`data/voice-settings.json` 偏好与原子模型下载；隔离 `voice-worker` 是唯一加载 `sherpa-onnx-node` 的运行时（原始录音纯内存零落盘，Renderer 不接触麦克风）
-- `extensions/chromium/`：极薄 Chromium MV3 扩展（`Browser → Tabs` 父子树同步与单标签 `chrome.debugger` 转发）
-- `src/pi/`：Pi SDK `1.6.0` 薄适配层、隔离 `utilityProcess` 会话与工具注册
-- `src/storage/`：SQLite v10 存储（含认知与主动提醒表）、领域记录与历史用量账本
-- `src/renderer/`：Wick 桌面伴侣、工作台、分组设置与双窗状态同步
-- `scripts/`：OAuth 回调页安装、Pi SDK 契约检查、运行态诊断与打包烟测
-- `test/`：宿主、存储、IPC、回环桥接、CDP 中转与驱动、Pi 运行时及 UI 冒烟测试
+当前版本支持从灵动岛发起语音或文字对话、看屏提问、交办内置任务，在工作台处理审批、查看结果和管理个人偏好。无需连接外部编码工具。通过 Wick 交办给 Codex、跟进并跳回原会话是[首个里程碑](tasks/todo.md)的目标，尚未接入。
 
 ## 环境与常用命令
 
@@ -56,10 +39,9 @@ macOS 音频与打包权限：语音采集由原生 `wick-helper` 持有，首�
 ## 文档索引
 
 - 协作入口与防跑偏铁律：[AGENTS.md](AGENTS.md)
-- 标准领域术语表：[GLOSSARY.md](GLOSSARY.md)
 - 产品目标与边界：[PRODUCT.md](PRODUCT.md)
 - 视觉与交互原则：[DESIGN.md](DESIGN.md)
 - 审阅判断准则：[CODING_STANDARDS.md](CODING_STANDARDS.md)
 - 架构与存储边界：[docs/architecture.md](docs/architecture.md)
-- 架构决策记录：[docs/adr/](docs/adr/)
+- 独立实验与验证边界：[Codex 接续、上下文成本及交互原型](docs/design/2026-12-17-wick-validation.md)
 - 任务路线与延后债务：[tasks/todo.md](tasks/todo.md)

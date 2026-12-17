@@ -477,7 +477,7 @@ test('S05-2：workspace 同步同时刷新已加载的 Home 详情', async () =>
   await waitFor(() => expect(useAppStore.getState().homeDetail?.home.title).toBe('Wick · 已更新'));
 });
 
-test('ADR-0006：并发多任务提交图片按 runId 隔离清理暂存态，同 scope 先完成者不抹除另一在途提交', async () => {
+test('并发多任务提交图片按 runId 隔离清理暂存态，同 scope 先完成者不抹除另一在途提交', async () => {
   const fake = new FakeWickBridge();
   const taskA = fake.seedTask({ title: '并发A', status: 'running' });
   const taskB = fake.seedTask({ title: '并发B', status: 'running' });

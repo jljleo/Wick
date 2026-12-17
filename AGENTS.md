@@ -9,9 +9,7 @@
 | [README](README.md) | 安装、命令、环境变量与沙箱测试 |
 | [PRODUCT](PRODUCT.md) | 产品定位、能力边界与出界项 |
 | [DESIGN](DESIGN.md) | 双主题令牌、布局、交互与响应式基线 |
-| [GLOSSARY](GLOSSARY.md) | 领域标准术语与禁用同义词 |
 | [架构与数据](docs/architecture.md) | 模块分层、SQLite 表结构、持久化契约与安全边界 |
-| [ADR](docs/adr/) | 关键架构取舍的 *why* 与已知权衡 |
 | [任务与债务](tasks/todo.md) | 当前基线、后续路线与延后工程债务 |
 | [验证与截图](.agents/skills/verify/) | UI/灵动岛/工作台行为变更、发版前的隔离 smoke 与证据 |
 
@@ -29,6 +27,5 @@
 
 ## 协作约定
 
-- **领域与 ADR**：统一使用 [GLOSSARY.md](GLOSSARY.md) 术语（避免 `Avoid` 列同义词）；[docs/adr/](docs/adr/) 仅简短记录难以回退的架构取舍的 *why* 与权衡，不写 `status`/进度/schema 流水；决策推翻时写新 ADR、更新引用并删除旧文件（Git 留史）。
 - **特性草稿与工单**：未开工特性的规格与拆分票放在 `.scratch/<feature>/`（`spec.md` + `issues/<NN>-<slug>.md`），合并完成后随手清理。
 - **并行 worktree**：新 worktree 复用依赖用 `cp -Rc node_modules <worktree>/node_modules`（APFS 克隆）；锁定文件变化时才重装。

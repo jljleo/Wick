@@ -1822,7 +1822,7 @@ test('sendHomeMessage 支持 target 元数据隔离拼装且不污染原文与�
       messageBaseline: cursor0,
     }), 'applied');
 
-    // ADR-0006：后台任务禁止绑定日常浏览器前台标签页。
+    // 后台任务禁止绑定日常浏览器前台标签页。
     assert.throws(
       () => f.lead.sendTaskMessage({ taskId: f.task.id, text: sendText, requestId: randomUUID(), target }),
       (error: unknown) => error instanceof UserError && error.status === 403,

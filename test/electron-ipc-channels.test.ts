@@ -122,7 +122,7 @@ test('companion per-item read channels are strict and delegate item by item', as
   assert.equal(companionOfferCollapseInputSchema.safeParse({ offerId, extra: true }).success, false);
 });
 
-test('ADR-0006：Home 发送与介入均可绑定浏览器标签，后台 Task 拒绝 target', async () => {
+test('Home 发送与介入均可绑定浏览器标签，后台 Task 拒绝 target', async () => {
   const operations = new Map<string, (input: unknown, meta: IpcInvokeMeta) => unknown>();
   const schemas = new Map<string, { safeParse: (input: unknown) => { success: boolean; data?: unknown } }>();
   const homeCalls: Array<Record<string, unknown>> = [];

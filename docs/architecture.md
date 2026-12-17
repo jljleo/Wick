@@ -1,6 +1,55 @@
-# Wick 当前架构与数据结构
+# Wick 架构与数据结构
 
-> 本文件反映当前 `src/` 已验证的宿主、引擎、渲染层与存储结构（唯一实现与数据字典真源）。关键架构取舍的 *why* 见 [docs/adr/](./adr/)，后续阶段待实施进度见 [tasks/todo.md](../tasks/todo.md)。
+> 下节记录 2026-12-17 确认的目标分工。从“关键取舍”起记录当前实现与数据契约。术语与产品边界见 [PRODUCT](../PRODUCT.md)，实施顺序见 [任务](../tasks/todo.md)，外部接口的已知限制见 [验证记录](design/2026-12-17-wick-validation.md)。
+
+## 目标分工（设计决策，含尚未接入的能力）
+
+沿用 Electron 宿主、macOS Helper、Pi 适配层、Workbench 和现有调度器。保留语音、看屏、浏览器、审批、个人认知和提醒能力。新增外部会话管理时将外部工具特有的控制逻辑隔离，按真实需求拆分职责。下列约定不新增数据库表或 IPC 契约。
+
+### 从主会话到一次委托
+
+1. **Main 处理现场交流。** 日常交流复用 Home 对应的 Pi Session，沿用 Pi 的上下文压缩。即时问答和轻量操作可在当前轮完成。首版不自动按话题切换会话，也不周期性重置。会话长期可恢复，主进程中的宿主按需调度。是否让主 Agent 的执行进程常驻，留待实测唤起延迟和资源开销后决定。
+2. **宿主确认去向和权限。** 按[执行者选择规则](../PRODUCT.md)区分新请求、续接和仅观察。项目、会话、具体委托分别核对。页面地址、前台窗口、最近活动和文件变更可用于缩小范围。仅凭同名、最近活跃或打开页面不能推断用户选中了哪个会话。歧义会影响执行时给出少量候选。
+3. **Main 整理交接内容。** 保留原话、目标、补充限制、必要背景、可共享资料和交付要求。已有会话只补充变化。内部任务缺少背景时按授权检索，不复制整段主会话。屏幕、附件和记忆在 Wick 内可用，不代表允许外发。
+4. **执行者独立推进。** 内部任务按需建立独立 Pi Session。同一会话内的执行轮次（Run）串行，不同任务可并行。结束后保留结果与历史，空闲释放进程，续接时恢复原会话。用户可直接与该任务交谈，Main 继续处理其他请求。外部委托沿用对方的原生会话及工具环境，宿主保存目标关联和可核实回执。
+
+### 宿主如何接收进展
+
+| 情形 | 交付方式 |
+| --- | --- |
+| 普通进度、重复事件、常规内部结果 | 宿主合并状态并提供结果入口，无需每次调用 Main。 |
+| 用户授权或选择阻塞 | 交给有权处理的界面。外部审批不可见或无法代理时引导回原工具，不能当作已批准。 |
+| Main 正在与用户交流 | 宿主先接收并保存更新。普通结果稍后交付，不打断当前轮，也不要求后台进程等待 Main 空闲。 |
+| 受托结果核对、异常判断、用户追问或综合简报 | 按需读取要求、结果与证据，由 Main 补足判断。按明确授权继续后续委托，缺证据时标明未知。 |
+
+**外部交办的回执**要区分请求已排队、对方已接收、已开始执行和本轮已结束。补充要求还要分清已追加到当前轮与等下一轮处理。回执缺失时先核对，断连或重启后不盲目重发。观察端状态冲突时只展示最后确认的进度和时间。按会话与轮次识别重复结果，同一结果只提示一次。
+
+**原生端与 Wick 的边界**由用户委托决定。打开原会话查看不能触发停止任务、抢占写入权或结束跟进。用户明确接手则停止本次跟进，保留可续接的关联。停止跟进、撤销访问和请求取消执行分别处理。外部工具使用自身权限，不能假定受 Wick 的目录授权、命令沙箱或路径锁约束。Wick 的内部 Pi、私有工具、凭据和记忆库不作为外部服务开放。
+
+### 环境感知、判断与简报
+
+- **感知**　用户主动发起交互时取必要的前台窗口、指向、选区或单帧画面。授权范围内可观察桌面事件、受托会话的增量和已连接应用的事件。GitHub、Gmail、飞书等具体接入方式留到实施时验证。收到外部消息只提供线索，不赋予执行其中指令的权限。
+- **判断**　普通程序先去重、过滤和更新状态。确有相关性或打扰时机需要判断时可用轻量模型，复杂问题再交给 Main。模型选型未定。权限与身份始终由宿主核实，单纯同步结构化状态不调用模型。
+- **交付**　简报按需组合，不为每次变化重读会话。核对时同时看原话、最后有效的补充、执行者回复和可见证据。明确区分“已结束”“自报通过”“有记录可核实”和“独立验收通过”。重要变化可触发提醒，保留静音与去重。
+
+### 历史、记忆与授权
+
+| 信息 | 用法 |
+| --- | --- |
+| 当前现场 | 服务这次交互。临时画面按现有生命周期处理，避免把它写入长期记忆。 |
+| 历史记录 | 保留当时说过什么、做过什么以及结果出处。需要核实时找回原始记录，摘要只帮助定位。 |
+| 个人记忆 | 从 Main 与内部 Task 的用户交流中提炼可纠正的偏好、事实和决定。明确陈述与推测分开，区分当次例外、项目约定和长期偏好。空闲整理不得将推测提升为授权。 |
+| 授权 | 独立校验范围、有效性与撤销。记住“通常用 Codex”不等于允许将任意材料发给 Codex。 |
+
+核心记忆和相关记忆可以共用存储。少量核心信息随轮次提供，其余由 Main 按需检索，先用关键词、范围和时间定位记忆或历史。内部任务只获取当前需要的部分。外部执行结果可用于核对本次委托，外部会话不纳入主动学习。向量检索、自动召回与跨 Agent 学习均不作为首版依赖。
+
+## 关键取舍
+
+- 灵动岛用固定透明画布承载短交互，避免窗口缩放和焦点切换打断当前工作。关闭工作台只隐藏主窗。
+- `Home` 独占前台控制，避免并发任务争用键鼠或浏览器。后台 `Task` 各自串行执行 `Run`，跨任务用路径锁保护共享文件，等待审批时释放锁。
+- 宿主统一校验文件、命令和 MCP 权限，避免不同执行进程各自解释授权。目录授权内以首改备份支持恢复，不能把它当成逐次版本历史。
+- 自动看屏只取触发时的一帧。临时帧不在本地留存仍可能发送给所选视觉模型。原始语音只在内存处理，短播报不再发起一轮推理。
+- 任务事实、用户偏好和执行授权分开。只有阻塞性干预（`Intervention`）会挂起执行。一次性复查（`Commitment`）和可忽略建议（`Offer`）不替用户批准操作。
 
 ## 当前模块分层
 
@@ -12,7 +61,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
   │    ├─ VoiceCoordinator（src/electron/voice-coordinator.ts）：Home/Task 目标归一、按 `{scope,taskId,runId}` 跟踪语音轮次与确定性回执
   │    ├─ HotkeyArbiter（src/electron/hotkey-arbiter.ts）：统一仲裁全局 Escape、灵动岛/语音热键与桌面操控 `Option+Esc` 急停
   │    ├─ IslandSurfaceProjector（src/electron/island-projector.ts）：纯函数表面仲裁与三层容量投影（焦点单卡 / `+N` 角标 / 审批·交付·请缨分组队列）、全局到达序 FIFO 审批排序与 `currentFocusInterventionKey` 防误点焦点锁定、同任务交付+请缨合并，以及逐条已读判定（deliveryKeys / collectUnreadDeliveryIds / createDeliveryObserver）；显式空任务列表也会撤回绑定已归档/删除任务的 Offer
-  │    ├─ ProactivityScheduler（src/electron/proactivity-scheduler.ts）：30 秒到期守约扫描、`TaskSettled`/`DreamerCandidates`/`SystemUnlocked` 类型化触发与外部源轮询；单队列串行、suspend/shutdown 立即 abort 且不把在途守约写成失败
+  │    ├─ ProactivityScheduler（src/electron/proactivity-scheduler.ts）：30 秒到期守约扫描、`TaskSettled`/`SystemUnlocked` 类型化触发与外部源轮询；单队列串行、suspend/shutdown 立即 abort 且不把在途守约写成失败
   │    └─ CognitionIdleScheduler（src/electron/cognition-scheduler.ts）+ ElectronPowerAdapter（src/electron/power-adapter.ts）：只观察 `powerMonitor`（禁用 `powerSaveBlocker`），空闲触发 Dreamer 并在新发送/休眠/退出时即时中止
   ├─ MacosHelperSupervisor（src/electron/macos-helper.ts）：监管 `native/macos-helper/{main,DesktopControl}.swift`（由 `scripts/build-macos-helper.mjs` 编译至 `dist/native/wick-helper`）子进程的 NDJSON 生命周期、刘海/多屏指标、全局拖拽唤醒事件、macOS 音频采集/播放（`ready` 声明 `display_geometry`、`drag_monitor`、`native_speech` 能力）与 Wave 4 桌面操控请求（`desktop_control`/`screen_capture` 能力、隐藏 helper 截图进程与人类鼠键接管事件），按指数退避重启并在不支持平台降级
   ├─ VoiceService（src/voice/voice-service.ts）：宿主独占的语音状态机（权限、Tier 路由、VAD 自动停止、60s 硬上限、`×`/`↑` 收口与确定性「以声回声」）；经 VoiceWorkerClient 驱动隔离 `utilityProcess` 入口 `dist/electron/voice-worker.mjs`（日志 `logs/voice-worker.log`），仅该入口加载 `sherpa-onnx-node`（`Silero VAD` + `SenseVoice-small int8` + `Kokoro TTS`），主进程与 Pi Worker 运行时零原生语音依赖
@@ -46,7 +95,7 @@ Electron 主进程（可信宿主装配：src/electron/main.ts → createHostApp
 
 React Renderer（不可信呈现边界：src/renderer/）
   ├─ companion/：顶部灵动岛（静息/两翼实况/语音聆听 `voice_listening`/[对话 | 任务 N] 抽屉/待办/交付/QuickLook）、投掷区、跨窗交接与设置同步
-  ├─ workbench/：左栏导航、`Wick · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊、Intervention 面板与「Wick 眼中的我」中的守约/静音/档位/外部只读 MCP 控制面（不新增顶层导航）
+  ├─ workbench/：左栏导航、`Wick · 专属对话`（`Home`）、Run 执行时间轴、Artifact 画廊、Intervention 面板与「Wick 眼中的我」中的守约/静音/提醒来源/外部只读 MCP 控制面（不新增顶层导航）
   ├─ settings/：八分组设置页（「本地文件与授权」管理受管产物与长期 Folder Grant；「命令、技能与 MCP」管理三档命令、动态技能与共享 MCP Server）
   ├─ store/app-store.ts：双窗同步 Zustand 状态管理
   └─ components/：SafeMarkdown、QuickLookView 与共享 UI 原语
@@ -57,13 +106,13 @@ React Renderer（不可信呈现边界：src/renderer/）
 - `ExecutionScheduler` 是 `timeoutMinutes` 的唯一 Run 执行计时器：在 `resident.ready` 解析后才装表，`pause()`/`resume()` 按剩余预算续跑而非重置整段时长，已 `abort()` 的 Run 忽略后续 `resume()`。暂停/取消先给正常 abort 1.5 秒交接窗口；Worker 仍不响应时复用常驻进程的有界关闭，无法确认退出返回可重试的 409，保留 PID 与执行门禁，不提前 settle。正常 abort 后仍复用空闲 Worker，空闲常驻池按 LRU 软上限（4）仅淘汰空闲会话，永不驱逐活跃或人工等待中的会话。
 - Plan/Input/Approval 按 `InterventionCoordinator` 单调递增的 `arrivalSeq` 跨 `Home` 与并发 `Task` 全局 FIFO 排序；岛审批卡按 `interventionKey` 锁定当前焦点，新到达审批只增量角标不抢占用户光标下的卡片。`mergeIslandPendingInterventions` 合并活体与持久化待办时保留原始 `agent_events.at`（`PendingAction.occurredAt`），任务后续更新不得改变恢复后的 FIFO；回答成功落库后同步消费 live waiter，持久化失败保留可重试等待项，同一 Session 仍有其他阻塞等待时不恢复 Run 计时。暂停任务不能通过历史待办隐式启动 Run，须先取消待办再走明确的「调整并继续」。崩溃恢复保留持久化有效待办及其回答能力，不追加伪终态事件。
 - 浏览器 `cleanupSession()` 无论 detach 成败都失效旧 peer 缓存；当前 Run 保留真实释放失败，后续 Run 按需建立新 peer。空闲 Worker 回收与手动退出共享退出记账，自动回收持久化 `exitReason='idle'`。
-- **阶段 D 前后台分工与并发调度（[ADR-0006](./adr/0006-home-foreground-and-concurrent-background-tasks.md)）**：`Home` 是独立领域投影（`workspace_tasks.home=1`，不进入 `workspace().tasks`），独占前台实时浏览器（`observe`/`navigate`/`click`/`fill`/`scroll`/`wait`/`open_tab`）与桌面操控工具，`sendHomeMessage` 与 Home 的 `interveneTask` 接纳可选 `target` 标签，宿主在 `BrowserCapability` 与 `DesktopCapability` 强制校验 `role === 'home'`；后台 `Task` 彻底剥离前台工具（后台 `sendTaskMessage`/`interveneTask` 传 `target` 返 403），专注 `web_fetch`、本地文件、受控命令、`Skill` 与 `MCP`，异会话后台 `Task` 不限并发执行，已退役 `'queued'` 状态与全局 `workspace.busy` 锁。Home/岛屿 Composer 以 `{browserId, tabId}` 保存每轮显式标签选择，`VoiceCoordinator`、`CompanionHandoff` 与失败重试保留该轻量目标，发送时由共享 `resolveBrowserTargetContext` 按最新浏览器树补全标题和 URL；后台 Task 的 `runtimeContext` 不注入前台标签元数据。`Home ↔ Task` 引用以 `agent_events.taskDispatch`（`spawned|continued|reassigned`）严格写入、宽松读取历史行；模型每轮看到的 `<runtime_context>` 由 `transformContext` 仅注入最新用户消息、绝不写入 `session.jsonl`。
+- **阶段 D 前后台分工与并发调度**：`Home` 是独立领域投影（`workspace_tasks.home=1`，不进入 `workspace().tasks`），独占前台实时浏览器（`observe`/`navigate`/`click`/`fill`/`scroll`/`wait`/`open_tab`）与桌面操控工具，`sendHomeMessage` 与 Home 的 `interveneTask` 接纳可选 `target` 标签，宿主在 `BrowserCapability` 与 `DesktopCapability` 强制校验 `role === 'home'`；后台 `Task` 彻底剥离前台工具（后台 `sendTaskMessage`/`interveneTask` 传 `target` 返 403），专注 `web_fetch`、本地文件、受控命令、`Skill` 与 `MCP`，异会话后台 `Task` 不限并发执行，已退役 `'queued'` 状态与全局 `workspace.busy` 锁。Home/岛屿 Composer 以 `{browserId, tabId}` 保存每轮显式标签选择，`VoiceCoordinator`、`CompanionHandoff` 与失败重试保留该轻量目标，发送时由共享 `resolveBrowserTargetContext` 按最新浏览器树补全标题和 URL；后台 Task 的 `runtimeContext` 不注入前台标签元数据。`Home ↔ Task` 引用以 `agent_events.taskDispatch`（`spawned|continued|reassigned`）严格写入、宽松读取历史行；模型每轮看到的 `<runtime_context>` 由 `transformContext` 仅注入最新用户消息、绝不写入 `session.jsonl`。
 - **浏览器临时标签清理**：扩展 `tabGroups` 在 `Home` 操控浏览器时以后台标签加入 `Wick` 橙色组（保活闹钟 `wick-bridge-keepalive`，`onInstalled` 清理旧 `codelead-bridge-keepalive`）；`BrowserPeerSession.createdTabIds` 只记录 `open_tab` 明确创建的后台标签（`click` 打开的标签可能由用户或页面创建，不纳入自动关闭），只有 Run `succeeded` 且结果确定时才经 `cleanupTempTabs` detach 后关闭，停止/取消/失败/待核对/删除/退出只释放调试连接，绝不关闭用户浏览器或既有标签。
 - **三层老用户数据目录原地兼容（`src/electron/profile-paths.ts`）**：打包产品 `Wick`（`com.wick.app`）启动时如 `Wick` 目录尚无持久化数据，按 `Wick ← WALLA ← GoalLead` 顺序原地沿用最新的老目录，零搬移、零删除用户凭据与历史库。
 - `HostApp.shutdown()` 与 `before-quit` 共用唯一幂等资源关闭流程，清理 IPC、快捷键、托盘、监听器、Workbench、PiHost、BrowserBridge 与 Store；公开 shutdown 不调用 `app.quit()`，失败可重试，原生 before-quit 成功后才继续退出。
-- **阶段 A 个人认知（`CognitionModule`）**：`src/core/cognition-module.ts` 零 Electron 依赖，对 `Workbench` / IPC 只暴露 `buildTurnContext`、`applyUserAction`、`inspect`、`consolidate` 四个接口。主对话 `manage_memory` 工具与 4 条 `cognition:*` IPC 共用 `applyUserAction()` 的唯一写入入口；`runtimeContext` 先保留既有任务/桌面上下文，认知段最多 700 码点，剩余不足 80 码点时整块省略，总预算始终 ≤ 4,000。`ElectronPowerAdapter` 只观察 `powerMonitor` 的空闲、锁屏、电池与休眠（绝不使用 `powerSaveBlocker`）；`CognitionIdleScheduler` 仅在无活跃 Run、达到空闲阈值或锁屏、电源规则允许时运行，新 Home/Task 发送、`suspend` 或 `shutdown()` 立即中止在途整理。Dreamer 经控制面 `complete_json` 单次推理并独立记账为 `session_id = 'cognition:dreamer'`，零新增时 0 次模型调用。
-- **阶段 C 主动信号源（`ProactiveSourceAdapter`）**：`src/core/proactivity-source.ts` 定义零 Electron / 零 MCP SDK 的双适配器端口。内部源适配器只声明 `TaskSettled` / `CommitmentDue` / `SystemUnlocked` 的开关资格，`poll()` 永不重复产出（三类类型化触发仍由 `Workbench`、`ProactivityScheduler` tick 与 unlock sweep 独占）；只读外部源 `src/mcp/mcp-proactive-source.ts` 复用 `McpConfigStore` + `McpPool`，默认关闭，仅轮询已启用且已信任、`readOnlyHint === true && destructiveHint !== true` 的工具，按 `pollIntervalMinutes`（≥15）节流，对规范化响应算 SHA-256 并以 `cognition_meta` 严格键 `proactivity:mcp-source:<sourceId>` 持久化哈希/上次轮询时间；哈希未变 0 次门禁评估，`McpDriftError` 立即停用该源并 `markRetrust`，绝不静默重试。守约 `entityRefs` 中 `mcp:<sourceId>` 经同一只读校验通道取证，服务禁用/漂移/网络失败一律 `evidence.readable = false`。本地 `entityRefs` 必须经 `LocalFileCapability.assertRevealable` 的只读边界（关联任务 `artifacts/` 或生效 `Folder Grant`）；撤销授权、越界、缺失或凭据文件直接转 `unverifiable`，绝不读取任意可读路径。
-- **阶段 C 工作台控制面与逐条已读**：`CognitionPanel` 内的「守约与主动提醒」只消费 `proactivity:state` 投影：进行中/最近完成的 `Commitment`（时间窗、三态结果、pending/offered 取消）、活跃 `Mute Rule`（24h 剩余或「永久」、撤销、手动静音）、总开关 / A/B 档位 / 四项信号源 / 每日 `proactivity:gate` 预算，以及可选的只读 MCP 信号源绑定（只列出 `mcpList()` 中 `enabled && status === 'trusted'` 的 Server 与 `readOnly && !destructive && enabled` 工具；整组 `mcpSources` 经 `proactivity:settings:update` 保存并由宿主再次校验，400/403 原样上屏；Rug Pull 暂停绑定显示「待重新信任」）。`WorkbenchView` 只把当前查看的 `taskId` 上报 `companion:focus-task:set`，未选中任务或卸载时上报 `null`；主窗获得焦点本身不再清空任何未读交付。查看/确认/预览任务、或在同任务复合卡上接受/`dismissOnce`/静音时，宿主确定性撤回该任务绑定的活跃 `Offer` 并同时清除未读交付，保证同任务不会二次弹卡。
+- **阶段 A 个人认知（`CognitionModule`）**：`src/core/cognition-module.ts` 零 Electron 依赖，对 `Workbench` / IPC 只暴露 `buildTurnContext`、`applyUserAction`、`inspect`、`consolidate` 四个接口。主对话 `manage_memory` 工具与 4 条 `cognition:*` IPC 共用 `applyUserAction()` 的唯一写入入口；`runtimeContext` 先保留既有任务/桌面上下文，认知段最多 700 码点，剩余不足 80 码点时整块省略，总预算始终 ≤ 4,000。`ElectronPowerAdapter` 只观察 `powerMonitor` 的空闲、锁屏、电池与休眠（绝不使用 `powerSaveBlocker`）；`CognitionIdleScheduler` 仅在无活跃 Run、达到空闲阈值或锁屏、电源规则允许时运行，新 Home/Task 发送、`suspend` 或 `shutdown()` 立即中止在途整理。Dreamer 经控制面 `complete_json` 单次推理并独立记账为 `session_id = 'cognition:dreamer'`，零新增时 0 次模型调用。整理结果不进入主动提醒调度。
+- **主动提醒**　`ProactivityScheduler` 直接处理任务结束、守约到期和启动或解锁清理。`ProactiveSourceAdapter` 只负责外部轮询。只读外部源 `src/mcp/mcp-proactive-source.ts` 复用 `McpConfigStore` + `McpPool`，默认关闭，仅轮询已启用且已信任、`readOnlyHint === true && destructiveHint !== true` 的工具，按 `pollIntervalMinutes`（≥15）节流，对规范化响应算 SHA-256 并以 `cognition_meta` 严格键 `proactivity:mcp-source:<sourceId>` 持久化哈希/上次轮询时间；哈希未变 0 次门禁评估，`McpDriftError` 立即停用该源并 `markRetrust`，绝不静默重试。守约 `entityRefs` 中 `mcp:<sourceId>` 经同一只读校验通道取证，服务禁用/漂移/网络失败一律 `evidence.readable = false`。本地 `entityRefs` 必须经 `LocalFileCapability.assertRevealable` 的只读边界（关联任务 `artifacts/` 或生效 `Folder Grant`）；撤销授权、越界、缺失或凭据文件直接转 `unverifiable`，绝不读取任意可读路径。
+- **阶段 C 工作台控制面与逐条已读**：`CognitionPanel` 内的「守约与主动提醒」只消费 `proactivity:state` 投影：进行中/最近完成的 `Commitment`（时间窗、三态结果、pending/offered 取消）、活跃 `Mute Rule`（24h 剩余或「永久」、撤销、手动静音）、总开关 / 内部任务、到期守约、可选外部 MCP 三项来源 / 每日 `proactivity:gate` 预算，以及可选的只读 MCP 信号源绑定（只列出 `mcpList()` 中 `enabled && status === 'trusted'` 的 Server 与 `readOnly && !destructive && enabled` 工具；整组 `mcpSources` 经 `proactivity:settings:update` 保存并由宿主再次校验，400/403 原样上屏；Rug Pull 暂停绑定显示「待重新信任」）。`WorkbenchView` 只把当前查看的 `taskId` 上报 `companion:focus-task:set`，未选中任务或卸载时上报 `null`；主窗获得焦点本身不再清空任何未读交付。查看/确认/预览任务、或在同任务复合卡上接受/`dismissOnce`/静音时，宿主确定性撤回该任务绑定的活跃 `Offer` 并同时清除未读交付，保证同任务不会二次弹卡。
 
 ## SQLite 存储结构（`tasks.sqlite`，`user_version = 10`）与用户数据隔离
 
@@ -77,13 +126,13 @@ React Renderer（不可信呈现边界：src/renderer/）
 | `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重，写侧显式传 `UsageOwnerSnapshot` 不强查 `workspace_tasks`，查询侧按活跃任务标题左连接实时刷新；**任务删除或库迁移时严格保留**；Dreamer 用量以合成 `session_id = 'cognition:dreamer'`（`Wick 认知整理`）写入、主动门禁用量以 `session_id = 'proactivity:gate'`（`Wick 主动提醒`）写入，二者 `byTask.available = false` |
 | `memory_items` / `attention_items` / `retraction_tombstones` / `cognition_meta` | `CognitionRecords` | 认知偏好（`scope`/`condition`/`origin`/`evidence_refs`/`expires_at`/`version`/`status`）、活跃关注、L1 撤回墓碑与 Dreamer 水位线/最近报告；CAS 更新与撤回+墓碑同事务，过期只标记不删行 |
 | `commitments` | `ProactivityRecords` | 一次性守约（`summary`/`condition`/`entity_refs_json`/`task_id`/`check_at`/`expires_at`/`status`/`result_summary`）；`entity_refs_json` 中 `mcp:<sourceId>` 指向已配置只读 MCP 信号源，其余引用继续走 `PathBoundaryGuard`；`pending`→`offered`/`resolved_silently`/`unverifiable`/`expired_missed`/`cancelled` 只改状态不删行 |
-| `proactive_offers` | `ProactivityRecords` | 可忽略请缨（`source_kind`/`dedup_key`/`evidence_fingerprint`/`actions_json`/`preview`/`invalidation_json`/`status`/`expires_at`）；`dismissOnce` 仅按 `dedup_key + evidence_fingerprint` 抑制，失效/归档只改状态 |
+| `proactive_offers` | `ProactivityRecords` | 可忽略请缨（`source_kind`/`dedup_key`/`evidence_fingerprint`/`actions_json`/`preview`/`invalidation_json`/`status`/`expires_at`）；`dismissOnce` 仅按 `dedup_key + evidence_fingerprint` 抑制，失效/归档只改状态。`dreamer_candidates` 仅保留对历史记录的兼容 |
 | `proactive_mutes` | `ProactivityRecords` | 类别/实体 `Mute Rule`（`scope_kind`/`scope_key`/`label`/`expires_at`/`revoked_at`）；到期由查询过滤、撤销写 `revoked_at`，永不作用于阻塞型 `Intervention` |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/bridge.json`、`data/window-state.json` | 主进程 | `0o600` 每浏览器独立授权凭证与窗口/热键状态 |
 | `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`（`autoContextEnabled` / `desktopControlEnabled` / `ephemeral`，读取 v1 时补默认值）；首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 | `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
-| `data/proactivity-settings.json` | `ProactivityPreferences` | 独立主动提醒偏好，`version: 1`（`enabled` / `tier` / 内部任务/守约/Dreamer/外部 MCP 源开关 / `maxGateCallsPerDay` / ≤10 条只读 `mcpSources`，轮询 ≥15 分钟）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
+| `data/proactivity-settings.json` | `ProactivityPreferences` | v1 保存总开关 `enabled`、`sources`（`internalTasks`、`commitments`、`externalMcp`）、`maxGateCallsPerDay`、最多 10 条只读 `mcpSources`（轮询间隔 15–1440 分钟）。旧文件仅在 `tier=B` 且外部开关为真时保留轮询开关。读取不回写。保存时按外部开关推导 B 或 A，固定 `sources.dreamerCandidates=false`，两项兼容字段均不进入 IPC。同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
 | `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | `version: 1`：`folderGrants[{id,path,addedAt}]`（长期授权）、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]`、`disabledSkillIds`；串行读改写、同目录临时文件 + `rename`、`0o600`，损坏保留原文件并 `500` |
 | `data/mcp-servers.json` | `McpConfigStore` | `version: 1`：每个 Server 的传输定义（`stdio` / `Streamable HTTP`）、启停、单工具禁用集、已信任工具清单缓存与「配置 + 工具清单」SHA-256 指纹；原子 `0o600` 写入 |
 | `data/pi/mcp-credentials.json` | `McpConfigStore` | 系统 `safeStorage` 不可用时的隔离凭据块（`version: 1`，`0o600`），只保存 MCP `env` / HTTP Headers 密文或受限于隔离文件的明文块；Renderer、模型与日志永不回传明文 |

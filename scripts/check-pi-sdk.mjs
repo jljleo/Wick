@@ -242,7 +242,7 @@ async function checkSessionNoBuiltinTools(rootDir, errors) {
   const cleaned = stripCommentsPreservingStrings(source);
   if (!/\bnoTools\s*:\s*(['"])builtin\1/.test(cleaned)) {
     errors.push(
-      "src/pi/pi-session.ts must pass noTools: 'builtin' to createAgentSession to keep Pi workers permissionless (ADR-0002).",
+      "src/pi/pi-session.ts must pass noTools: 'builtin' to createAgentSession to keep Pi workers permissionless.",
     );
   }
 }

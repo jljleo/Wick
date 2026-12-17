@@ -499,7 +499,7 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
     assert.equal(harness.screenCaptureCalls(), 1);
     assert.equal(new Set([screen.id, pasted.id, dropped.id]).size, 3);
 
-    // ADR-0006: 后台 Task 拒绝绑定前台浏览器标签，前台网页目标由 Home 专属对话承载。
+    // 后台 Task 拒绝绑定前台浏览器标签，前台网页目标由 Home 专属对话承载。
     const rejectedTaskTarget = await harness.rejected('tasks:send', {
       taskId: persistedTask.id,
       text: '后台任务不应绑定前台标签',

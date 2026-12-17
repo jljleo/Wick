@@ -533,7 +533,7 @@ test('src/storage 不得从 src/core 导入任何值或类型（消除存储与�
   assert.deepEqual(violations, []);
 });
 
-test('ADR-0006 前后台工具边界：Home 独占浏览器与桌面工具，Task 彻底剥离前台工具', () => {
+test('前后台工具边界：Home 独占浏览器与桌面工具，Task 彻底剥离前台工具', () => {
   for (const id of [...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS]) {
     assert.ok((HOME_AGENT_TOOL_IDS as readonly string[]).includes(id), `Home 缺少前台工具 ${id}`);
     assert.equal((TASK_AGENT_TOOL_IDS as readonly string[]).includes(id), false, `Task 绝不能装配前台工具 ${id}`);

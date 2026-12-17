@@ -1,13 +1,51 @@
-# Wick 当前任务、路线与延后债务
+# Wick 当前任务与延后债务
 
-> 唯一进度与债务真源；当前处于 **阶段 D（D1 前后台场域分工、不限并发后台调度、路径前缀读写锁、全局到达序 FIFO 干预与防误点 + D2 `Wick` 物理品牌收口与三层老目录原地兼容）已验收就绪** 基线（架构与决策见 [docs/architecture.md](../docs/architecture.md) 与 [ADR-0006](../docs/adr/0006-home-foreground-and-concurrent-background-tasks.md)，早期里程碑与审计过程留存在 Git 历史）。
+## 实施路线（2026-12-17 确认）
 
-## 当前基线与待人工真机项
+**完整场景优先，渐进式改造。** 复用已有能力，先验证用户交办后能继续手头的事，回来能判断结果。当前处于 M1 规格准备阶段，尚未开始正式接入。产品边界见 [PRODUCT](../PRODUCT.md)，目标分工见[架构](../docs/architecture.md)，交互目标见 [DESIGN](../DESIGN.md)，技术依据见[独立验证记录](../docs/design/2026-12-17-wick-validation.md)。
 
-- **当前验证基线（2026-12-16，阶段 D + 双轴复审修复）**：SQLite 保持 `SCHEMA_VERSION = 10`（`MigrationStep` 补齐事务外 FK 校验与回滚，零破坏性迁移，`data/pi/*` 与 `usage_records` 零损）、`src/electron/csp.mjs` 未放宽（生产态 `connect-src 'none'`）、`pi-session-worker` 保持 `noTools: 'builtin'`、无新增运行时依赖（已移除未用 `@tanstack/react-query`，精确锁定 `playwright` 与 `playwright-core` `1.64.1`，`@modelcontextprotocol/sdk` 仍由 `npm run check:ui` 机械限定为仅 `src/mcp/` 可导入）。
-  - **D1 并发与前后台架构**：`src/storage` 解除对 `src/core` 循环依赖并完成 `workspace()`/`taskSummary()`/`taskDetail()` N+1 批量查询，`recordUsage` 显式传 `UsageOwnerSnapshot` 且活跃任务改名后用量实时刷新；`PathPrefixLockManager`（`src/local/path-lock.ts`）为 `LocalFileCapability`/`CommandCapability` 提供原子 FIFO 路径前缀读写锁（绝不跨 `awaitApproval` 持锁）；`Home` 独占前台实时浏览器与桌面操控（`role === 'home'` 宿主门禁，后台 `Task` 传 `target` 返 403）；退役全局单槽 `'queued'` 与 `workspace.busy`，支持 1 前台 `Home` + 不限并发异会话后台 `Task`、空闲 LRU 常驻进程休眠（软上限 4，不驱逐活跃/等待会话）、`pause()`/`resume()` 剩余超时预算、全局设置解锁；`InterventionCoordinator` + `IslandSurfaceProjector` 实现跨 `Home` 与并发 `Task` 的全局到达序 FIFO 审批排序与 `interventionKey` 防误点焦点锁定。
-  - **D2 `Wick` 物理品牌收口**：仅保留 `window.wick`（`WickApi`）、`wick://`、`--wick-*`、`WICK_*`、`dist/native/wick-helper`、`com.wick.app` / `Wick`、`Wick` Chrome 标签组与 `wick-bridge-keepalive`（`onInstalled` 清理旧 `codelead-bridge-keepalive`），全仓旧内部标识扫描归零；保留 `Wick ← WALLA ← GoalLead` 三层老用户数据目录原地兼容链与历史参与者快照只读兼容。
-  - **自动化验收**：`npm run check`、`npm run build`、`npm run doctor`、`package:smoke`、UI 单测 `383/383`（23 文件）、Node/Electron 全量 `917/917`（0 failed, 0 skipped）、`test:tear`（TEAR `14/14` 各 300 runs + PBT `10/10`）；按 `.agents/skills/verify/SKILL.md` 串行双主题 `smoke:ui`（`--preset all --size 960x640`，含真实配对后的浏览器标签点选，暗/亮各 54 张全分辨率截图且逐张目检，均 `ok: true`、零 console/page error，证据位于 `work/verify-evidence/workspace-review-20261215/dark-remediation/` 与 `light-remediation/`）。复审修复覆盖后台 Task 不再注入前台标签、Home 提示词与目标续接、持久化 FIFO 原始时间戳、混合迁移外键分组、路径锁随机交错 PBT、Home/岛屿标签交接、轻量语音草稿与严格 CSP Popover。
+| 里程碑 | 建设重点 | 完成时用户能做到什么 |
+| --- | --- | --- |
+| **M1 第一次完整交办** | 沿用现有语音、看屏、灵动岛与主会话，先接通 Codex | 在原应用交办、补充、查询、看简报，按需进入正确的原生会话。 |
+| M2 看得懂、指得准 | 语音与指向、圈选、划线协同，Wick 独立指针 | 指着屏幕提问，看到 Wick 在同一处讲解，自己的鼠标不受干扰。 |
+| M3 轻量桌面交互 | 灵动岛向下展开、动态简报、临时浮层、简化独立窗口 | 不遮挡菜单栏图标，能在原桌面展开、移动、固定和关闭资料，不必手动建任务。 |
+| M4 多任务与连续性 | 内外部任务并行、历史检索、记忆与跨天续接 | 一边讨论一边交办多件事，回来能继续原任务，补充指令不会串线。 |
+| M5 日常使用打磨 | 成本、性能、隐私、恢复与真实设备验收 | 日常使用中遇到断连、权限变化或重启，能看懂状态并安全继续。 |
+
+### M1 的完整场景
+
+用户在浏览器里说“让 Codex 修复这个登录问题”，随后继续与 Wick 讨论别的事。用户补充“不要修改接口”，Wick 反馈补充是否进入当前轮。回来问“修好了吗”，能听到已完成项、证据缺口和需要决定的事。说“打开那个会话”，即可前往对应的 Codex 会话。
+
+一份合格的简报可以这样说（示例）：
+
+> Codex 报告登录问题已修复，测试通过。我核对了这次提交的变更，没有发现接口改动。还没看到移动端的验证记录。要打开原会话看看吗？
+
+如果只拿到 Codex 的回复，省去“我核对了”这句，明确告诉用户接口是否改动仍未核实。
+
+| 顺序 | 范围 | 建议核验点，待写入正式规格 |
+| --- | --- | --- |
+| M1.1 | 连接、配置与权限 | 用户选择是否连接和默认执行者。未连接仍能使用内置能力。撤销访问后停止后续读取，外部权限单独核实。 |
+| M1.2 | 外部会话发起、补充、跳转 | 在隔离项目中创建会话，验证后台执行、当前轮追加、下一轮排队和原生跳转。查看不中断执行，无法跳转时说明情况并给出原会话线索。 |
+| M1.3 | Main 交办与上下文交接 | 在原应用说出要求，保留原话和限制，只交付获准的必要资料。两条同名会话有歧义时先澄清。交办期间 Main 仍可继续对话。 |
+| M1.4 | 后台观察、状态核对和恢复 | 验证并发、审批、拒绝、断连与重启。纯状态更新无需模型。回执不明不重发，停止观察不取消执行。 |
+| M1.5 | 要求核对、结果简报与提醒 | 用原始要求和后续限制核对结果。故意留一项未验证条件，检查是否标出缺口。常规进度不打扰，重复完成事件只提醒一次。 |
+| M1.6 | 真实场景验收 | 用真实语音和 Codex 走完整流程，核对原生端实际显示的会话、焦点、补充归属、证据与额外成本。对照直接读记录，看简报能否节省判断时间。 |
+
+M1 聚焦 Wick 发起的单次外部委托。并发会话用于检验隔离，跨会话综合跟进留到 M4。无需等待完整圈选、新浮层或记忆改造。早期讨论中的[定量验证建议](../docs/design/2026-12-16-wick-positioning.md)保留为候选指标，正式门槛随规格确认。
+
+### 延后范围与迁移注意事项
+
+- 首版不同时接通 Claude Code、OpenCode 或用户安装的 Pi，暂缓跨 Agent 自动审查、复杂编排、默认接管外部会话和全量历史学习。
+- 暂缓向量检索、独立简报中心、周期简报、连接器市场和复杂角色动画。外部应用事件与自定义连接器的接入技术在具体实施时再调研。现有能力继续保留。
+- 交互迁移时处理[灵动岛](../src/renderer/companion/IslandDrawer.tsx)与[侧栏](../src/renderer/workbench/TaskSidebar.tsx)的手动新建入口，保留宿主建任务与旧会话续接。现有 [Workbench](../src/core/workbench.ts) 按[全部任务记录](../src/storage/workspace-store.ts)检查 100 项上限，归档也计入。自动建任务扩大使用前需明确历史保留策略，不能静默删记录。
+- 复核[灵动岛审批](../src/renderer/companion/IslandApprovalCard.tsx)与[工作台审批](../src/renderer/workbench/InterventionPanel.tsx)的文件夹授权文案。选长期授权后按钮仍写“批准本次”，需让确认文字与实际授权范围一致。
+
+## 当前基线
+
+内置任务、审批、结果提醒和一次性守约可用。空闲整理已停止生成提醒，外部只读轮询改为直接开关。实现与兼容策略见[架构与数据](../docs/architecture.md)。
+
+权限引导、跨平台适配、多架构分发和通用定时任务暂未排期。旧阶段验收见 Git 历史，上一轮全界面烟测留在 `work/verify-evidence/workspace-review-20261215/`。
+
 - **仍待人工真机抽查清单**：
   1. 真实供应商多模态视觉、桌面操控 `AXUIElement` 容错、长对话 `Compaction` / 503 重试与 OAuth 重连「测试连接」；
   2. 真实供应商下的 Dreamer 质量与 Token 占比、真实合盖/锁屏/电池空闲窗口、3–5 天日常“二次少解释”体感校准；
@@ -16,23 +54,14 @@
   5. MacBook 物理刘海贴合、外接屏插拔迁移、点击穿透、`Finder` 拖近唤醒、原生全屏 Space 顶边、真实 `Alt+Space`/右 `Option` 快捷键冲突态；
   6. 日常 Chrome 扩展配对/冷却联调、`Wick` 标签组观感与登录墙站点 `web_fetch` 联调；正式签名与 macOS 公证分发（当前仅验证 `identity: null` 免签名 `package:dir`）。
 
-## 阶段里程碑
-
-1. **阶段 C — 已完成**（`ProactivityModule`、可插拔 `ProactiveSourceAdapter` 与只读 MCP 外部信号源、跨重启 `Commitment`、`Offer`/`Mute Rule`、`IslandSurfaceProjector` 三层容量投影、工作台控制面与逐条已读；契约与验收样例见 [ADR-0005](../docs/adr/0005-personal-companion-cognition-and-proactivity.md) 与 `test/stage-c-integration.test.ts`）。
-2. **阶段 D — 已完成**（D1 前后台分工 [ADR-0006](../docs/adr/0006-home-foreground-and-concurrent-background-tasks.md)、不限并发后台调度、路径前缀读写锁、全局 FIFO 干预防误点、存储解耦与 N+1 批量查询；D2 `Wick` 物理品牌重命名、三层老目录原地兼容、依赖收口与文档同步；本次已核销 `S02-10`、`S02-14`、`S02-15`、`S03-5`、`S03-7`、`S03-10`、`S03-11`、`S04-9`、`S07-11`、`S08-12`、`S09-14`、`S10-7`、`S10-8`）。
-3. **后续规划（阶段 D+ / 未来版本）**：
-   - 多系统权限渐进式引导、`universal` `wick-helper` 与多架构 `sherpa-onnx-*` 打包、正式签名与公证分发；
-   - Windows/非 POSIX 跨平台适配（`S02-7` / `S06-15`）；
-   - 通用周期性后台自动化（Recurring Schedules / Cron）。
-
 ## 延后工程债务池（按触发时机认领核销）
 
 - **`[S01-8]`**（`src/pi/{pi-agent,pi-auth}.ts`）：单供应商刷新仍强拉 OpenAI OAuth、`probePiModel` 丢 `error.cause`、`pi-auth` 漏 Anthropic/`EADDRINUSE` 映射 — **触发**：Pi 供应商认证/探测改动时。
 - **`[S02-7 / S06-15]`**（`src/core/process.ts`、`src/screen/`）：Windows/非 POSIX 下的 `recoverAgentProcess` 进程探测与 `ScreenCapability` 路径归一化 — **触发**：跨平台支持启动时。
 - **`[S05-8]`**（`src/electron/{host-app,ipc-actions}.ts`）：`#syncVoiceHotkey()` 冲突高频重试注册、保存伴侣快捷键阻塞等待 2s Helper 权限探针 — **触发**：热键/设置交互打磨时。
-- **`[S09-6]`**（`src/renderer/settings/ModelUsageSection.tsx`）：拆分 782 行单文件为供应商目录/默认模型/用量三块，补齐 `testProviderConnection`/`loadUsage` 并发竞态与快捷日期预设禁用 — **触发**：设置页重构或用量账本改版时。
+- **`[S09-6]`**（`src/renderer/settings/ModelUsageSection.tsx`）：拆分设置页为供应商目录/默认模型/用量三块，补齐 `testProviderConnection`/`loadUsage` 并发竞态与快捷日期预设禁用 — **触发**：设置页重构或用量账本改版时。
 - **`[S09-10]`**（`src/renderer/components/{SafeMarkdown,ai-elements/message}.tsx`、`src/renderer/settings/BrowserSection.tsx`）：`navigator.clipboard?.writeText` 守卫与定时器清理、空消息复制按钮禁用 — **触发**：Markdown/消息组件打磨时。
-- **`[S09-13]`**（`src/renderer/components/{ui/*,ai-elements/prompt-input.tsx}`）：`ui/*` 15 个未用导出、`Alert` 圆角与 `--danger-border` 一致性、`Progress` ARIA 钳位 — **触发**：UI 原语清理专项时。
+- **`[S09-13]`**（`src/renderer/components/{ui/*,ai-elements/prompt-input.tsx}`）：复查剩余未用导出、`Alert` 圆角与 `--danger-border` 一致性、`Progress` ARIA 钳位 — **触发**：UI 原语清理专项时。
 - **`[S10-11]`**（`scripts/run-headless-tests.mjs`）：`test/` 子目录新增非 UI 测试时仍依赖非递归扫描 — **触发**：新增测试子目录或 CI 工具链扩展时。
 - **`[S10-12]`**（`scripts/build-macos-helper.mjs`、`electron-builder.yml`）：`universal` `wick-helper` 与多架构 `sherpa-onnx-*` 打包 — **触发**：正式跨架构分发前。
 - **`[S11-stage-c]`**（`test/stage-b-concurrency.tear.ts`、`scripts/ui-smoke.mjs`）：`smoke:ui` 的只读 MCP 信号源夹具仍只含未信任 Server，新增/编辑绑定的成功保存路径由 `test/ui/cognition-panel.test.tsx` 覆盖 — **触发**：补一条已信任只读 MCP 烟测夹具时。

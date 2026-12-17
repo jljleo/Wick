@@ -245,7 +245,7 @@ test('S05-2：Home 续接后台任务并可在记录上改派生成独立任务'
   }
 });
 
-test('ADR-0006：3 个不同后台 Task 真并行执行互不排队，同时 Home 仍可并行收发且移除 queued/busy', async () => {
+test('3 个不同后台 Task 真并行执行互不排队，同时 Home 仍可并行收发且移除 queued/busy', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-concurrent-tasks-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   assert.equal(taskStatusSchema.safeParse('queued').success, false, 'taskStatusSchema 必须移除 queued');
@@ -295,7 +295,7 @@ test('ADR-0006：3 个不同后台 Task 真并行执行互不排队，同时 Hom
   }
 });
 
-test('ADR-0006：向活跃或等待 Intervention 的同容器再发消息返 409，不留幽灵 Run 也不丢失暂存图', async () => {
+test('向活跃或等待 Intervention 的同容器再发消息返 409，不留幽灵 Run 也不丢失暂存图', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-same-container-409-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   const onePixelPng = Buffer.from(
@@ -523,7 +523,7 @@ test('ExecutionScheduler 剩余超时预算：pause 扣减已消耗时间，启�
   run.settle();
 });
 
-test('ADR-0006：≥5 个并发活跃或等待 Intervention 的 Task 永不被驱逐，进入空闲后按 LRU 软上限自动休眠回收', async () => {
+test('≥5 个并发活跃或等待 Intervention 的 Task 永不被驱逐，进入空闲后按 LRU 软上限自动休眠回收', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-idle-lru-pool-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   const gates = new Map<string, () => void>();
@@ -714,7 +714,7 @@ test('S05-2：任务成功且结果确定时关闭自建临时标签，失败或
   }
 });
 
-test('ADR-0006：仅 Home 注入当前 Chrome 前台标签页，后台 Task 不读取也不创建 peer', async () => {
+test('仅 Home 注入当前 Chrome 前台标签页，后台 Task 不读取也不创建 peer', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-task-runtime-ctx-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   const contexts: Array<string | undefined> = [];

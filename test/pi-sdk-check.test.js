@@ -305,7 +305,7 @@ test('checkPiSdk recognizes all reviewed hashes in multi-hash oauth installer gu
   }
 });
 
-test('ADR-0002：src/pi/pi-session.ts 缺少 noTools: builtin（含仅注释伪装）时必须拦截', async () => {
+test('src/pi/pi-session.ts 缺少 noTools: builtin（含仅注释伪装）时必须拦截', async () => {
   const root = await createSyntheticRepo();
   try {
     const sessionPath = join(root, 'src/pi/pi-session.ts');
