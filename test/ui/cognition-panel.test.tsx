@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { CognitionPanel } from '../../src/renderer/workbench/CognitionPanel.tsx';
@@ -349,8 +349,8 @@ function seedProactivity(fake: FakeWickBridge) {
   fake.proactivitySnapshot = {
     generatedAt: new Date(now).toISOString(),
     settings: {
-      enabled: true, tier: 'A',
-      sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+      enabled: true,
+      sources: { internalTasks: true, commitments: true, externalMcp: false },
       maxGateCallsPerDay: 12, gateCallsToday: 3,
       mcpSources: [{
         id: '99999999-9999-4999-8999-999999999999',
@@ -388,8 +388,8 @@ function seedProactivity(fake: FakeWickBridge) {
     ],
   };
   fake.proactivitySettings = {
-    version: 1, enabled: true, tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    version: 1, enabled: true,
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12, mcpSources: fake.proactivitySnapshot.settings.mcpSources,
   };
   fake.mcpState = {
@@ -401,7 +401,14 @@ function seedProactivity(fake: FakeWickBridge) {
   };
 }
 
-test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算，并连通取消/撤销/设置', async () => {
+test('未配置只读工具时隐藏外部轮询，仍能管理任务与守约', async () => {
+  await mount(new FakeWickBridge());
+  expect(await screen.findByRole('checkbox', { name: '守约到期提醒' })).toBeChecked();
+  expect(screen.queryByTestId('mcp-source-list')).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: '外部只读 MCP 信号源' })).not.toBeInTheDocument();
+});
+
+test('C07-1 守约与主动提醒分区展示承诺、静音、来源与预算，并连通取消/撤销/设置', async () => {
   const fake = new FakeWickBridge();
   seedProactivity(fake);
   await mount(fake);
@@ -420,20 +427,24 @@ test('C07-1 守约与主动提醒分区展示承诺、静音、档位与预算�
   expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('登录材料');
   expect(screen.getByTestId('mute-rule-list')).toHaveTextContent('永久');
 
-  const tier = screen.getByTestId('proactivity-tier-toggle');
-  expect(tier).toHaveTextContent('A 稳妥');
-  expect(within(tier).getByRole('button', { name: 'A 稳妥' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByTestId('proactivity-tier-toggle')).not.toBeInTheDocument();
+  expect(screen.queryByRole('checkbox', { name: 'Dreamer 候选' })).not.toBeInTheDocument();
   expect(screen.getByText('今日已用 3 / 12 次', { exact: false })).toBeInTheDocument();
-  expect(screen.getByRole('checkbox', { name: 'Dreamer 候选' })).toBeDisabled();
-  expect(screen.getByRole('checkbox', { name: '外部只读 MCP 信号源' })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: '内部任务提醒' })).toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '守约到期提醒' })).toBeChecked();
+  const external = screen.getByRole('checkbox', { name: '外部只读 MCP 信号源' });
+  expect(external).not.toBeChecked();
 
   expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('今日待办源');
   expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('已暂停');
   expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('每 30 分钟');
 
-  await userEvent.click(within(tier).getByRole('button', { name: 'B 扩展' }));
-  await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0]).toMatchObject({ tier: 'B' }));
-  await waitFor(() => expect(within(tier).getByRole('button', { name: 'B 扩展' })).toHaveAttribute('aria-pressed', 'true'));
+  await userEvent.click(external);
+  await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0])
+    .toEqual({ sources: { externalMcp: true } }));
+  await waitFor(() => expect(external).toBeChecked());
+  await userEvent.click(external);
+  await waitFor(() => expect(external).not.toBeChecked());
 
   await userEvent.click(screen.getByRole('checkbox', { name: '开启主动提醒' }));
   await waitFor(() => expect(fake.recordCalls('proactivityUpdateSettings').at(-1)?.[0]).toMatchObject({ enabled: false }));
@@ -534,7 +545,11 @@ test('C07-1 只读 MCP 信号源只列已信任只读工具，静态 JSON 校验
       }],
     }));
   await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('今日待办源'));
-  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('轮询中');
+  expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('已暂停');
+  await userEvent.click(screen.getByRole('checkbox', { name: '外部只读 MCP 信号源' }));
+  await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('轮询中'));
+  await userEvent.click(screen.getByRole('checkbox', { name: '开启主动提醒' }));
+  await waitFor(() => expect(screen.getByTestId('mcp-source-list')).toHaveTextContent('已暂停'));
 
   // 静态 JSON 必须是对象：格式错误在本地拦截，不发 IPC。
   const callsBeforeBadJson = fake.recordCalls('proactivityUpdateSettings').length;

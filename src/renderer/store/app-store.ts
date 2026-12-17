@@ -1061,9 +1061,6 @@ let retrying = false;
       set({ proactivityBusy: true, proactivityError: null });
       try {
         const settings = await getDesktopApi().proactivityUpdateSettings(patch);
-        const effectiveSources = settings.tier === 'B'
-          ? settings.sources
-          : { ...settings.sources, dreamerCandidates: false, externalMcp: false };
         const current = get().proactivity;
         set({
           proactivityBusy: false,
@@ -1075,8 +1072,7 @@ let retrying = false;
               settings: {
                 ...current.settings,
                 enabled: settings.enabled,
-                tier: settings.tier,
-                sources: effectiveSources,
+                sources: settings.sources,
                 maxGateCallsPerDay: settings.maxGateCallsPerDay,
                 mcpSources: settings.mcpSources,
               },

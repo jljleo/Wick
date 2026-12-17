@@ -5,8 +5,8 @@ import type { CognitionMessageDelta, MemoryItem, MemoryScope, RetractionTombston
 import { cognitionSettingsSchema, type CognitionSettings } from './cognition-settings.ts';
 import {
   cognitionActionSchema, dreamerOutputSchema, dreamRunReportSchema, normalizeTopicText, topicFingerprint,
-  type ClockPort, type CognitionActionResult, type CognitionModule, type DreamerProactiveCandidate,
-  type DreamRunReport, type DreamRunResult, type DreamRunReportStatus, type ModelInferencePort, type SystemPowerPort,
+  type ClockPort, type CognitionActionResult, type CognitionModule, type DreamRunReport,
+  type DreamRunReportStatus, type ModelInferencePort, type SystemPowerPort,
 } from './cognition-contract.ts';
 
 const DEFAULT_MAX_CODE_POINTS = 700;
@@ -347,7 +347,7 @@ class CognitionModuleCore implements CognitionModule {
     }
   }
 
-  async consolidate(signal: AbortSignal, options: { manual?: boolean } = {}): Promise<DreamRunResult> {
+  async consolidate(signal: AbortSignal, options: { manual?: boolean } = {}): Promise<DreamRunReport> {
     const manual = options.manual === true;
     const settings = this.#settings();
     // Skipped states are telemetry, not history: never overwrite the last effective report.
@@ -410,14 +410,7 @@ class CognitionModuleCore implements CognitionModule {
     if (!latest.enabled || !latest.dreamerEnabled) {
       return this.#report('skipped_disabled', { processedTurns: prompt.processedTurns });
     }
-    const report = this.#commit(output, prompt.processedTurns, prompt.lastRowId, prompt.lastMessageId, meta, manual);
-    if (report.status !== 'committed' || !output.proactiveCandidates?.length) return report;
-    // The fingerprint is host-derived so a drifting model cannot re-open a dismissed topic by editing it.
-    const proactiveCandidates: DreamerProactiveCandidate[] = output.proactiveCandidates.map(candidate => ({
-      ...candidate,
-      fingerprint: topicFingerprint(`${candidate.category}:${candidate.title}`),
-    }));
-    return { ...report, proactiveCandidates };
+    return this.#commit(output, prompt.processedTurns, prompt.lastRowId, prompt.lastMessageId, meta, manual);
   }
 
   #commit(
@@ -540,7 +533,6 @@ class CognitionModuleCore implements CognitionModule {
       '4. 若候选主题出现在【已撤回主题】，禁止输出；不得以任何措辞复活。',
       '5. condition 描述适用场景（如「汇报进展」「讲技术原理」），content ≤ 300 字符，scope 取 global/project/scene/temporary。',
       '6. 只输出形如 {"memories":[{"action":"add","scope":"global","condition":"汇报进展","content":"先给结论再给细节","evidenceRefs":["message:12"]}],"summary":"一句话"} 的 JSON；没有可学内容时 memories 为空数组。',
-      '7. 可选：若发现值得用户主动关注、且能从对话中得到依据的事项，最多在 proactiveCandidates 中放 3 条 {"category","title","reason","evidenceRef?"}；没有就省略该字段，绝不编造。',
     ].join('\n');
 
     const sections: string[] = [];

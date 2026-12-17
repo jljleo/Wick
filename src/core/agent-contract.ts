@@ -62,12 +62,10 @@ export type PeerAction = z.infer<typeof peerActionSchema>;
 export const taskCommitmentRefSchema = z.object({
   commitmentId: z.uuid(), summary: z.string().max(400), status: z.string().min(1).max(40),
 }).strict();
-export type TaskCommitmentRef = z.infer<typeof taskCommitmentRefSchema>;
 /** Linked active Offer reference; Ticket 03 fills this from `proactive_offers`. */
 export const taskOfferRefSchema = z.object({
   offerId: z.uuid(), title: z.string().max(200), status: z.string().min(1).max(40),
 }).strict();
-export type TaskOfferRef = z.infer<typeof taskOfferRefSchema>;
 export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict(),
   z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),

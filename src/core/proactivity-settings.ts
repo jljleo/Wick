@@ -4,9 +4,6 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
 
-export const proactivityTierSchema = z.enum(['A', 'B']);
-export type ProactivityTier = z.infer<typeof proactivityTierSchema>;
-
 const mcpSourceShape = {
   id: z.string().trim().min(1).max(80),
   serverId: z.string().trim().min(1).max(120),
@@ -25,21 +22,19 @@ export type McpProactiveSourceConfig = z.infer<typeof mcpProactiveSourceConfigSc
 const sourceToggleShape = {
   internalTasks: z.boolean(),
   commitments: z.boolean(),
-  dreamerCandidates: z.boolean(),
   externalMcp: z.boolean(),
 } as const;
 
-export const proactivitySourceTogglesSchema = z.object(sourceToggleShape).strict();
-export type ProactivitySourceToggles = z.infer<typeof proactivitySourceTogglesSchema>;
+const proactivitySourceTogglesSchema = z.object(sourceToggleShape).strict();
+type ProactivitySourceToggles = z.infer<typeof proactivitySourceTogglesSchema>;
 
 const DEFAULT_SOURCES: ProactivitySourceToggles = {
-  internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false,
+  internalTasks: true, commitments: true, externalMcp: false,
 };
 
 export const proactivitySettingsSchema = z.object({
   version: z.literal(1),
   enabled: z.boolean().default(true),
-  tier: proactivityTierSchema.default('A'),
   sources: proactivitySourceTogglesSchema.default(DEFAULT_SOURCES),
   maxGateCallsPerDay: z.number().int().min(0).max(100).default(12),
   mcpSources: z.array(mcpProactiveSourceConfigSchema).max(10).default([]),
@@ -52,7 +47,6 @@ export type ProactivitySettings = z.infer<typeof proactivitySettingsSchema>;
  */
 export const proactivitySettingsPatchSchema = z.object({
   enabled: z.boolean().optional(),
-  tier: proactivityTierSchema.optional(),
   sources: z.object(sourceToggleShape).partial().strict().optional(),
   maxGateCallsPerDay: z.number().int().min(0).max(100).optional(),
   mcpSources: z.array(mcpProactiveSourceConfigSchema).max(10).optional(),
@@ -61,16 +55,12 @@ export type ProactivitySettingsPatch = z.infer<typeof proactivitySettingsPatchSc
 
 export const DEFAULT_PROACTIVITY_SETTINGS: ProactivitySettings = proactivitySettingsSchema.parse({ version: 1 });
 
-/** Tier A is the calm profile: external/Dreamer sources only become effective in tier B. */
-export function effectiveSourceToggles(settings: ProactivitySettings): ProactivitySourceToggles {
-  const extended = settings.tier === 'B';
-  return {
-    internalTasks: settings.sources.internalTasks,
-    commitments: settings.sources.commitments,
-    dreamerCandidates: extended && settings.sources.dreamerCandidates,
-    externalMcp: extended && settings.sources.externalMcp,
-  };
-}
+// Keep the v1 file readable in both directions. Old A profiles may have a dormant MCP opt-in.
+const storedSettingsSchema = proactivitySettingsSchema.extend({
+  tier: z.enum(['A', 'B']).default('A'),
+  sources: proactivitySourceTogglesSchema.extend({ dreamerCandidates: z.boolean() })
+    .default({ ...DEFAULT_SOURCES, dreamerCandidates: false }),
+});
 
 function invalidSettings(patch: unknown): ProactivitySettingsPatch {
   const result = proactivitySettingsPatchSchema.safeParse(patch);
@@ -107,9 +97,11 @@ export class ProactivityPreferences {
     } catch {
       throw new UserError('主动提醒设置文件无效，原文件已保留。', 500);
     }
-    const result = proactivitySettingsSchema.safeParse(parsed);
+    const result = storedSettingsSchema.safeParse(parsed);
     if (!result.success) throw new UserError('主动提醒设置文件无效，原文件已保留。', 500);
-    return result.data;
+    const { tier, sources, ...settings } = result.data;
+    const { internalTasks, commitments, externalMcp } = sources;
+    return { ...settings, sources: { internalTasks, commitments, externalMcp: tier === 'B' && externalMcp } };
   }
 
   set(patch: ProactivitySettingsPatch): Promise<ProactivitySettings> {
@@ -139,7 +131,11 @@ export class ProactivityPreferences {
   async #write(settings: ProactivitySettings) {
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const temporary = `${this.#file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+    const stored = {
+      ...settings, tier: settings.sources.externalMcp ? 'B' : 'A',
+      sources: { ...settings.sources, dreamerCandidates: false },
+    };
+    await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
     try {
       await rename(temporary, this.#file);
     } catch (renameError) {

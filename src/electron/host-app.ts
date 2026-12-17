@@ -763,7 +763,6 @@ export class HostApp {
           errorName: error instanceof Error ? error.name : typeof error,
         }),
         // Piggybacked candidates only reach the gates after a successful commit; no extra model call.
-        onCommitted: (_report, candidates) => this.#proactivityScheduler?.notifyDreamerCandidates(candidates),
       });
       this.#cognitionScheduler.start();
       this.#cognitionInterruptOff = this.#powerAdapter.onInterrupt(reason => {
@@ -805,7 +804,7 @@ export class HostApp {
         clock: { now: () => new Date() },
         ...(this.#options.proactivityIntervalMs !== undefined
           ? { intervalMs: this.#options.proactivityIntervalMs } : {}),
-        sources: [mcpSource],
+        externalSource: mcpSource,
         readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
           store: proactivityStore, guard,
           assertReadablePath: ({ taskId, path }) => {

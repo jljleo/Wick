@@ -39,8 +39,8 @@ const power: SystemPowerPort = {
 const EMPTY_STATE: ProactivityActiveState = {
   generatedAt: nowIso,
   settings: {
-    enabled: true, tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    enabled: true,
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
   },
   activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],
@@ -175,10 +175,12 @@ test('C03-1 proactivity:* IPC 全部 .strict()，未声明字段拒绝且 409 �
   };
   const handlers = ipcHarness(port);
   assert.deepEqual(await handlers.get('proactivityState')?.(undefined), EMPTY_STATE);
-  await handlers.get('proactivityUpdateSettings')!({ tier: 'B' });
-  assert.deepEqual(settingsPatch, { tier: 'B' });
+  await handlers.get('proactivityUpdateSettings')!({ maxGateCallsPerDay: 4 });
+  assert.deepEqual(settingsPatch, { maxGateCallsPerDay: 4 });
 
   for (const [method, input] of [
+    ['proactivityUpdateSettings', { tier: 'B' }],
+    ['proactivityUpdateSettings', { sources: { dreamerCandidates: true } }],
     ['proactivityCancelCommitment', { commitmentId: randomUUID(), extra: true }],
     ['proactivityRespondOffer', { offerId: randomUUID(), action: { kind: 'ignore' }, extra: true }],
     ['proactivityCreateMute', { scopeKind: 'category', scopeKey: 'review', label: '审阅', extra: true }],
@@ -677,9 +679,9 @@ test('C07 host 设置更新广播 proactivity:changed；全局关闭中止在途
         && state.settledCommitments.some(item => item.id === commitment.id && item.status === 'resolved_silently');
     }, 'commitment settled after re-enable');
 
-    const beforeTier = h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length;
-    await h.value('proactivityUpdateSettings', { tier: 'B' });
-    assert.ok(h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length > beforeTier,
+    const beforeBudget = h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length;
+    await h.value('proactivityUpdateSettings', { maxGateCallsPerDay: 4 });
+    assert.ok(h.pushed.filter(item => item.channel === IPC_EVENTS.proactivityChanged).length > beforeBudget,
       '任意设置更新都要广播 proactivity:changed');
   } finally {
     await h.cleanup();

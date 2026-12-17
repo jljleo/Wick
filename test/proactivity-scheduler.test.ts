@@ -9,12 +9,12 @@ import type {
   EvaluateTriggerResult, ProactivityActiveState, ProactivityModule,
 } from '../src/core/proactivity-contract.ts';
 import type { CommitmentEvidence } from '../src/core/proactivity-evidence.ts';
-import { InternalProactiveSourceAdapter, type ProactiveSourceAdapter } from '../src/core/proactivity-source.ts';
+import type { ProactiveSourceAdapter } from '../src/core/proactivity-source.ts';
 import type { ProactivitySettings } from '../src/core/proactivity-settings.ts';
 import type { TaskOutcomeSnapshot } from '../src/storage/workspace-contract.ts';
 import { ProactivityScheduler } from '../src/electron/proactivity-scheduler.ts';
 import { CognitionIdleScheduler } from '../src/electron/cognition-scheduler.ts';
-import type { DreamRunResult } from '../src/core/cognition-contract.ts';
+import type { DreamRunReport } from '../src/core/cognition-contract.ts';
 
 const nowIso = '2026-12-14T09:30:00.000Z';
 const flush = async (rounds = 4) => {
@@ -48,8 +48,8 @@ class FakeModel implements ModelInferencePort {
 const EMPTY_STATE: ProactivityActiveState = {
   generatedAt: nowIso,
   settings: {
-    enabled: true, tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    enabled: true,
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
   },
   activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],
@@ -83,7 +83,7 @@ function spyScheduler(store: Store, overrides: {
   readTaskOutcome?: (taskId: string) => TaskOutcomeSnapshot;
   settingsEnabled?: boolean;
   settings?: ProactivitySettings;
-  sources?: ProactiveSourceAdapter[];
+  externalSource?: ProactiveSourceAdapter;
   intervalMs?: number;
   onEvaluated?: (value: EvaluateTriggerResult) => void;
 } = {}) {
@@ -105,7 +105,7 @@ function spyScheduler(store: Store, overrides: {
     settings: () => overrides.settings
       ?? proactivitySettingsSchema.parse({ version: 1, enabled: overrides.settingsEnabled ?? true }),
     clock: new FakeClock(),
-    ...(overrides.sources ? { sources: overrides.sources } : {}),
+    externalSource: overrides.externalSource,
     readEvidence: (_commitment, signal) => overrides.readEvidence
       ? overrides.readEvidence(signal)
       : Promise.resolve({ readable: true, summary: '仍不一致', fingerprint: 'evidence-1' }),
@@ -287,79 +287,53 @@ test('TaskSettled 复用只读任务结论生成触发，不启动任何 Run', a
   }
 });
 
-test('DreamerCandidates 转发最多 3 条；默认档位 A 在首关丢弃且 0 模型调用', async () => {
+test('默认不唤起外部轮询，不产生提醒或模型调用', async () => {
   const store = new Store(':memory:');
   const model = new FakeModel();
   try {
-    const evaluated: EvaluateTriggerResult[] = [];
+    let polls = 0;
+    const settings = () => proactivitySettingsSchema.parse({ version: 1 });
     const scheduler = new ProactivityScheduler({
-      proactivity: createProactivityModule({
-        store, clock: new FakeClock(), power: new FakePower(), model,
-        settings: () => proactivitySettingsSchema.parse({ version: 1 }),
-      }),
-      store,
-      power: new FakePower(),
-      settings: () => proactivitySettingsSchema.parse({ version: 1 }),
-      clock: new FakeClock(),
-      readEvidence: async () => ({ readable: true, summary: '仍不一致', fingerprint: 'evidence-1' }),
+      proactivity: createProactivityModule({ store, clock: new FakeClock(), power: new FakePower(), model, settings }),
+      store, settings, clock: new FakeClock(), power: new FakePower(),
+      externalSource: { poll: async () => { polls++; return []; } },
+      readEvidence: async () => ({ readable: true }),
       readTaskOutcome: taskId => outcomeSnapshot(taskId),
-      onEvaluated: value => evaluated.push(value),
-      onError: () => {},
     });
-    scheduler.notifyDreamerCandidates([1, 2, 3, 4].map(index => ({
-      category: 'review', title: `候选 ${index}`, reason: '来自空闲整理', fingerprint: `fp-${index}`,
-    })));
-    await flush();
-    assert.equal(evaluated.at(-1)?.outcome, 'source_disabled', '档位 A 必须在门禁 1 丢弃');
+    await scheduler.tick();
+    assert.equal(polls, 0);
+    assert.deepEqual(store.proactivity.listLiveOffers(), []);
     assert.equal(model.calls.length, 0);
-  } finally {
-    store.close();
-  }
+  } finally { store.close(); }
 });
 
-test('C04 内部源适配器只声明资格：poll 不重复产出，手动触发仍只评估一次', async () => {
-  const enabled = proactivitySettingsSchema.parse({ version: 1 });
-  const internal = new InternalProactiveSourceAdapter(() => enabled);
-  assert.equal(internal.sourceKind, 'internal');
-  assert.deepEqual(await internal.poll({ now: new Date(nowIso), signal: new AbortController().signal }), []);
-  assert.equal(internal.accepts('SystemUnlocked'), true);
-  assert.equal(internal.accepts('TaskSettled'), true);
-  assert.equal(internal.accepts('CommitmentDue'), true);
-
-  const noInternal = new InternalProactiveSourceAdapter(() => proactivitySettingsSchema.parse({
-    version: 1, sources: { internalTasks: false, commitments: false, dreamerCandidates: false, externalMcp: true },
-  }));
-  assert.equal(noInternal.accepts('TaskSettled'), false);
-  assert.equal(noInternal.accepts('CommitmentDue'), false);
-  assert.equal(noInternal.accepts('SystemUnlocked'), true, 'unlock sweep 是确定性清理，不受源开关影响');
-
+test('任务和到期守约只评估一次，关闭后不读证据也不影响解锁清理', async () => {
   const store = new Store(':memory:');
   try {
-    const f = spyScheduler(store, { sources: [internal] });
+    dueCommitment(store);
+    const f = spyScheduler(store);
     f.scheduler.notifyTaskSettled('33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444');
-    await flush();
-    assert.equal(f.triggers.length, 1, '内部适配器在 sources 中也不得重复产出 TaskSettled');
-    assert.equal((f.triggers[0] as { kind: string }).kind, 'TaskSettled');
-  } finally {
-    store.close();
-  }
-
-  const offStore = new Store(':memory:');
-  try {
-    const off = spyScheduler(offStore, {
-      sources: [noInternal],
+    await f.scheduler.tick();
+    assert.equal(f.triggers.length, 2);
+    assert.deepEqual(f.triggers.map(t => (t as { kind: string }).kind), ['TaskSettled', 'CommitmentDue']);
+    let reads = 0;
+    const off = spyScheduler(store, {
       settings: proactivitySettingsSchema.parse({
-        version: 1, sources: { internalTasks: false, commitments: false, dreamerCandidates: false, externalMcp: true },
+        version: 1, sources: { internalTasks: false, commitments: false, externalMcp: false },
       }),
+      readTaskOutcome: taskId => { reads++; return outcomeSnapshot(taskId); },
+      readEvidence: async () => { reads++; return { readable: true }; },
     });
-    dueCommitment(offStore);
     await off.scheduler.tick();
     off.scheduler.notifyTaskSettled('55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666');
     await flush();
-    assert.equal(off.triggers.length, 0, '关闭的内部源由唯一适配器声明，调度器不再评估');
-  } finally {
-    offStore.close();
-  }
+    assert.equal(reads, 0);
+    assert.equal(off.triggers.length, 0);
+    await off.scheduler.notifyUnlock();
+    assert.deepEqual(off.triggers, [{ kind: 'SystemUnlocked' }]);
+    assert.equal(store.proactivity.listDueCommitments(nowIso).length, 1);
+    assert.deepEqual(store.proactivity.listLiveOffers(), []);
+  } finally { store.close(); }
 });
 
 test('C04 外部源轮询与到期守约共用单一串行队列，挂起后零轮询', async () => {
@@ -380,8 +354,6 @@ test('C04 外部源轮询与到期守约共用单一串行队列，挂起后零�
       }
     };
     const external: ProactiveSourceAdapter = {
-      id: 'external_mcp',
-      sourceKind: 'external_mcp',
       poll: ({ signal }) => track(async () => {
         polls += 1;
         signal.throwIfAborted();
@@ -392,7 +364,10 @@ test('C04 外部源轮询与到期守约共用单一串行队列，挂起后零�
       }),
     };
     const f = spyScheduler(store, {
-      sources: [external],
+      externalSource: external,
+      settings: proactivitySettingsSchema.parse({
+        version: 1, sources: { internalTasks: true, commitments: true, externalMcp: true },
+      }),
       onEvaluate: () => track(async () => result('offer_created')),
     });
     await f.scheduler.tick();
@@ -411,15 +386,11 @@ test('C04 外部源轮询与到期守约共用单一串行队列，挂起后零�
   }
 });
 
-test('CognitionIdleScheduler 在成功提交后转发 Dreamer 候选，不追加第二次模型调用', async () => {
+test('CognitionIdleScheduler 只返回整理报告，手动整理只触发一次', async () => {
   const calls: Array<{ manual: boolean }> = [];
-  const forwarded: Array<{ report: unknown; candidates: unknown[] }> = [];
-  const report: DreamRunResult = {
+  const report: DreamRunReport = {
     status: 'committed', ranAt: nowIso, processedTurns: 2, addedInferred: 0,
     narrowedCount: 0, expiredCount: 0, discardedByTombstone: 0,
-    proactiveCandidates: [{
-      category: 'review', title: '登录材料仍不一致', reason: '对话里两次提到', fingerprint: 'topic:x',
-    }],
   };
   const scheduler = new CognitionIdleScheduler({
     cognition: {
@@ -434,12 +405,12 @@ test('CognitionIdleScheduler 在成功提交后转发 Dreamer 候选，不追加
     }),
     power: { snapshot: () => ({ idleSeconds: 900, idleState: 'idle', onBattery: false, suspended: false }) },
     hasActiveRun: () => false,
-    onCommitted: (_value, candidates) => forwarded.push({ report: _value, candidates }),
   });
   const settled = await scheduler.triggerManual();
   assert.equal(calls.length, 1);
-  assert.equal(forwarded.length, 1);
-  assert.deepEqual(forwarded[0]?.candidates, report.proactiveCandidates);
+  assert.equal(calls[0]?.manual, true);
+  assert.deepEqual(settled, report);
+  assert.equal('proactiveCandidates' in settled, false);
   assert.equal(settled.status, 'committed');
   await scheduler.stop();
 });

@@ -85,15 +85,15 @@ export class FakeWickBridge implements WickApi {
   mcpPreview: McpTestResult = { tools: [], fingerprint: 'a'.repeat(64), latencyMs: 12 };
   cognitionSnapshot: CognitionInspectionSnapshot = { preferences: [], attentions: [], lastDreamReport: null };
   proactivitySettings: ProactivitySettings = {
-    version: 1, enabled: true, tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    version: 1, enabled: true,
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12, mcpSources: [],
   };
   proactivitySnapshot: ProactivityActiveState = {
     generatedAt: new Date().toISOString(),
     settings: {
-      enabled: true, tier: 'A',
-      sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+      enabled: true,
+      sources: { internalTasks: true, commitments: true, externalMcp: false },
       maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
     },
     activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],

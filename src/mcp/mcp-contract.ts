@@ -8,7 +8,6 @@ export const MCP_SERVER_STATUSES = ['unverified', 'trusted', 'retrust_required',
 export const mcpServerStatusSchema = z.enum(MCP_SERVER_STATUSES);
 export type McpServerStatus = z.infer<typeof mcpServerStatusSchema>;
 
-export const MCP_SLUG_PATTERN = /^[a-z0-9_]{1,40}$/;
 const PROXY_PREFIX = 'mcp__';
 
 /** Deterministic, tool-name-safe server slug; a rename never forks already trusted tool names. */
@@ -26,13 +25,6 @@ export function mcpProxyToolName(serverSlug: string, toolName: string): string {
   return `${PROXY_PREFIX}${serverSlug}__${mcpToolNamePart(toolName)}`;
 }
 
-const PROXY_NAME_RE = new RegExp(`^${PROXY_PREFIX}([a-z0-9_]{1,40})__(.+)$`);
-export function parseMcpProxyToolName(proxyName: string): { slug: string; toolPart: string } | null {
-  const match = PROXY_NAME_RE.exec(proxyName);
-  if (!match?.[1] || !match[2]) return null;
-  return { slug: match[1], toolPart: match[2] };
-}
-
 /** Only these hint fields are cached and fingerprinted; everything else is server metadata. */
 export const mcpToolAnnotationsSchema = z.object({
   title: z.string().max(200).optional(),
@@ -40,7 +32,6 @@ export const mcpToolAnnotationsSchema = z.object({
   destructiveHint: z.boolean().optional(),
   idempotentHint: z.boolean().optional(),
 }).strict();
-export type McpToolAnnotations = z.infer<typeof mcpToolAnnotationsSchema>;
 
 export const mcpToolDefinitionSchema = z.object({
   name: z.string().min(1).max(200),
@@ -61,9 +52,6 @@ export const mcpHttpTransportSchema = z.object({
   url: z.string().trim().min(1).max(2048),
 }).strict();
 export const mcpTransportSchema = z.discriminatedUnion('transport', [mcpStdioTransportSchema, mcpHttpTransportSchema]);
-export type McpTransportConfig = z.infer<typeof mcpTransportSchema>;
-export type McpStdioTransportConfig = z.infer<typeof mcpStdioTransportSchema>;
-export type McpHttpTransportConfig = z.infer<typeof mcpHttpTransportSchema>;
 
 const SECRET_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,99}$/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,100}$/;

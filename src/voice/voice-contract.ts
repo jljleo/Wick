@@ -113,18 +113,9 @@ export const voiceTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('new_task') }).strict(),
 ]);
 export const voiceTriggerModeSchema = z.enum(['push_to_talk', 'hands_free']);
-export const voicePhaseSchema = z.enum(['idle', 'starting', 'listening', 'transcribing', 'speaking', 'error']);
 export const voiceEnginePreferenceSchema = z.enum(['auto', 'local', 'native']);
 export const voiceMirrorPreferenceSchema = z.enum(['auto', 'global', 'cn']);
 export const voiceLanguageHintSchema = z.enum(['auto', 'zh', 'en']);
-export const voicePermissionStateSchema = z.enum([
-  'not-determined',
-  'granted',
-  'denied',
-  'restricted',
-  'unknown',
-]);
-export const voiceErrorActionSchema = z.enum(['open_mic_settings', 'open_speech_settings', 'open_voice_settings']);
 
 export const voiceSettingsSchema = z.object({
   version: z.literal(1),
@@ -159,18 +150,6 @@ export type StartVoiceCaptureInput = z.infer<typeof startVoiceCaptureInputSchema
 export const voiceModelIdInputSchema = z.object({ modelId: voiceModelIdSchema }).strict();
 export const openVoicePermissionSettingsInputSchema = z.object({
   kind: z.enum(['microphone', 'speechRecognition']),
-}).strict();
-
-export const voiceModelRuntimeStateSchema = z.object({
-  id: voiceModelIdSchema,
-  installed: z.boolean(),
-  status: z.enum(['not_installed', 'downloading', 'verifying', 'installed', 'error']),
-  progress: z.number().min(0).max(1),
-  bytesDownloaded: z.number().int().nonnegative(),
-  bytesTotal: z.number().int().nonnegative(),
-  sizeBytes: z.number().int().nonnegative(),
-  activeMirror: z.string().nullable(),
-  error: z.string().nullable(),
 }).strict();
 
 export function parseVoiceInput<T>(schema: z.ZodType<T>, input: unknown, message = '语音参数无效。'): T {

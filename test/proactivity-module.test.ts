@@ -127,10 +127,10 @@ test('registerCommitment 拒绝周期/无效窗口返回 400，合法守约跨�
   } finally { s.close(); }
 });
 
-test('门禁 1：Tier A 丢弃 DreamerCandidates/ExternalFacts，Tier B 才生成 Offer 且 0 模型调用', async () => {
+test('门禁 1：旧 Dreamer 触发不再受理，外部源仅显式启用后产生提醒且 0 模型调用', async () => {
   const s = setup();
   try {
-    const dreamer: ProactivityTrigger = {
+    const dreamer = {
       kind: 'DreamerCandidates',
       candidates: [{ category: 'review', title: '评审前再看一眼', reason: '两份材料冲突', fingerprint: 'dream-1' }],
     };
@@ -138,27 +138,21 @@ test('门禁 1：Tier A 丢弃 DreamerCandidates/ExternalFacts，Tier B 才生�
       kind: 'ExternalFacts', sourceId: 'calendar:today', category: 'calendar',
       label: '日历有新变化', summary: '十点评审提前到九点半', fingerprint: 'calendar-1',
     };
-    for (const trigger of [dreamer, external]) {
-      const result = await s.module.evaluateTrigger(trigger);
-      assert.equal(result.outcome, 'source_disabled');
-      assert.deepEqual(result.offers, []);
-    }
+    await assert.rejects(s.module.evaluateTrigger(dreamer as never), /DreamerCandidates|kind/);
+    const result = await s.module.evaluateTrigger(external);
+    assert.equal(result.outcome, 'source_disabled');
+    assert.deepEqual(result.offers, []);
     assert.equal(s.model.calls.length, 0);
 
-    s.update({
-      tier: 'B',
-      sources: {
-        internalTasks: true, commitments: true, dreamerCandidates: true, externalMcp: true,
-      },
-    });
-    const dreamerResult = await s.module.evaluateTrigger(dreamer);
-    assert.equal(dreamerResult.outcome, 'offer_created');
-    assert.equal(dreamerResult.offers.length, 1);
-    const dreamerActions = dreamerResult.offers[0]!.actions;
-    assert.equal(dreamerActions.length >= 1 && dreamerActions.length <= 2, true);
-    assert.equal(dreamerResult.offers[0]?.invalidation.boundTaskId ?? null, null);
+    s.update({ sources: { internalTasks: true, commitments: true, externalMcp: true } });
+    await assert.rejects(s.module.evaluateTrigger(dreamer as never), /DreamerCandidates|kind/);
+    assert.deepEqual(s.module.listActiveState().activeOffers, []);
     const externalResult = await s.module.evaluateTrigger(external);
     assert.equal(externalResult.outcome, 'offer_created');
+    assert.equal(externalResult.offers.length, 1);
+    const actions = externalResult.offers[0]!.actions;
+    assert.equal(actions.length >= 1 && actions.length <= 2, true);
+    assert.equal(externalResult.offers[0]?.invalidation.boundTaskId ?? null, null);
     assert.equal(externalResult.offers[0]?.sourceKind, 'external_facts');
     assert.equal(s.model.calls.length, 0);
   } finally { s.close(); }
@@ -642,8 +636,7 @@ test('结构化 invalidation：任务归档/新 Run/删除、关注解决、守�
 
 test('设置快照携带已保存的 mcpSources 绑定且为深拷贝，暂停态可被面板读到', () => {
   const s = setup({
-    tier: 'B',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: true },
+    sources: { internalTasks: true, commitments: true, externalMcp: true },
     mcpSources: [{
       id: 'source-one', serverId: 'server-one', toolName: 'read_issue',
       arguments: { queue: 'review', window: { days: 7 } }, category: 'external_review',
@@ -677,7 +670,7 @@ test('Offer TTL 到期后下一次 listActiveState 撤回，且状态可序列�
     const ready = s.module.listActiveState();
     assert.deepEqual(JSON.parse(JSON.stringify(ready)), ready);
     assert.deepEqual(ready.settings.sources, {
-      internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false,
+      internalTasks: true, commitments: true, externalMcp: false,
     });
     assert.equal(ready.settings.maxGateCallsPerDay, 12);
     s.clock.advance(25 * 60 * 60_000);
@@ -708,8 +701,8 @@ test('门禁 4：已接受同源在冷却窗口内不再产出，窗口过后恢
 });
 
 test('accept dispatch_home 返回可路由意图与来源 Offer，不写静音不跑工具', async () => {
-  const s = setup({ tier: 'B', sources: {
-    internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: true,
+  const s = setup({ sources: {
+    internalTasks: true, commitments: true, externalMcp: true,
   } });
   try {
     const result = await s.module.evaluateTrigger({

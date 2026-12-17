@@ -27,7 +27,6 @@ export const usageOwnerSnapshotSchema = z.object({
 export type UsageOwnerSnapshot = z.infer<typeof usageOwnerSnapshotSchema>;
 
 export const BUILTIN_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
-export type BuiltinSkillId = (typeof BUILTIN_SKILL_IDS)[number];
 /** Skill identifiers are dynamic once Stage B discovers SKILL.md directories; built-ins stay protected. */
 export const skillIdSchema = z.string().trim().min(1).max(100);
 export type SkillId = z.infer<typeof skillIdSchema>;
@@ -53,7 +52,6 @@ export const TASK_AGENT_TOOL_IDS = [
   ...LOCAL_FILE_READ_TOOL_IDS, ...LOCAL_FILE_WRITE_TOOL_IDS,
   'submit_plan', 'request_user_input', 'load_skill', RUN_COMMAND_TOOL_ID,
 ] as const;
-export const AGENT_TOOL_IDS = [...new Set([...BROWSER_AGENT_TOOL_IDS, ...HOME_AGENT_TOOL_IDS, ...TASK_AGENT_TOOL_IDS])] as const;
 /** Static defaults stay enumerated above; persisted snapshots may also carry dynamic `mcp__<server>__<tool>` ids. */
 export const toolIdSchema = z.string().trim().min(1).max(160);
 export type ToolId = z.infer<typeof toolIdSchema>;
@@ -86,7 +84,6 @@ export const browserAgentSnapshotSchema = z.object({
     : value.toolIds;
   return { ...value, toolIds };
 });
-export type BrowserAgentSnapshot = z.infer<typeof browserAgentSnapshotSchema>;
 
 export const taskTitleSchema = z.string().trim().min(1).max(160);
 export const taskRecordSchema = z.object({

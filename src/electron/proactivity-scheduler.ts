@@ -1,12 +1,9 @@
 import type { ClockPort, SystemPowerPort } from '../core/cognition-contract.ts';
-import type { DreamerProactiveCandidate } from '../core/cognition-contract.ts';
 import type {
   CommitmentRecord, EvaluateTriggerResult, ProactivityModule, ProactivityTrigger, TaskSettledTrigger,
 } from '../core/proactivity-contract.ts';
 import type { CommitmentEvidence } from '../core/proactivity-evidence.ts';
-import {
-  InternalProactiveSourceAdapter, type ProactiveSourceAdapter,
-} from '../core/proactivity-source.ts';
+import type { ProactiveSourceAdapter } from '../core/proactivity-source.ts';
 import type { ProactivitySettings } from '../core/proactivity-settings.ts';
 import type { Store } from '../storage/store.ts';
 import type { TaskOutcomeSnapshot } from '../storage/workspace-contract.ts';
@@ -17,8 +14,7 @@ export type ProactivitySchedulerDeps = {
   power: Pick<SystemPowerPort, 'snapshot'>;
   settings: () => ProactivitySettings;
   clock: ClockPort;
-  /** External signal sources polled from the 30s tick; the internal source is host-authoritative. */
-  sources?: ProactiveSourceAdapter[];
+  externalSource?: ProactiveSourceAdapter;
   /** Deterministic read-only collection bound to the shared PathBoundaryGuard. */
   readEvidence: (commitment: CommitmentRecord, signal: AbortSignal) => Promise<CommitmentEvidence>;
   /** The Stage B read-only task projection, reused for `TaskSettled` triggers. */
@@ -30,22 +26,14 @@ export type ProactivitySchedulerDeps = {
   onError?: (error: unknown) => void;
 };
 
-type Job = { run: (signal: AbortSignal) => Promise<void> };
+type Job = (signal: AbortSignal) => Promise<void>;
 
 const DEFAULT_INTERVAL_MS = 30_000;
 
-/**
- * Host-side proactivity loop. One lightweight 30s tick queries the indexed due-Commitment view and
- * does nothing when no window is open. Every evaluation (due Commitment, `TaskSettled`,
- * `DreamerCandidates`, `SystemUnlocked`) is serialised through a single queue so SQLite writes never
- * race. `suspend`/`shutdown` abort the in-flight model call immediately and leave pending
- * Commitment rows untouched for wake/restart recovery.
- */
+/** Serialise evaluations. Suspending cancels the in-flight check without consuming the commitment. */
 export class ProactivityScheduler {
   readonly #deps: ProactivitySchedulerDeps;
   readonly #intervalMs: number;
-  /** Sole declarer of internal-source eligibility; its `poll()` never re-emits typed triggers. */
-  readonly #internal: InternalProactiveSourceAdapter;
   #timer: ReturnType<typeof setInterval> | null = null;
   #jobs: Job[] = [];
   #drainPromise: Promise<void> | null = null;
@@ -56,7 +44,6 @@ export class ProactivityScheduler {
   constructor(deps: ProactivitySchedulerDeps) {
     this.#deps = deps;
     this.#intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
-    this.#internal = new InternalProactiveSourceAdapter(deps.settings);
   }
 
   start(): void {
@@ -71,23 +58,22 @@ export class ProactivityScheduler {
   /** One lightweight polling tick; zero external connections when nothing is due/enabled. */
   async tick(): Promise<void> {
     if (this.#stopped || this.#suspended) return;
-    if (!this.#deps.settings().enabled) return;
+    const { enabled, sources } = this.#deps.settings();
+    if (!enabled) return;
     const now = this.#deps.clock.now();
-    const nowIso = now.toISOString();
-    if (this.#internal.accepts('CommitmentDue')) {
-      const due = this.#deps.store.proactivity.listDueCommitments(nowIso);
+    if (sources.commitments) {
+      const due = this.#deps.store.proactivity.listDueCommitments(now.toISOString());
       for (const commitment of due) {
-        this.#enqueue(`commitment:${commitment.id}`, async signal => {
+        this.#enqueue(async signal => {
           const evidence = await this.#deps.readEvidence(commitment, signal);
           signal.throwIfAborted();
           await this.#evaluate({ kind: 'CommitmentDue', commitmentId: commitment.id, evidence }, signal);
         });
       }
     }
-    // Typed internal triggers stay authoritative: never poll the internal source a second time.
-    for (const source of this.#deps.sources ?? []) {
-      if (source.sourceKind === 'internal') continue;
-      this.#enqueue(`source:${source.id}`, signal => this.#pollSource(source, now, signal));
+    const source = this.#deps.externalSource;
+    if (sources.externalMcp && source) {
+      this.#enqueue(signal => this.#pollSource(source, now, signal));
     }
     await this.#drainPromise;
   }
@@ -97,7 +83,7 @@ export class ProactivityScheduler {
     if (this.#stopped) return;
     this.#suspended = false;
     if (!this.#deps.settings().enabled) return;
-    this.#enqueue('system-unlock', async signal => {
+    this.#enqueue(async signal => {
       await this.#evaluate({ kind: 'SystemUnlocked' }, signal);
     });
     await this.#drainPromise;
@@ -105,7 +91,8 @@ export class ProactivityScheduler {
 
   notifyTaskSettled(taskId: string, runId: string): void {
     if (this.#stopped || this.#suspended) return;
-    if (!this.#internal.accepts('TaskSettled')) return;
+    const { enabled, sources } = this.#deps.settings();
+    if (!enabled || !sources.internalTasks) return;
     if (this.#deps.isTaskEligible && !this.#deps.isTaskEligible(taskId)) return;
     let outcome: TaskOutcomeSnapshot;
     try {
@@ -125,24 +112,7 @@ export class ProactivityScheduler {
       // The settled run is the evidence identity: a later run invalidates any bound offer.
       evidenceFingerprint: `task:${taskId}:${runId}:${outcome.latestRunId ?? 'none'}`,
     };
-    this.#enqueue(`task:${taskId}`, signal => this.#evaluate(trigger, signal).then(() => {}));
-  }
-
-  /** Forwarded by `CognitionIdleScheduler` after a committed Dreamer pass; no second model call. */
-  notifyDreamerCandidates(candidates: DreamerProactiveCandidate[]): void {
-    if (this.#stopped || this.#suspended) return;
-    if (!candidates.length || !this.#deps.settings().enabled) return;
-    const trigger: ProactivityTrigger = {
-      kind: 'DreamerCandidates',
-      candidates: candidates.slice(0, 3).map(candidate => ({
-        category: candidate.category,
-        title: candidate.title,
-        reason: candidate.reason,
-        ...(candidate.evidenceRef ? { evidenceRef: candidate.evidenceRef } : {}),
-        fingerprint: candidate.fingerprint,
-      })),
-    };
-    this.#enqueue('dreamer-candidates', signal => this.#evaluate(trigger, signal).then(() => {}));
+    this.#enqueue(signal => this.#evaluate(trigger, signal).then(() => {}));
   }
 
   /** Aborts the in-flight gate call and drops queued work; pending Commitment rows stay untouched. */
@@ -182,9 +152,9 @@ export class ProactivityScheduler {
     }
   }
 
-  #enqueue(_label: string, run: (signal: AbortSignal) => Promise<void>): void {
+  #enqueue(run: Job): void {
     if (this.#stopped) return;
-    this.#jobs.push({ run });
+    this.#jobs.push(run);
     this.#ensureDrain();
   }
 
@@ -197,7 +167,7 @@ export class ProactivityScheduler {
           const controller = new AbortController();
           this.#abort = controller;
           try {
-            await job.run(controller.signal);
+            await job(controller.signal);
           } catch (error) {
             // Abort is expected on suspend/shutdown; never surface it as a product failure.
             if (!controller.signal.aborted) this.#deps.onError?.(error);

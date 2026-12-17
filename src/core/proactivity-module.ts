@@ -6,14 +6,14 @@ import type { ClockPort, ModelInferencePort, SystemPowerPort } from './cognition
 import {
   commitmentVerdictSchema, hasRecurringField, offerResponseActionSchema, proactivityTriggerSchema,
   registerCommitmentInputSchema,
-  type CommitmentDueTrigger, type CommitmentRecord, type DreamerCandidatesTrigger,
+  type CommitmentDueTrigger, type CommitmentRecord,
   type EvaluateTriggerResult, type ExternalFactsTrigger, type OfferAction, type OfferDispatchIntent,
   type OfferInvalidation, type OfferRecord, type OfferResponseAction, type ProactivityActiveState,
   type ProactivityModule, type ProactivityOutcome, type ProactivityTrigger, type RegisterCommitmentInput,
   type RespondToOfferResult, type TaskSettledTrigger,
 } from './proactivity-contract.ts';
 import {
-  effectiveSourceToggles, proactivitySettingsSchema, type ProactivitySettings,
+  proactivitySettingsSchema, type ProactivitySettings,
 } from './proactivity-settings.ts';
 
 const OFFER_TTL_MS = 24 * 60 * 60 * 1000;
@@ -130,8 +130,7 @@ class ProactivityModuleCore implements ProactivityModule {
       generatedAt: nowIso,
       settings: {
         enabled: settings.enabled,
-        tier: settings.tier,
-        sources: effectiveSourceToggles(settings),
+        sources: settings.sources,
         maxGateCallsPerDay: settings.maxGateCallsPerDay,
         gateCallsToday: this.#gateCallsToday(),
         // Deep-cloned so a renderer-side edit of the snapshot can never reach live settings.
@@ -287,7 +286,7 @@ class ProactivityModuleCore implements ProactivityModule {
     if (value.kind === 'SystemUnlocked') {
       return this.#result('swept', { withdrawnOfferIds: swept.withdrawn });
     }
-    const toggles = effectiveSourceToggles(settings);
+    const toggles = settings.sources;
     switch (value.kind) {
       case 'TaskSettled': {
         if (!toggles.internalTasks) {
@@ -300,12 +299,6 @@ class ProactivityModuleCore implements ProactivityModule {
           return this.#result('source_disabled', { withdrawnOfferIds: swept.withdrawn, reason: '守约源已关闭。' });
         }
         return this.#commitmentDue(value, settings, signal, swept.withdrawn);
-      }
-      case 'DreamerCandidates': {
-        if (!toggles.dreamerCandidates) {
-          return this.#result('source_disabled', { withdrawnOfferIds: swept.withdrawn, reason: 'Dreamer 候选源未启用。' });
-        }
-        return this.#dreamerCandidates(value, settings, swept.withdrawn);
       }
       case 'ExternalFacts': {
         if (!toggles.externalMcp) {
@@ -358,46 +351,6 @@ class ProactivityModuleCore implements ProactivityModule {
       },
     };
     return this.#promote(offer, settings, withdrawnOfferIds);
-  }
-
-  #dreamerCandidates(
-    trigger: DreamerCandidatesTrigger, settings: ProactivitySettings, withdrawnOfferIds: string[],
-  ): EvaluateTriggerResult {
-    const offers: OfferRecord[] = [];
-    let blocked: { outcome: ProactivityOutcome; reason: string } | null = null;
-    for (const candidate of trigger.candidates) {
-      if (this.#muted(candidate.category, null)) {
-        blocked ??= { outcome: 'muted', reason: `类别「${candidate.category}」已被静音。` };
-        continue;
-      }
-      const now = this.#clock.now();
-      const offer: NewOffer = {
-        sourceKind: 'dreamer_candidates',
-        dedupKey: slice(`dreamer:${candidate.fingerprint}`, 200),
-        evidenceFingerprint: candidate.fingerprint,
-        category: candidate.category,
-        taskId: null,
-        title: slice(candidate.title, 160),
-        reason: slice(candidate.reason, 2000),
-        preview: slice(candidate.evidenceRef ?? candidate.reason, 2000),
-        actions: [{
-          id: 'ask', label: '让 Wick 看看', kind: 'dispatch_home',
-          prompt: slice(`有个可能的关注点：${candidate.title}。原因：${candidate.reason}。请帮我判断是否需要处理。`, 4000),
-        }],
-        invalidation: { expiresAt: new Date(now.getTime() + OFFER_TTL_MS).toISOString() },
-      };
-      const result = this.#promote(offer, settings, withdrawnOfferIds);
-      if (result.outcome === 'offer_created') offers.push(...result.offers);
-      else if (!offers.length) blocked ??= { outcome: result.outcome, reason: result.reason ?? '' };
-    }
-    if (offers.length) {
-      return this.#result('offer_created', {
-        offers, withdrawnOfferIds, reason: blocked?.reason ?? null,
-      });
-    }
-    return this.#result(blocked?.outcome ?? 'deduplicated', {
-      withdrawnOfferIds, reason: blocked?.reason ?? null,
-    });
   }
 
   #externalFacts(

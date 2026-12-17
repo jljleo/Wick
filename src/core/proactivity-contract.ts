@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type {
-  McpProactiveSourceConfig, ProactivitySettings, ProactivityTier,
+  McpProactiveSourceConfig, ProactivitySettings,
 } from './proactivity-settings.ts';
 import {
   muteScopeKindSchema,
@@ -68,16 +68,6 @@ export const proactivityTriggerSchema = z.discriminatedUnion('kind', [
     evidence: evidenceSchema,
   }).strict(),
   z.object({
-    kind: z.literal('DreamerCandidates'),
-    candidates: z.array(z.object({
-      category: z.string().trim().min(1).max(80),
-      title: z.string().trim().min(1).max(160),
-      reason: z.string().trim().min(1).max(1000),
-      evidenceRef: z.string().trim().min(1).max(200).optional(),
-      fingerprint: z.string().trim().min(1).max(200),
-    }).strict()).min(1).max(3),
-  }).strict(),
-  z.object({
     kind: z.literal('ExternalFacts'),
     sourceId: z.string().trim().min(1).max(160),
     category: z.string().trim().min(1).max(80),
@@ -89,7 +79,6 @@ export const proactivityTriggerSchema = z.discriminatedUnion('kind', [
 export type ProactivityTrigger = z.infer<typeof proactivityTriggerSchema>;
 export type TaskSettledTrigger = Extract<ProactivityTrigger, { kind: 'TaskSettled' }>;
 export type CommitmentDueTrigger = Extract<ProactivityTrigger, { kind: 'CommitmentDue' }>;
-export type DreamerCandidatesTrigger = Extract<ProactivityTrigger, { kind: 'DreamerCandidates' }>;
 export type ExternalFactsTrigger = Extract<ProactivityTrigger, { kind: 'ExternalFacts' }>;
 
 const recurringKeyPattern = /^(?:cron|rrule|schedule|scheduled|recurring|recurrence|interval|frequency|every|daily|weekly|monthly)$/i;
@@ -134,11 +123,9 @@ export const commitmentVerdictSchema = z.object({
   summary: z.string().trim().min(1).max(500),
   reason: z.string().trim().max(500).optional(),
 }).strict();
-export type CommitmentVerdict = z.infer<typeof commitmentVerdictSchema>;
 
 export type ProactivitySettingsSnapshot = {
   enabled: boolean;
-  tier: ProactivityTier;
   sources: ProactivitySettings['sources'];
   maxGateCallsPerDay: number;
   gateCallsToday: number;

@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Store } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import {
-  DEFAULT_PROACTIVITY_SETTINGS, ProactivityPreferences, effectiveSourceToggles,
+  DEFAULT_PROACTIVITY_SETTINGS, ProactivityPreferences,
   type McpProactiveSourceConfig,
 } from '../src/core/proactivity-settings.ts';
 
@@ -32,7 +32,32 @@ function mcpSource(index: number, overrides: Partial<McpProactiveSourceConfig> =
   };
 }
 
-test('主动提醒偏好：默认 Tier A、原子 0o600 写入、并发补丁合并且不留临时文件', async () => {
+test('旧版配置保留 MCP 实际开关与绑定，读取不改写，空闲整理不再是信号源', async () => {
+  const f = await scratch('wick-legacy-alerts-');
+  try {
+    const preferences = new ProactivityPreferences(f.data);
+    await preferences.set({ mcpSources: [mcpSource(1)] });
+    const file = join(f.data, 'proactivity-settings.json');
+    for (const tier of ['A', 'B']) {
+      const raw = JSON.stringify({
+        version: 1, tier, mcpSources: [mcpSource(1)],
+        sources: { internalTasks: false, commitments: true, dreamerCandidates: true, externalMcp: true },
+      });
+      await writeFile(file, raw);
+      const settings = await preferences.load();
+      assert.deepEqual(settings.sources, { internalTasks: false, commitments: true, externalMcp: tier === 'B' });
+      assert.equal(await readFile(file, 'utf8'), raw);
+      await preferences.set({ maxGateCallsPerDay: 6 });
+      assert.deepEqual(await preferences.load(), { ...settings, maxGateCallsPerDay: 6 });
+      assert.deepEqual((await preferences.load()).mcpSources, [mcpSource(1)]);
+    }
+    await assert.rejects(preferences.set({ tier: 'B' } as never), error => errorStatus(error) === 400);
+    await assert.rejects(preferences.set({ sources: { dreamerCandidates: true } } as never),
+      error => errorStatus(error) === 400);
+  } finally { await f.close(); }
+});
+
+test('主动提醒偏好：默认关闭外部源、原子 0o600 写入、并发补丁合并且不留临时文件', async () => {
   const f = await scratch('codelead-proactivity-settings-');
   try {
     const preferences = new ProactivityPreferences(f.data);
@@ -40,15 +65,14 @@ test('主动提醒偏好：默认 Tier A、原子 0o600 写入、并发补丁合
     assert.deepEqual(DEFAULT_PROACTIVITY_SETTINGS, {
       version: 1,
       enabled: true,
-      tier: 'A',
-      sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+      sources: { internalTasks: true, commitments: true, externalMcp: false },
       maxGateCallsPerDay: 12,
       mcpSources: [],
     });
     await assert.rejects(readFile(join(f.data, 'proactivity-settings.json'), 'utf8'), /ENOENT/);
 
     await Promise.all([
-      preferences.set({ tier: 'B', sources: { dreamerCandidates: true, externalMcp: true } }),
+      preferences.set({ sources: { externalMcp: true } }),
       preferences.set({ maxGateCallsPerDay: 3 }),
       preferences.set({ sources: { internalTasks: false } }),
     ]);
@@ -58,28 +82,30 @@ test('主动提醒偏好：默认 Tier A、原子 0o600 写入、并发补丁合
     assert.equal(saved.tier, 'B');
     assert.equal(saved.maxGateCallsPerDay, 3);
     assert.deepEqual(saved.sources, {
-      internalTasks: false, commitments: true, dreamerCandidates: true, externalMcp: true,
+      internalTasks: false, commitments: true, dreamerCandidates: false, externalMcp: true,
     });
     assert.equal((await stat(file)).mode & 0o777, 0o600);
-    assert.deepEqual(await preferences.load(), saved);
+    assert.deepEqual(await preferences.load(), {
+      ...DEFAULT_PROACTIVITY_SETTINGS, maxGateCallsPerDay: 3,
+      sources: { internalTasks: false, commitments: true, externalMcp: true },
+    });
   } finally {
     await f.close();
   }
 });
 
-test('主动提醒偏好：Tier A 只让内部任务与守约生效，超限与过小轮询被 400 拒绝', async () => {
+test('主动提醒偏好：默认只让内部任务与守约生效，超限与过小轮询被 400 拒绝', async () => {
   const f = await scratch('codelead-proactivity-bounds-');
   try {
     const preferences = new ProactivityPreferences(f.data);
-    // Tier B + toggles on is the only way external/Dreamer sources become effective.
-    assert.deepEqual(effectiveSourceToggles(await preferences.load()), {
-      internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false,
+    assert.deepEqual((await preferences.load()).sources, {
+      internalTasks: true, commitments: true, externalMcp: false,
     });
     const extended = await preferences.set({
-      tier: 'B', sources: { dreamerCandidates: true, externalMcp: true },
+      sources: { externalMcp: true },
     });
-    assert.deepEqual(effectiveSourceToggles(extended), {
-      internalTasks: true, commitments: true, dreamerCandidates: true, externalMcp: true,
+    assert.deepEqual(extended.sources, {
+      internalTasks: true, commitments: true, externalMcp: true,
     });
 
     await assert.rejects(preferences.set({ mcpSources: Array.from({ length: 11 }, (_, i) => mcpSource(i)) }),

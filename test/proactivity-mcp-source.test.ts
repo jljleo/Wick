@@ -65,11 +65,10 @@ function server(overrides: Partial<McpRuntimeServer> = {}): McpRuntimeServer {
 function settingsWith(
   bindings: McpProactiveSourceConfig[],
   toggles: Partial<ProactivitySettings['sources']> = {},
-  tier: ProactivitySettings['tier'] = 'B',
 ): ProactivitySettings {
   return proactivitySettingsSchema.parse({
-    version: 1, tier,
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: true, ...toggles },
+    version: 1,
+    sources: { internalTasks: true, commitments: true, externalMcp: true, ...toggles },
     mcpSources: bindings,
   });
 }
@@ -136,12 +135,12 @@ const denyLocalReads = async (): Promise<string> => {
   throw new UserError('测试未配置本地读取边界。', 403);
 };
 
-test('C04-1 档位 A 或外部源关闭时：0 次连接、0 次工具调用、0 条信号', async () => {
-  const tierA = harness(settingsWith([binding()], {}, 'A'));
-  assert.deepEqual(await tierA.source.poll({ now: new Date(nowIso), signal }), []);
-  assert.equal(tierA.pool.calls.length, 0);
+test('C04-1 总开关或外部源关闭时：0 次连接、0 次工具调用、0 条信号', async () => {
+  const disabled = harness({ ...settingsWith([binding()]), enabled: false });
+  assert.deepEqual(await disabled.source.poll({ now: new Date(nowIso), signal }), []);
+  assert.equal(disabled.pool.calls.length, 0);
 
-  const toggledOff = harness(settingsWith([binding()], { externalMcp: false }, 'B'));
+  const toggledOff = harness(settingsWith([binding()], { externalMcp: false }));
   assert.deepEqual(await toggledOff.source.poll({ now: new Date(nowIso), signal }), []);
   assert.equal(toggledOff.pool.calls.length, 0);
 });
@@ -190,7 +189,7 @@ test('C04-3 哈希变化只产生一次 ExternalFacts 评估并走同一串行�
     power: { snapshot: () => ({ idleSeconds: 900, idleState: 'idle', onBattery: false, suspended: false }) },
     settings: () => f.settings(),
     clock: { now: () => new Date(clockIso) },
-    sources: [f.source],
+    externalSource: f.source,
     readEvidence: async () => ({ readable: true }),
     readTaskOutcome: () => { throw new Error('not used'); },
     onError: error => { throw error; },
@@ -376,10 +375,10 @@ test('C04-4 设置更新只重校验新增/变更的绑定；重复 id 与超限
 
   const many = Array.from({ length: 11 }, (_, index) => binding({ id: `source-${index}` }));
   assert.throws(() => proactivitySettingsSchema.parse({
-    version: 1, tier: 'B', mcpSources: many,
+    version: 1, mcpSources: many,
   }));
   assert.throws(() => proactivitySettingsSchema.parse({
-    version: 1, tier: 'B', mcpSources: [binding({ pollIntervalMinutes: 14 })],
+    version: 1, mcpSources: [binding({ pollIntervalMinutes: 14 })],
   }));
 });
 
@@ -448,8 +447,8 @@ test('C04-5 守约绑定 mcp:<sourceId>：只读快照可读，缺失/暂停/漂
 const EMPTY_STATE: ProactivityActiveState = {
   generatedAt: nowIso,
   settings: {
-    enabled: true, tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    enabled: true,
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12, gateCallsToday: 0, mcpSources: [],
   },
   activeOffers: [], activeCommitments: [], activeMutes: [], settledCommitments: [],

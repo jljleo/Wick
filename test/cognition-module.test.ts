@@ -82,6 +82,7 @@ test('A02-1 认知内核零 Electron/Renderer 导入且契约拒绝未知键', a
   assert.throws(() => cognitionActionSchema.parse({
     action: 'remember', scope: 'global', content: '额外字段', unknownKey: true,
   }), /unrecognized|unknown/i);
+  assert.throws(() => dreamerOutputSchema.parse({ proactiveCandidates: [] }), /unrecognized|unknown/i);
   assert.throws(() => dreamerOutputSchema.parse({ memories: [], extra: 1 }), /unrecognized|unknown/i);
   assert.throws(() => dreamerOutputSchema.parse({ memories: [{ action: 'add', content: 'x', extra: 1 }] }),
     /unrecognized|unknown/i);
@@ -100,6 +101,7 @@ test('A02-2 buildTurnContext 按临时 > 明确 > 推测排序并严守码点预
     ]) });
     const report = await f.module.consolidate(new AbortController().signal);
     assert.equal(report.status, 'committed');
+    assert.doesNotMatch(f.model.calls[0]!.systemPrompt, /proactiveCandidates/);
     assert.equal(report.addedInferred, 1);
 
     const full = f.module.buildTurnContext({ sessionId: SESSION, scopeHint: { projectKey: 'Wick' } });

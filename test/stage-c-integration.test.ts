@@ -44,8 +44,7 @@ function settingsFor(overrides: Partial<ProactivitySettings> = {}): ProactivityS
   return proactivitySettingsSchema.parse({
     version: 1,
     enabled: true,
-    tier: 'A',
-    sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
+    sources: { internalTasks: true, commitments: true, externalMcp: false },
     maxGateCallsPerDay: 12,
     mcpSources: [],
     ...overrides,

@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { ProactiveSourceAdapter, ProactiveSourcePollResult } from '../core/proactivity-source.ts';
 import type { McpProactiveSourceConfig, ProactivitySettings } from '../core/proactivity-settings.ts';
-import { effectiveSourceToggles } from '../core/proactivity-settings.ts';
 import { UserError } from '../storage/domain.ts';
 import type { McpRuntimeServer, McpToolDefinition } from './mcp-contract.ts';
 import { canonicalJson } from './mcp-fingerprint.ts';
@@ -156,14 +155,12 @@ function stateKey(sourceId: string): string {
 }
 
 /**
- * Read-only MCP external signal source (Tier A default off). Every poll revalidates the binding
+ * Read-only MCP external signal source (off by default). Every poll revalidates the binding
  * against cached trust, throttles per binding, hashes the canonical payload so an unchanged
  * response costs zero gate evaluations, and turns `McpDriftError` into a persisted pause plus
  * `markRetrust` — never a silent retry.
  */
 export class McpProactiveSourceAdapter implements ProactiveSourceAdapter {
-  readonly id = 'external_mcp';
-  readonly sourceKind = 'external_mcp';
   readonly #deps: McpProactiveSourceDeps;
   readonly #lastAttempt = new Map<string, number>();
 
@@ -173,7 +170,7 @@ export class McpProactiveSourceAdapter implements ProactiveSourceAdapter {
 
   async poll(input: { now: Date; signal: AbortSignal }): Promise<ProactiveSourcePollResult[]> {
     const settings = this.#deps.settings();
-    if (!effectiveSourceToggles(settings).externalMcp) return [];
+    if (!settings.enabled || !settings.sources.externalMcp) return [];
     const results: ProactiveSourcePollResult[] = [];
     for (const binding of settings.mcpSources) {
       input.signal.throwIfAborted();

@@ -6,7 +6,6 @@ import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { Input, Textarea } from '../components/ui/input.tsx';
 import { AppSelect } from '../components/ui/select.tsx';
-import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
 import { Switch } from '../components/ui/switch.tsx';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -21,8 +20,6 @@ type McpProactiveSourceConfig = ProactivitySettings['mcpSources'][number];
 const SOURCE_ROWS: Array<{ key: SourceKey; label: string; description: string }> = [
   { key: 'internalTasks', label: '内部任务提醒', description: '任务结束、交付或阻塞时给出下一步建议。' },
   { key: 'commitments', label: '守约到期提醒', description: '到点只读复查你委托的一次性守约。' },
-  { key: 'dreamerCandidates', label: 'Dreamer 候选', description: '空闲整理发现的新关注点，仅在 B 档生效。' },
-  { key: 'externalMcp', label: '外部只读 MCP 信号源', description: '轮询你显式绑定的只读工具，仅在 B 档生效。' },
 ];
 
 const BUDGET_OPTIONS = [0, 4, 8, 12, 16, 24, 32, 48, 64, 100].map(value => ({
@@ -125,6 +122,7 @@ export function ProactivitySection() {
   const mutes = proactivity?.activeMutes ?? [];
   const bindings = settings?.mcpSources ?? [];
   const trusted = eligibleServers(mcpSnapshot);
+  const showMcp = Boolean(trusted.length || bindings.length || settings?.sources.externalMcp || mcpLoadError);
   const budgetOptions = useMemo(() => {
     if (!settings || BUDGET_OPTIONS.some(option => option.value === String(settings.maxGateCallsPerDay))) {
       return BUDGET_OPTIONS;
@@ -315,37 +313,24 @@ export function ProactivitySection() {
         ) : (
           <>
             <div className="flex flex-col">
-              <SettingRow as="label" label="开启主动提醒" description="关闭后不再生成新的守约提醒、请缨或外部信号轮询；已有记录仍可查看。">
+              <SettingRow as="label" label="开启主动提醒" description="关闭后停止新提醒和定期检查，已有记录仍可查看。">
                 <Switch checked={settings.enabled} ariaLabel="开启主动提醒"
                   onCheckedChange={value => saveSettings({ enabled: value })} />
               </SettingRow>
-              <SettingRow label="主动档位" description="A 档只启用内部任务与守约；Dreamer 候选与外部 MCP 信号源在 A 档保持关闭。">
-                <div data-testid="proactivity-tier-toggle" className="w-[176px] shrink-0">
-                  <SegmentedControl label="主动提醒档位" value={settings.tier}
-                    options={[{ value: 'A', label: 'A 稳妥' }, { value: 'B', label: 'B 扩展' }]}
-                    onChange={tier => saveSettings({ tier })} />
-                </div>
-              </SettingRow>
-              <p className="m-0 px-2 pb-1 text-[12px] leading-5 text-[var(--text-muted)]">
-                切到 B 档后，Dreamer 候选与外部只读 MCP 信号源才会按下方开关生效。
-              </p>
-            </div>
-
-            <div className="flex flex-col">
-              {SOURCE_ROWS.map(source => {
-                const lockedByTier = settings.tier === 'A'
-                  && (source.key === 'dreamerCandidates' || source.key === 'externalMcp');
-                return (
-                  <SettingRow key={source.key} as="label" label={source.label}
-                    description={lockedByTier ? `${source.description} 当前 A 档不生效。` : source.description}>
-                    <Switch checked={settings.sources[source.key]} disabled={lockedByTier}
-                      ariaLabel={source.label}
-                      onCheckedChange={value => saveSettings({ sources: { [source.key]: value } })} />
-                  </SettingRow>
-                );
-              })}
+              {SOURCE_ROWS.map(source => (
+                <SettingRow key={source.key} as="label" label={source.label} description={source.description}>
+                  <Switch checked={settings.sources[source.key]} ariaLabel={source.label}
+                    onCheckedChange={value => saveSettings({ sources: { [source.key]: value } })} />
+                </SettingRow>
+              ))}
+              {showMcp && (
+                <SettingRow as="label" label="外部只读 MCP 信号源" description="定期检查下方已启用的只读工具，有变化时提醒你。">
+                  <Switch checked={settings.sources.externalMcp} ariaLabel="外部只读 MCP 信号源"
+                    onCheckedChange={externalMcp => saveSettings({ sources: { externalMcp } })} />
+                </SettingRow>
+              )}
               <SettingRow label="每日模型判定预算"
-                description={`今日已用 ${settings.gateCallsToday} / ${settings.maxGateCallsPerDay} 次；只统计守约到点的模型判定，不包含零模型扫描。`}>
+                description={`今日已用 ${settings.gateCallsToday} / ${settings.maxGateCallsPerDay} 次，仅统计到期守约的模型调用。`}>
                 <AppSelect label="每日主动提醒预算" value={String(settings.maxGateCallsPerDay)}
                   options={budgetOptions}
                   onChange={value => saveSettings({ maxGateCallsPerDay: Number(value) })} />
@@ -441,7 +426,7 @@ export function ProactivitySection() {
               ))}
             </div>
 
-            <div data-testid="mcp-source-list" className="flex min-w-0 flex-col gap-2">
+            {showMcp && <div data-testid="mcp-source-list" className="flex min-w-0 flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="m-0 text-[12px] font-medium text-[var(--text-muted)]">外部只读 MCP 信号源</h3>
                 <Button type="button" variant="ghost" size="xs" disabled={!trusted.length}
@@ -466,7 +451,8 @@ export function ProactivitySection() {
                 </p>
               ) : bindings.map(binding => {
                 const server = mcpSnapshot?.servers.find(item => item.id === binding.serverId);
-                const paused = !binding.enabled || !server || server.status !== 'trusted' || !server.enabled;
+                const paused = !settings.enabled || !settings.sources.externalMcp
+                  || !binding.enabled || !server || server.status !== 'trusted' || !server.enabled;
                 // Rug Pull pauses the binding (`enabled: false`) but the server snapshot stays untrusted:
                 // surface the required re-trust instead of a generic paused label.
                 const needsRetrust = Boolean(server && server.status !== 'trusted')
@@ -535,7 +521,7 @@ export function ProactivitySection() {
                   </div>
                 </div>
               )}
-            </div>
+            </div>}
           </>
         )}
       </div>
