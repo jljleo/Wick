@@ -99,8 +99,8 @@ export function TaskSidebar({
     ? '等你点头'
     : task.status === 'running'
       ? '进行中'
-      : '已完成 / 待命';
-  const groupOrder = ['等你点头', '进行中', '已完成 / 待命'];
+      : '近期任务';
+  const groupOrder = ['等你点头', '进行中', '近期任务'];
   const ordered = [...visible].sort((a, b) => groupOrder.indexOf(groupOf(a)) - groupOrder.indexOf(groupOf(b)) || b.updatedAt.localeCompare(a.updatedAt));
   const orderedIds = ordered.map(task => task.id);
   const handleListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -153,7 +153,7 @@ export function TaskSidebar({
   return (
     <aside
       style={{ width }}
-      className="task-sidebar relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]"
+      className="task-sidebar relative flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--bg-sidebar)]"
       aria-label="任务列表"
     >
       <div
@@ -163,43 +163,32 @@ export function TaskSidebar({
         onMouseDown={event => startResize(event.clientX, width)}
         className="absolute top-0 bottom-0 right-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent-solid)]/35"
       />
-      <div className="shrink-0 space-y-2.5 px-3.5 pt-3.5 pb-2">
+      <div className="shrink-0 space-y-1 px-3 pt-2 pb-1">
         <Button
           type="button"
-          variant={permanentActive ? 'secondary' : 'ghost'}
+          variant="ghost"
           size="md"
-          className="w-full justify-start"
+          className="h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
           aria-current={permanentActive ? 'page' : undefined}
           onClick={() => onSelectTask(null)}
         >
-          <ChatRound size={14} aria-hidden="true" />
+          <ChatRound size={18} strokeWidth={1.5} aria-hidden="true" />
           <span>{HOME_TITLE}</span>
         </Button>
 
         <Button
           type="button"
-          variant={cognitionActive ? 'secondary' : 'ghost'}
-          size="md"
-          className="cognition-entry w-full justify-start"
-          aria-current={cognitionActive ? 'page' : undefined}
-          onClick={onSelectCognition}
-        >
-          <EyeScan size={14} aria-hidden="true" />
-          <span>Wick 眼中的我</span>
-        </Button>
-
-        <Button
-          type="button"
-          variant="secondary"
+          variant="ghost"
           size="md"
           aria-current={draftActive ? 'page' : undefined}
-          className={cn('create-task w-full', draftActive && 'bg-[var(--bg-card)] text-[var(--accent-text)]')}
+          className="create-task h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
           data-testid="create-task"
           disabled={creating}
           onClick={onCreate}
         >
-          <Plus size={14} aria-hidden="true" />
+          <Plus size={18} strokeWidth={1.5} aria-hidden="true" />
           <span>新建任务</span>
+          <kbd aria-hidden="true" className="ml-auto font-sans text-[12px] text-[var(--text-muted)]">⌘N</kbd>
         </Button>
 
         <div className="relative">
@@ -214,12 +203,12 @@ export function TaskSidebar({
             placeholder="搜索任务…"
             value={search}
             onChange={event => setSearch(event.target.value)}
-            className="pl-8"
+            className="border-transparent bg-transparent pl-10 shadow-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-app)]"
           />
         </div>
 
         <Tabs value={archived ? 'archived' : 'active'} onValueChange={value => setArchived(value === 'archived')}>
-          <SegmentedTabsList className="task-filters grid w-full grid-cols-2" aria-label="任务状态筛选">
+          <SegmentedTabsList className="task-filters mt-3" aria-label="任务状态筛选">
             <SegmentedTabsTrigger value="active">活跃</SegmentedTabsTrigger>
             <SegmentedTabsTrigger value="archived">已归档</SegmentedTabsTrigger>
           </SegmentedTabsList>
@@ -232,10 +221,10 @@ export function TaskSidebar({
       </div>
 
       <div
-        className="task-list flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3.5"
+        className="task-list flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-2"
         onKeyDown={handleListKeyDown}
       >
-        {(archived ? (['已完成 / 待命'] as const) : (['等你点头', '进行中', '已完成 / 待命'] as const)).map(group => {
+        {(archived ? (['近期任务'] as const) : (['等你点头', '进行中', '近期任务'] as const)).map(group => {
           const groupTasks = archived ? ordered : ordered.filter(task => groupOf(task) === group);
           if (!groupTasks.length) return null;
           const isQueue = !archived && group === '等你点头';
@@ -305,9 +294,9 @@ export function TaskSidebar({
                       aria-current={active ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 rounded-xl px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 rounded-lg px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
                         active
-                          ? 'bg-[var(--bg-card)] shadow-[var(--shadow-control)] ring-1 ring-[var(--border-subtle)]'
+                          ? 'bg-[var(--accent-soft)]'
                           : 'bg-transparent hover:bg-[var(--bg-hover)]/65',
                       )}
                     >
@@ -320,9 +309,9 @@ export function TaskSidebar({
                       >
                         {formatRelativeTime(task.updatedAt, now)}
                       </time>
-                      <span className="truncate text-[12px] text-[var(--text-secondary)]">
+                      <span className={cn('col-span-2 truncate text-[12px]', isQueue ? 'text-[var(--status-amber)]' : task.status === 'running' ? 'text-[var(--accent-text)]' : 'text-[var(--text-muted)]')}>
                         {statusMeta.label}
-                        {pendingCount > 0 && ` · ${pendingCount} 待处理`}
+                        {pendingCount > 1 && ` · ${pendingCount} 项`}
                       </span>
                     </button>
                     <Popover open={menuTaskId === task.id} onOpenChange={open => setMenuTaskId(open ? task.id : null)}>
@@ -388,6 +377,20 @@ export function TaskSidebar({
             {archived ? '没有已归档任务' : query ? '没有匹配的任务' : '还没有任务'}
           </p>
         )}
+      </div>
+
+      <div className="shrink-0 p-3">
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          className="cognition-entry h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
+          aria-current={cognitionActive ? 'page' : undefined}
+          onClick={onSelectCognition}
+        >
+          <EyeScan size={18} strokeWidth={1.5} aria-hidden="true" />
+          <span>Wick 眼中的我</span>
+        </Button>
       </div>
 
       <AlertDialog

@@ -17,7 +17,7 @@ export function PromptInput({ onSubmit, children, className, ...props }: PromptI
         {...props}
         onSubmit={onSubmit}
         className={cn(
-          'rounded-xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-3 shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--accent-solid)]/65 focus-within:ring-2 focus-within:ring-[var(--accent-solid)]/15',
+          'rounded-[20px] border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 pb-3 pt-4 shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--accent-solid)]/80',
           className,
         )}
       >
@@ -65,7 +65,7 @@ export function PromptInputTextarea({ ref, className, value, ...props }: PromptI
       value={value}
       rows={1}
       className={cn(
-        'block min-h-[40px] w-full resize-none border-0 bg-transparent px-1 py-1 text-[14px] leading-6 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50',
+        'block min-h-[40px] w-full resize-none border-0 bg-transparent px-2 py-1 text-[16px] leading-6 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-50',
         className,
       )}
     />

@@ -95,19 +95,20 @@ export function ImageContextBar({
   }, [onPreviewOpenChange, preview, previewId]);
 
   return (
-    <div className="w-full space-y-1.5">
-      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', compact && 'max-h-[66px] overflow-y-auto')}>
-        <div className="inline-flex shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65">
+    <div className="min-w-0 max-w-full space-y-1.5">
+      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', compact ? 'max-h-[66px] overflow-y-auto' : 'max-h-28 overflow-y-auto')}>
+        <div className="inline-flex shrink-0 items-center">
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={disabled || context?.busy}
-            className="h-6 rounded-none pr-2"
+            className="h-8 w-8 p-0"
+            title="看屏幕"
             onClick={() => void captureScreen(scope, { mode: 'cursor-display' })}
           >
-            <Monitor size={12} aria-hidden="true" />
-            <span>看屏幕</span>
+            <Monitor size={17} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sr-only">看屏幕</span>
           </Button>
           <Popover open={windowPickerOpen} onOpenChange={openWindowPicker}>
             <PopoverTrigger asChild>
@@ -118,7 +119,7 @@ export function ImageContextBar({
                 aria-label="选择特定窗口"
                 title="选择特定窗口"
                 disabled={disabled || context?.busy}
-                className="h-6 w-6 rounded-none border-l border-l-[var(--border-subtle)]"
+                className="h-8 w-5"
               >
                 <ArrowDown2 size={11} aria-hidden="true" />
               </Button>

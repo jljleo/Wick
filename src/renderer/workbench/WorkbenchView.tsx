@@ -527,17 +527,6 @@ export function WorkbenchView({
                     void submitLocalDraft();
                   }}
                 >
-                  <div className="composer-context mb-2 flex flex-col gap-2">
-                    <ImageContextBar
-                      scope={localScope}
-                      disabled={creating}
-                    />
-                    <FileContextBar
-                      scope={localScope}
-                      disabled={creating}
-                    />
-                  </div>
-
                   <PromptInputTextarea
                     ref={localInputRef}
                     aria-label="任务消息"
@@ -559,8 +548,17 @@ export function WorkbenchView({
                   />
 
                   <PromptInputToolbar className="composer-actions">
-                    <div className="flex flex-wrap items-center gap-1" />
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <ImageContextBar
+                        scope={localScope}
+                        disabled={creating}
+                      />
+                      <FileContextBar
+                        scope={localScope}
+                        disabled={creating}
+                      />
+                    </div>
+                    <div className="ml-auto flex min-w-0 items-center gap-2">
                       <ComposerCharacterCount length={localDraft.text.length} limit={20000} />
                       <VoiceInputButton
                         target={{ kind: 'task', taskId: localDraft.taskId ?? '' }}

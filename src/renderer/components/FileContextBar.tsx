@@ -26,30 +26,32 @@ export function FileContextBar({
   const rejected = context?.rejected ?? [];
 
   return (
-    <div className="w-full space-y-1.5">
-      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', compact && 'max-h-[66px] overflow-y-auto')}>
-        <div className="inline-flex shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/65">
+    <div className="min-w-0 max-w-full space-y-1.5">
+      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', compact ? 'max-h-[66px] overflow-y-auto' : 'max-h-28 overflow-y-auto')}>
+        <div className="inline-flex shrink-0 items-center">
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={disabled || context?.busy}
-            className="h-6 rounded-none pr-2"
+            className="h-8 w-8 p-0"
+            title="文件"
             onClick={() => void pickLocalFiles(scope, 'file', taskId)}
           >
-            <Document size={12} aria-hidden="true" />
-            <span>文件</span>
+            <Document size={17} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sr-only">文件</span>
           </Button>
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={disabled || context?.busy}
-            className="h-6 rounded-none border-l border-l-[var(--border-subtle)] pr-2"
+            className="h-8 w-8 p-0"
+            title="文件夹"
             onClick={() => void pickLocalFiles(scope, 'directory', taskId)}
           >
-            <Folder size={12} aria-hidden="true" />
-            <span>文件夹</span>
+            <Folder size={17} strokeWidth={1.5} aria-hidden="true" />
+            <span className="sr-only">文件夹</span>
           </Button>
         </div>
 

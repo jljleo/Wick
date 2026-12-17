@@ -312,7 +312,7 @@ const mcpStore = new McpConfigStore(dataDir, {
 });
 await mcpStore.load();
 const mcpFixtureServer = await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
-// Stage C: Tier A defaults plus one paused/not-yet-trusted read-only binding so the workbench panel
+// Legacy profile with external polling off plus one paused/not-yet-trusted read-only binding so the workbench panel
 // can prove the「待重新信任」state without inventing trust in the smoke profile.
 await writeFile(join(dataDir, 'proactivity-settings.json'), `${JSON.stringify({
   version: 1,
@@ -323,7 +323,7 @@ await writeFile(join(dataDir, 'proactivity-settings.json'), `${JSON.stringify({
   mcpSources: [{
     id: randomUUID(), serverId: mcpFixtureServer.id, toolName: 'read_today',
     arguments: { query: 'today' }, category: 'external_signal',
-    label: '今日待办（待重新信任）', enabled: false, pollIntervalMinutes: 30,
+    label: '今日待办', enabled: false, pollIntervalMinutes: 30,
   }],
 }, null, 2)}\n`);
 const stageBArtifacts = join(dataDir, 'artifacts', longTask.task.id);
@@ -469,13 +469,13 @@ try {
     const stageCStore = new Store(join(dataDir, TASK_DATABASE));
     const at = new Date(now).toISOString();
     stageCStore.proactivity.insertCommitment({
-      id: randomUUID(), summary: '九点半复查登录材料', condition: '两份材料的登录方式仍然不一致',
+      id: randomUUID(), summary: '复查登录材料', condition: '两份材料的登录方式仍然不一致',
       entityRefs: [], taskId: null, checkAt: new Date(now + 3_600_000).toISOString(),
       expiresAt: new Date(now + 7_200_000).toISOString(), status: 'pending', resultSummary: null,
       createdAt: at, updatedAt: at,
     });
     stageCStore.proactivity.insertCommitment({
-      id: randomUUID(), summary: '昨晚核对构建', condition: '构建仍然失败',
+      id: randomUUID(), summary: '核对构建', condition: '构建仍然失败',
       entityRefs: [], taskId: null, checkAt: new Date(now - 7_200_000).toISOString(),
       expiresAt: new Date(now - 3_600_000).toISOString(), status: 'resolved_silently',
       resultSummary: '构建已恢复，无需打扰。', createdAt: at, updatedAt: at,
@@ -625,8 +625,14 @@ try {
       await main.getByRole('alertdialog').waitFor({ state: 'visible' });
       await main.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
       await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
-      await main.locator('.cognition-panel').evaluate(element => { element.scrollTop = element.scrollHeight; });
+      const dreamer = main.locator('section').filter({ has: main.getByRole('heading', { name: '空闲整理', exact: true }) });
+      await dreamer.evaluate(section => section.scrollIntoView({ block: 'start', behavior: 'instant' }));
       await main.getByRole('checkbox', { name: '开启空闲整理' }).waitFor({ state: 'visible' });
+      assert.equal(await dreamer.evaluate(section => {
+        const panel = section.closest('.cognition-panel').getBoundingClientRect();
+        const rect = section.getBoundingClientRect();
+        return rect.top >= panel.top - 1 && rect.bottom <= panel.bottom + 1;
+      }), true, '空闲整理设置应完整出现在截图中');
       await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
       const dreamerMetrics = await main.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
@@ -640,15 +646,24 @@ try {
 
       // Stage C: the「守约与主动提醒」control surface lives inside the same cognition panel.
       await main.getByTestId('proactivity-section').scrollIntoViewIfNeeded();
-      await main.getByTestId('proactivity-tier-toggle').waitFor({ state: 'visible' });
+      const externalPolling = main.getByRole('checkbox', { name: '外部只读 MCP 信号源' });
+      await externalPolling.waitFor({ state: 'visible' });
+      assert.equal(await main.getByTestId('proactivity-tier-toggle').count(), 0);
+      assert.equal(await main.getByRole('checkbox', { name: 'Dreamer 候选' }).count(), 0);
       await main.getByTestId('commitment-list').waitFor({ state: 'visible' });
-      assert.equal(await main.getByTestId('commitment-list').getByText('九点半复查登录材料').count(), 1);
+      assert.equal(await main.getByTestId('commitment-list').getByText('复查登录材料').count(), 1);
       assert.equal(await main.getByTestId('mute-rule-list').getByText('审阅提醒（24 小时）').count(), 1);
       assert.equal(await main.getByTestId('mute-rule-list').getByText('登录材料（永久）').count(), 1);
-      assert.equal(await main.getByTestId('proactivity-tier-toggle')
-        .getByRole('button', { name: 'A 稳妥' }).getAttribute('aria-pressed'), 'true');
+      assert.equal(await externalPolling.isChecked(), false);
+      assert.equal(await main.getByRole('checkbox', { name: '守约到期提醒' }).isChecked(), true);
+      assert.equal(await main.getByRole('checkbox', { name: '内部任务提醒' }).isChecked(), true);
+      await externalPolling.scrollIntoViewIfNeeded();
+      await main.waitForTimeout(120);
+      const sourcesShot = join(opts.outDir, `proactivity-sources-${theme}.png`);
+      await main.screenshot({ path: sourcesShot });
+      shots.push(sourcesShot);
       await main.getByTestId('mcp-source-list').scrollIntoViewIfNeeded();
-      await main.getByTestId('mcp-source-list').getByText('今日待办（待重新信任）').waitFor({ state: 'visible' });
+      await main.getByTestId('mcp-source-list').getByText('今日待办').waitFor({ state: 'visible' });
       assert.equal(await main.getByTestId('mcp-source-list').getByText('待重新信任', { exact: true }).count(), 1);
       const proactivityMetrics = await main.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
@@ -662,7 +677,6 @@ try {
         `守约与主动提醒分区横向溢出: ${JSON.stringify(proactivityMetrics)}`);
       assert.equal(proactivityMetrics.panelOverflow, false,
         `认知面板内部横向溢出: ${JSON.stringify(proactivityMetrics)}`);
-      await main.getByTestId('proactivity-section').scrollIntoViewIfNeeded();
       await main.waitForTimeout(120);
       const proactivityShot = join(opts.outDir, `proactivity-${theme}.png`);
       await main.screenshot({ path: proactivityShot });
@@ -1443,6 +1457,17 @@ try {
       });
       workbenchApprovalStore.close();
       await main.evaluate(id => window.wick.renameTask({ taskId: id, title: '工作台方案确认' }), workbenchApproval.task.id);
+      const brief = main.getByRole('region', { name: '工作简报' });
+      const decision = brief.getByRole('button', { name: /工作台方案确认/ });
+      await decision.waitFor({ state: 'visible', timeout: 8000 });
+      assert.match(await decision.innerText(), /整理并输出报告/);
+      await decision.scrollIntoViewIfNeeded();
+      const briefShot = join(opts.outDir, `workbench-brief-${theme}.png`);
+      await main.screenshot({ path: briefShot });
+      shots.push(briefShot);
+      await decision.click();
+      await main.getByRole('button', { name: '批准执行' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '返回专属对话' }).click();
       await main.locator('.task-sidebar button', { hasText: '工作台方案确认' }).first().click();
       const approveButton = main.getByRole('button', { name: '批准执行' });
       await approveButton.waitFor({ state: 'visible', timeout: 8000 });

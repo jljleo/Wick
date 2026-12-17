@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Moon, Refresh, Sidebar, Sun, X } from 'reicon-react';
+import { Moon, Refresh, Sidebar, Sun, X } from 'reicon-react';
 import type { MainWindowView, SettingsSection } from '../electron/contract.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { QuickLookView } from './components/QuickLookView.tsx';
@@ -236,15 +236,15 @@ function AppContent() {
       <div className="app-shell flex h-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
         <header
           className={cn(
-            'app-topbar flex h-[44px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] pr-4 select-none',
+            'app-topbar flex h-12 shrink-0 items-center justify-between gap-3 bg-[var(--bg-sidebar)] pr-4 select-none',
             isMac ? 'pl-[76px]' : 'pl-4',
           )}
         >
-          <nav aria-label="主导航" className="flex items-center gap-3">
-            <h1 className="app-brand m-0 flex items-center gap-2 text-[14px] font-semibold tracking-[0.06em] text-[var(--text-primary)]">
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-text)]">
-                <Box size={14} aria-hidden="true" />
-              </span>
+          <nav aria-label="主导航" className="flex items-center gap-8">
+            <h1 className="app-brand m-0 flex items-center gap-2 text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
+              <svg viewBox="0 0 24 24" className="h-6 w-6 text-[var(--accent-text)]" aria-hidden="true">
+                <path d="M3 6.5 7 18l5-9 4 9 5-14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
               <span>Wick</span>
             </h1>
             <Tabs value={view} onValueChange={value => {

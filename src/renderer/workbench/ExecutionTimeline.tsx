@@ -52,7 +52,7 @@ export function ExecutionTimeline({
 
   return (
     <details
-      className="execution-trace rounded-xl bg-[var(--bg-elevated)]/35 text-[12px] text-[var(--text-secondary)]"
+      className="execution-trace rounded-lg text-[12px] text-[var(--text-secondary)]"
       open={open}
       onToggle={event => {
         if (event.currentTarget.open) setExpandedOnce(true);

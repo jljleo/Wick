@@ -69,7 +69,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #141416; --light: #FAF8F4; --accent: #E08A1A; --accent-l: #A96007; font-size: 13px; }\n',
+      ':root { --bg: #141416; --light: #FBFBF9; --accent: #E08A1A; --accent-l: #176950; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
     await writeFile(join(root, 'src/electron/host-app.ts'), 'const accent = "#E08A1A";\n');
@@ -86,7 +86,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     const result = await checkUiGuardrails(root);
     assert.equal(result.ok, false);
-    assert.match(result.errors.join('\n'), /missing frozen DESIGN\.md token #171719/);
+    assert.match(result.errors.join('\n'), /missing frozen DESIGN\.md token #161918/);
     assert.match(result.errors.join('\n'), /app\.css contains drifted theme color/);
     assert.match(result.errors.join('\n'), /main\.ts contains drifted theme color/);
     assert.match(result.errors.join('\n'), /host-app\.ts contains drifted theme color/);
@@ -111,7 +111,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(
       join(root, 'src/renderer/lib-ok.ts'),
@@ -626,7 +626,7 @@ test('Wave 3：Renderer 不得运行时导入 web 能力并不得硬编码 Brows
     await mkdir(join(root, 'src/pi'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(join(root, 'src/renderer/workbench/bad.ts'), "import { WebFetchCapability } from '../../web/web-fetch-capability.ts';\nexport const x = WebFetchCapability;\n");
     await writeFile(join(root, 'src/renderer/workbench/bad-prompt.ts'), "export const prompt = 'You are Browser Agent.';\n");
@@ -859,7 +859,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #171719; --light: #FAF8F4; --accent: #D98416; --accent-l: #A96007; --muted-d: #948E84; --muted-l: #635B50; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
     );
     await writeFile(
       join(root, 'src/core/bad-core.ts'),

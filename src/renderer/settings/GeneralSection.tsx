@@ -40,8 +40,8 @@ export function GeneralSection() {
                 : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
             )}
           >
-            <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-white/15 bg-[#171719] p-1">
-              <span className="h-2 w-2 rounded-full bg-[#D98416]" />
+            <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-white/15 bg-[#161918] p-1">
+              <span className="h-2 w-2 rounded-full bg-[#78D5B4]" />
             </span>
             <span className="text-[14px]">深色石墨</span>
           </button>
@@ -57,8 +57,8 @@ export function GeneralSection() {
                 : 'border-[var(--border-subtle)] bg-[var(--bg-card)]/70 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',
             )}
           >
-            <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-black/15 bg-[#FAF8F4] p-1">
-              <span className="h-2 w-2 rounded-full bg-[#A96007]" />
+            <span aria-hidden="true" className="inline-flex h-8 w-10 shrink-0 items-end justify-end rounded-lg border border-black/15 bg-[#FBFBF9] p-1">
+              <span className="h-2 w-2 rounded-full bg-[#176950]" />
             </span>
             <span className="text-[14px]">温润浅色</span>
           </button>

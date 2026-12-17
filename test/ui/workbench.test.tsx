@@ -55,6 +55,32 @@ function seedScopeImage(scope: 'draft' | 'permanent' | 'companion' | `task:${str
 }
 
 describe('Wick workbench', () => {
+  test('专属对话优先列出待处理与未读交付，只打开所选任务并保留原草稿', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const pending = fake.seedTask({ title: '核对范围', status: 'waiting', pending: [{
+      sessionId: crypto.randomUUID(), agentName: 'Wick', plan: null,
+      request: { kind: 'input', requestId: crypto.randomUUID(), prompt: '是否包含窄窗口？', options: [] },
+    }] });
+    const result = fake.seedTask({ title: '调整间距', status: 'succeeded' });
+    fake.seedTask({ title: '已读的旧结果', status: 'succeeded' });
+    fake.companionState.unreadTaskIds = [result.id, pending.id];
+    fake.refreshIslandSurface();
+    await mount(fake);
+    const brief = within(await screen.findByRole('region', { name: '工作简报' }));
+    const rows = brief.getAllByRole('button');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(pending.title);
+    expect(rows[0]).toHaveTextContent('是否包含窄窗口？');
+    expect(rows[1]).toHaveTextContent(result.title);
+    expect(brief.queryByText('已读的旧结果')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '只改间距');
+    await userEvent.click(rows[1]!);
+    expect(await screen.findByLabelText('任务标题')).toHaveValue(result.title);
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
+    expect(await screen.findByLabelText('Wick 消息')).toHaveValue('只改间距');
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+  });
+
   test('左侧栏固定常驻入口、共用状态词典且移除行内模型名', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '失败工作', status: 'failed' });

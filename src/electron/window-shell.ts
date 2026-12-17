@@ -258,7 +258,7 @@ export class WindowShell {
     if (!companion || windows.main || this.#host.isClosed()) return;
     const appWindow = os.createWindow({
       ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
-      title: 'Wick', backgroundColor: companion.getState().theme === 'dark' ? '#171719' : '#FAF8F4',
+      title: 'Wick', backgroundColor: companion.getState().theme === 'dark' ? '#161918' : '#FBFBF9',
       ...(os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
       maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
     });

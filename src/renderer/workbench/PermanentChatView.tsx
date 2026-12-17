@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { ChevronRight } from 'reicon-react';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { TASK_STATUS_META } from '../components/ai-elements/task-status.ts';
 import { Message } from '../components/ai-elements/message.tsx';
 import {
   ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar,
@@ -102,6 +104,15 @@ export function PermanentChatView({
   )?.model ?? agent?.settings.agent;
   const thinking = sending || home?.status === 'running';
 
+  const queue = companionState?.projection.groupedQueue;
+  const workspace = useAppStore(state => state.workspace);
+  const activeIds = new Set(workspace?.tasks.filter(task => !task.archivedAt && task.id !== home?.id).map(task => task.id));
+  // A blocked task can also be unread. Keep each decision, suppress only its duplicate delivery.
+  const blockedIds = new Set(queue?.approvals.map(item => item.taskId));
+  const brief = queue ? [
+    ...queue.approvals.filter(item => activeIds.has(item.taskId)),
+    ...queue.deliveries.filter(item => activeIds.has(item.taskId) && !blockedIds.has(item.taskId)),
+  ] : [];
   const stream = [
     ...(homeDetail?.messages ?? []).map(message => ({
       at: message.at,
@@ -215,10 +226,38 @@ export function PermanentChatView({
   };
 
   return (
-    <div className="permanent-chat walla-dot-canvas flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="permanent-stream min-h-0 flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto flex min-h-full w-full max-w-[768px] flex-col gap-3.5">
-          {stream.length === 0 ? (
+    <div className="permanent-chat flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="permanent-stream min-h-0 flex-1 overflow-y-auto px-8 py-7">
+        <div className="mx-auto flex min-h-full w-full max-w-[768px] flex-col gap-4">
+          {home && <InterventionPanel task={home} />}
+
+          {brief.length > 0 && (
+            <section aria-label="工作简报" className="mb-2">
+              <h2 className="mb-3 flex items-baseline gap-3 text-[24px] font-semibold tracking-tight">
+                工作简报
+                <span className="text-[14px] font-normal text-[var(--text-muted)]">{brief.length} 项待看</span>
+              </h2>
+              {brief.map(item => (
+                <button
+                  key={item.kind === 'approval' ? item.interventionKey : item.taskId}
+                  type="button"
+                  onClick={() => onSelectTask(item.taskId)}
+                  className="flex w-full items-center gap-4 border-b border-[var(--border-subtle)] py-3 text-left hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-solid)]"
+                >
+                  <span className="w-16 shrink-0 text-[12px] font-medium text-[var(--accent-text)]">
+                    {item.kind === 'approval' ? '等你处理' : item.reviewRequired ? '待核对' : TASK_STATUS_META[item.status].label}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <strong className="block truncate text-[14px] font-semibold">{item.title}</strong>
+                    <span className="mt-1 line-clamp-2 break-words text-[14px] text-[var(--text-secondary)]">{item.summary}</span>
+                  </span>
+                  <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-[var(--text-muted)]" />
+                </button>
+              ))}
+            </section>
+          )}
+
+          {stream.length === 0 && (!brief.length || unconfigured) && !home?.pending.length ? (
             unconfigured ? (
               <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
                 <div className="h-14 w-14">
@@ -243,9 +282,12 @@ export function PermanentChatView({
             )
           ) : null}
 
+          {stream.length > 0 && (
+            <h2 className={brief.length ? 'text-[16px] font-semibold' : 'text-[24px] font-semibold tracking-tight'}>
+              {homeDetail?.messages.length ? '专属对话' : '交办记录'}
+            </h2>
+          )}
           {stream.map(item => item.node)}
-
-          {home && <InterventionPanel task={home} />}
 
           {home && (home.status === 'running' || home.paused) && (
             <div className="flex flex-wrap items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
@@ -266,7 +308,7 @@ export function PermanentChatView({
         </div>
       </div>
 
-      <div className="bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
+      <div className="bg-[var(--bg-app)] px-8 pt-2 pb-6">
         <div className="mx-auto w-full max-w-[768px]">
           <PromptInput
             className="permanent-composer"
@@ -278,17 +320,6 @@ export function PermanentChatView({
               void send();
             }}
           >
-            <div className="mb-2 flex flex-wrap items-center gap-2">
-              <ImageContextBar
-                scope={scope}
-                disabled={sending}
-              />
-              <FileContextBar
-                scope={scope}
-                disabled={sending}
-              />
-            </div>
-
             <PromptInputTextarea
               ref={textareaRef}
               aria-label="Wick 消息"
@@ -307,7 +338,15 @@ export function PermanentChatView({
             />
 
             <PromptInputToolbar className="permanent-actions">
-              <div className="flex flex-wrap items-center gap-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <ImageContextBar
+                  scope={scope}
+                  disabled={sending}
+                />
+                <FileContextBar
+                  scope={scope}
+                  disabled={sending}
+                />
                 <BrowserTargetPicker
                   value={draft.target}
                   disabled={sending || home?.status === 'running'}
@@ -317,7 +356,7 @@ export function PermanentChatView({
                   }}
                 />
               </div>
-              <div className="flex min-w-0 items-center gap-2">
+              <div className="ml-auto flex min-w-0 items-center gap-2">
                 <ComposerCharacterCount length={text.length} limit={20000} />
                 <VoiceInputButton
                   target={{ kind: 'home' }}

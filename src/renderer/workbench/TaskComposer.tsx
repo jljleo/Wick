@@ -211,7 +211,7 @@ export function TaskComposer({
   };
 
   return (
-    <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-1 pb-3.5">
+    <div className="task-composer shrink-0 bg-[var(--bg-app)] px-8 pt-2 pb-6">
       <div className="mx-auto w-full max-w-[768px]">
         <PromptInput
           onPaste={imageDrop.onPaste}
@@ -222,18 +222,6 @@ export function TaskComposer({
             void send();
           }}
         >
-          <div className="composer-context mb-2 flex flex-wrap items-center gap-2">
-            <ImageContextBar
-              scope={scope}
-              disabled={busy || blocked}
-            />
-            <FileContextBar
-              scope={scope}
-              taskId={task.id}
-              disabled={busy || blocked}
-            />
-          </div>
-
           <PromptInputTextarea
             ref={textareaRef}
             aria-label="任务消息"
@@ -280,8 +268,18 @@ export function TaskComposer({
           )}
 
           <PromptInputToolbar className="composer-actions">
-            <div className="flex flex-wrap items-center gap-1" />
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1">
+              <ImageContextBar
+                scope={scope}
+                disabled={busy || blocked}
+              />
+              <FileContextBar
+                scope={scope}
+                taskId={task.id}
+                disabled={busy || blocked}
+              />
+            </div>
+            <div className="ml-auto flex min-w-0 items-center gap-2">
               <ComposerCharacterCount length={draft.text.length} limit={limit} />
               <VoiceInputButton
                 target={{ kind: 'task', taskId: task.id }}

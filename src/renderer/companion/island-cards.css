@@ -10,7 +10,7 @@
   border: 0;
   border-radius: 10px;
   background: transparent;
-  color: #F5F2EC;
+  color: #F2F5F3;
 }
 
 .island-card-header {
@@ -42,10 +42,10 @@
 .island-card-status {
   flex-shrink: 0;
   padding: 2px 7px;
-  border: 1px solid rgba(244, 180, 75, 0.32);
+  border: 1px solid rgba(145, 222, 193, 0.32);
   border-radius: 999px;
-  background: rgba(217, 132, 22, 0.16);
-  color: #F4B44B;
+  background: rgba(120, 213, 180, 0.16);
+  color: #91DEC1;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -59,7 +59,7 @@
 
 .island-queue-count {
   min-width: 32px;
-  color: #A19B91;
+  color: #ACB7B1;
   font-size: 12px;
   text-align: center;
   white-space: nowrap;
@@ -75,14 +75,14 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #A19B91;
+  color: #ACB7B1;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease;
 }
 
 .island-queue-button:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
-  color: #F5F2EC;
+  color: #F2F5F3;
 }
 
 .island-queue-button:disabled {
@@ -105,7 +105,7 @@
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  color: #A19B91;
+  color: #ACB7B1;
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -132,7 +132,7 @@
 
 .island-approval-lines li {
   overflow-wrap: anywhere;
-  color: #C9C3B9;
+  color: #C7CECB;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.5;
@@ -141,10 +141,10 @@
 .island-approval-warning {
   margin: 0;
   padding: 6px 8px;
-  border: 1px solid rgba(244, 180, 75, 0.32);
+  border: 1px solid rgba(145, 222, 193, 0.32);
   border-radius: 8px;
-  background: rgba(217, 132, 22, 0.16);
-  color: #F4B44B;
+  background: rgba(120, 213, 180, 0.16);
+  color: #91DEC1;
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -190,7 +190,7 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 8px;
   background: #070709;
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
@@ -200,30 +200,30 @@
 
 .island-button:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.22);
-  background: #1F1F23;
+  background: #202523;
 }
 
 .island-button.is-primary {
-  border-color: #D98416;
-  background: #D98416;
+  border-color: #78D5B4;
+  background: #78D5B4;
   color: #070709;
   font-weight: 600;
 }
 
 .island-button.is-primary:hover:not(:disabled) {
-  border-color: #F4B44B;
-  background: #F4B44B;
+  border-color: #91DEC1;
+  background: #91DEC1;
 }
 
 .island-button.is-ghost {
   border-color: transparent;
   background: transparent;
-  color: #A19B91;
+  color: #ACB7B1;
 }
 
 .island-button.is-ghost:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
-  color: #F5F2EC;
+  color: #F2F5F3;
 }
 
 .island-button.is-compact {
@@ -232,9 +232,9 @@
 }
 
 .island-button[aria-pressed="true"] {
-  border-color: rgba(244, 180, 75, 0.45);
-  background: rgba(217, 132, 22, 0.16);
-  color: #F4B44B;
+  border-color: rgba(145, 222, 193, 0.45);
+  background: rgba(120, 213, 180, 0.16);
+  color: #91DEC1;
 }
 
 .island-button:disabled {
@@ -246,7 +246,7 @@
 .island-queue-button:focus-visible,
 .island-delivery-thumbnail:focus-visible,
 .island-input:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
@@ -270,16 +270,16 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 8px;
   background: #070709;
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-size: 12px;
 }
 
 .island-input::placeholder {
-  color: #948E84;
+  color: #9BA6A1;
 }
 
 .island-input:focus {
-  border-color: rgba(244, 180, 75, 0.6);
+  border-color: rgba(145, 222, 193, 0.6);
 }
 
 .island-questions {
@@ -301,7 +301,7 @@
 .island-question legend {
   margin-bottom: 6px;
   padding: 0;
-  color: #A19B91;
+  color: #ACB7B1;
   font-size: 12px;
 }
 
@@ -355,8 +355,8 @@
   padding: 16px;
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: 12px;
-  background: #171719;
-  color: #F5F2EC;
+  background: #161918;
+  color: #F2F5F3;
 }
 
 .island-quicklook-fallback-title {
@@ -367,7 +367,7 @@
 
 .island-quicklook-fallback-note {
   margin: 0;
-  color: #A19B91;
+  color: #ACB7B1;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -407,26 +407,26 @@
 
 .island-offer-spark {
   flex-shrink: 0;
-  color: #F4B44B;
+  color: #91DEC1;
 }
 
 .island-offer-reason,
 .island-offer-preview {
   margin: 0;
   overflow-wrap: anywhere;
-  color: #C9C3B9;
+  color: #C7CECB;
   font-size: 12px;
   line-height: 1.5;
 }
 
 .island-offer-preview {
-  color: #A19B91;
+  color: #ACB7B1;
 }
 
 .island-offer-reason-label,
 .island-offer-preview-label {
   margin-right: 6px;
-  color: #948E84;
+  color: #9BA6A1;
   font-size: 12px;
 }
 
@@ -450,10 +450,10 @@
   justify-content: center;
   min-height: 22px;
   padding: 0 7px;
-  border: 1px solid rgba(244, 180, 75, 0.32);
+  border: 1px solid rgba(145, 222, 193, 0.32);
   border-radius: 999px;
-  background: rgba(217, 132, 22, 0.16);
-  color: #F4B44B;
+  background: rgba(120, 213, 180, 0.16);
+  color: #91DEC1;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -462,8 +462,8 @@
 }
 
 .island-overflow-badge:hover {
-  border-color: rgba(244, 180, 75, 0.55);
-  background: rgba(217, 132, 22, 0.26);
+  border-color: rgba(145, 222, 193, 0.55);
+  background: rgba(120, 213, 180, 0.26);
 }
 
 .island-quiet-count {
@@ -479,7 +479,7 @@
   padding: 0 5px;
   border: 0;
   border-radius: 999px;
-  background: #D98416;
+  background: #78D5B4;
   color: #070709;
   font-size: 12px;
   font-weight: 700;
@@ -492,7 +492,7 @@
 .island-overflow-badge:focus-visible,
 .island-quiet-count:focus-visible,
 .island-offer-menu-item:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
@@ -515,7 +515,7 @@
 .island-delivery-merged-title {
   min-width: 0;
   overflow: hidden;
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-size: 12px;
   font-weight: 600;
   text-overflow: ellipsis;
@@ -528,13 +528,13 @@
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 8px;
-  background: #171719;
-  color: #F5F2EC;
+  background: #161918;
+  color: #F2F5F3;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
 }
 
 .island-offer-menu-item {
-  color: #F5F2EC;
+  color: #F2F5F3;
 }
 
 .island-offer-menu-item:hover {
@@ -542,8 +542,8 @@
 }
 
 .island-offer-menu-item:focus-visible {
-  background: rgba(217, 132, 22, 0.16);
-  color: #F4B44B;
+  background: rgba(120, 213, 180, 0.16);
+  color: #91DEC1;
   outline: none;
 }
 

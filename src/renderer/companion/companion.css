@@ -7,7 +7,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   width: 100%;
   height: 100%;
   background: transparent;
-  color: var(--text-primary, #F2EFE9);
+  color: var(--text-primary, #F2F5F3);
   font-family: 'Geist Variable', "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.45;
@@ -62,14 +62,14 @@ html:has(.companion-root) .workbench-overlay {
 /* The island keeps its hardware-dark palette in both app themes, including nested media previews. */
 html:has(.companion-root) .artifact-dialog {
   --bg-app: #0E0E11;
-  --bg-card: #171719;
-  --bg-elevated: #1F1F23;
-  --bg-hover: #26262B;
-  --border-subtle: #2C2C32;
-  --border-strong: #3C3C44;
-  --text-primary: #F5F2EC;
-  --text-secondary: #A19B91;
-  --text-muted: #948E84;
+  --bg-card: #161918;
+  --bg-elevated: #202523;
+  --bg-hover: #292F2C;
+  --border-subtle: #323935;
+  --border-strong: #434D48;
+  --text-primary: #F2F5F3;
+  --text-secondary: #ACB7B1;
+  --text-muted: #9BA6A1;
   --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12);
   top: max(12px, var(--island-safe-top, 12px));
@@ -90,10 +90,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 100%;
   height: 100%;
   padding: 11px 13px;
-  border: 1px solid var(--border-strong, #3C3C44);
+  border: 1px solid var(--border-strong, #434D48);
   border-radius: 12px;
-  background: var(--bg-card, #1F1F23);
-  color: var(--text-primary, #F2EFE9);
+  background: var(--bg-card, #202523);
+  color: var(--text-primary, #F2F5F3);
   box-shadow: var(--shadow-card);
   overflow: hidden;
   font-size: 14px;
@@ -123,13 +123,13 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 
 .companion-btn-secondary {
   background: var(--bg-elevated, #232328);
-  border-color: var(--border-strong, #3C3C44);
-  color: var(--text-primary, #F2EFE9);
+  border-color: var(--border-strong, #434D48);
+  color: var(--text-primary, #F2F5F3);
 }
 
 .companion-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover, #26262B);
-  border-color: var(--accent-solid, #D98416);
+  background: var(--bg-hover, #292F2C);
+  border-color: var(--accent-solid, #78D5B4);
 }
 
 .companion-btn:disabled {
@@ -138,7 +138,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .companion-card button:focus-visible {
-  outline: 2px solid var(--accent-text, #F4B44B);
+  outline: 2px solid var(--accent-text, #91DEC1);
   outline-offset: 2px;
 }
 
@@ -163,10 +163,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 /* v2 Dynamic Island shell (sealed to hardware-dark obsidian tokens via app.css .island-root). */
 .island-root {
   --bg-app: #0E0E11;
-  --bg-card: #171719;
-  --bg-elevated: #1F1F23;
-  --text-primary: #F5F2EC;
-  --text-secondary: #A19B91;
+  --bg-card: #161918;
+  --bg-elevated: #202523;
+  --text-primary: #F2F5F3;
+  --text-secondary: #ACB7B1;
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -183,7 +183,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   flex-direction: column;
   align-items: stretch;
   background: #070709;
-  color: #F5F2EC;
+  color: #F2F5F3;
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.34);
   transform-origin: top center;
@@ -257,7 +257,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   gap: 6px;
   width: 100%;
   height: 100%;
-  color: #A19B91;
+  color: #ACB7B1;
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -267,8 +267,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: #F4B44B;
-  box-shadow: 0 0 8px rgba(244, 180, 75, 0.75);
+  background: #91DEC1;
+  box-shadow: 0 0 8px rgba(145, 222, 193, 0.75);
   flex-shrink: 0;
 }
 
@@ -286,7 +286,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-idle-trigger:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: -2px;
 }
 
@@ -325,7 +325,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: min(420px, calc(100vw - 24px));
   min-height: 92px;
   padding: 8px 14px 14px;
-  border-color: rgba(244, 180, 75, 0.45);
+  border-color: rgba(145, 222, 193, 0.45);
 }
 
 .island-surface-live_tasks,
@@ -355,12 +355,12 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-surface-desktop_control {
-  border-color: rgba(244, 180, 75, 0.45);
-  box-shadow: 0 0 0 1px rgba(244, 180, 75, 0.18), 0 18px 46px rgba(0, 0, 0, 0.62);
+  border-color: rgba(145, 222, 193, 0.45);
+  box-shadow: 0 0 0 1px rgba(145, 222, 193, 0.18), 0 18px 46px rgba(0, 0, 0, 0.62);
 }
 
 .island-surface-voice_listening {
-  border-color: rgba(244, 180, 75, 0.32);
+  border-color: rgba(145, 222, 193, 0.32);
 }
 
 .island-wings-grid {
@@ -414,7 +414,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 0;
   border-radius: 12px;
   background: transparent;
-  color: #F5F2EC;
+  color: #F2F5F3;
   text-align: left;
   cursor: pointer;
 }
@@ -424,7 +424,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-wing:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
@@ -455,12 +455,12 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-wing-title {
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-weight: 500;
 }
 
 .island-wing-meta {
-  color: #A19B91;
+  color: #ACB7B1;
 }
 
 .island-wing-count,
@@ -469,7 +469,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   padding: 2px 7px;
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: 999px;
-  color: #A19B91;
+  color: #ACB7B1;
   background: rgba(255, 255, 255, 0.06);
   font-size: 12px;
   white-space: nowrap;
@@ -490,8 +490,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   height: 6px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: #F4B44B;
-  box-shadow: 0 0 8px rgba(244, 180, 75, 0.8);
+  background: #91DEC1;
+  box-shadow: 0 0 8px rgba(145, 222, 193, 0.8);
 }
 
 .island-reserved-left,
@@ -520,7 +520,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 1px solid transparent;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
@@ -531,7 +531,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-hover-action:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
@@ -548,8 +548,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   height: 8px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: #F4B44B;
-  box-shadow: 0 0 10px rgba(244, 180, 75, 0.7);
+  background: #91DEC1;
+  box-shadow: 0 0 10px rgba(145, 222, 193, 0.7);
 }
 
 .island-voice-meter {
@@ -563,7 +563,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-voice-meter i {
   width: 2px;
   border-radius: 999px;
-  background: #F4B44B;
+  background: #91DEC1;
   transition: height 120ms ease-out;
 }
 
@@ -578,7 +578,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
-  color: #F5F2EC;
+  color: #F2F5F3;
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
@@ -594,34 +594,34 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-voice-action:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
 .island-voice-guide {
   flex-shrink: 0;
   padding: 3px 9px;
-  border: 1px solid rgba(244, 180, 75, 0.28);
+  border: 1px solid rgba(145, 222, 193, 0.28);
   border-radius: 999px;
-  background: rgba(244, 180, 75, 0.14);
-  color: #F4B44B;
+  background: rgba(145, 222, 193, 0.14);
+  color: #91DEC1;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .island-voice-guide:hover {
-  background: rgba(244, 180, 75, 0.22);
-  border-color: rgba(244, 180, 75, 0.42);
+  background: rgba(145, 222, 193, 0.22);
+  border-color: rgba(145, 222, 193, 0.42);
 }
 
 .island-voice-guide:focus-visible {
-  outline: 2px solid #F4B44B;
+  outline: 2px solid #91DEC1;
   outline-offset: 1px;
 }
 
 .island-voice-error {
-  color: #F4B44B;
+  color: #91DEC1;
 }
 
 .island-drop-zone {
@@ -633,14 +633,14 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 100%;
   min-height: 64px;
   padding: 8px;
-  border: 1px dashed rgba(244, 180, 75, 0.45);
+  border: 1px dashed rgba(145, 222, 193, 0.45);
   border-radius: 12px;
-  background: rgba(217, 132, 22, 0.08);
-  color: #F5F2EC;
+  background: rgba(120, 213, 180, 0.08);
+  color: #F2F5F3;
 }
 
 .island-drop-title { font-size: 14px; font-weight: 600; }
-.island-drop-hint { color: #A19B91; font-size: 12px; }
+.island-drop-hint { color: #ACB7B1; font-size: 12px; }
 
 .island-drop-notice {
   display: flex;
@@ -649,10 +649,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   gap: 8px;
   margin-bottom: 8px;
   padding: 6px 8px;
-  border: 1px solid rgba(244, 180, 75, 0.32);
+  border: 1px solid rgba(145, 222, 193, 0.32);
   border-radius: 8px;
-  background: rgba(217, 132, 22, 0.14);
-  color: #F4B44B;
+  background: rgba(120, 213, 180, 0.14);
+  color: #91DEC1;
   font-size: 12px;
   line-height: 1.4;
 }
@@ -667,13 +667,13 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #F4B44B;
+  color: #91DEC1;
   flex-shrink: 0;
   cursor: pointer;
 }
 
 .island-notice-close:hover {
-  background: rgba(244, 180, 75, 0.16);
+  background: rgba(145, 222, 193, 0.16);
 }
 
 .island-quicklook-body {
@@ -685,7 +685,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   overflow: visible;
   border: 0;
   border-radius: 10px;
-  background: #171719;
+  background: #161918;
 }
 
 /* 岛窗里的弹窗不能铺满整块透明窗口：遮罩透明，内容贴顶并让出安全区。 */
@@ -716,7 +716,7 @@ html:has(.companion-root) [data-dialog-content="true"] {
   min-height: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #171719;
+  background: #161918;
 }
 
 @keyframes island-pulse {

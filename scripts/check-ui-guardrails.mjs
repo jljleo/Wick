@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
-  '#171719', '#FAF8F4', '#D98416', '#A96007', '#948E84', '#635B50',
+  '#161918', '#FBFBF9', '#78D5B4', '#176950', '#9BA6A1', '#59655F',
   '--icon-slate', '--icon-blue',
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
@@ -210,7 +210,7 @@ function checkCoreTrustBoundary(relPath, source, errors) {
   const cleaned = stripCommentsPreservingStrings(source);
   const checkSpec = spec => {
     if (ELECTRON_MODULE_RE.test(spec) || CORE_FORBIDDEN_LAYER_RE.test(spec)) {
-      errors.push(`${relPath} imports "${spec}"; src/core/ must remain Electron- and Renderer-free (ADR-0005).`);
+      errors.push(`${relPath} imports "${spec}"; src/core/ must remain Electron- and Renderer-free.`);
     }
   };
   for (const match of cleaned.matchAll(STATIC_FROM_RE)) checkSpec(match[4]);
@@ -596,7 +596,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
     const source = await readFile(file, 'utf8');
     if (DRIFTED_COLOR_RE.test(source)) {
-      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #171719 / #D98416 / #948E84.`);
+      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #161918 / #78D5B4 / #9BA6A1.`);
     }
   }
 
@@ -649,7 +649,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
     if (DRIFTED_COLOR_RE.test(source)) {
       errors.push(
-        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #171719 / #D98416 / #948E84.`,
+        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #161918 / #78D5B4 / #9BA6A1.`,
       );
     }
     if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
@@ -831,12 +831,9 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
 
   // 18. Core markdown docs, docs/**/*.md & skills must not contain broken relative local links or broken skill symlinks
   const coreDocPaths = [
-    'AGENTS.md',
-    'README.md',
-    'PRODUCT.md',
-    'DESIGN.md',
-    'GLOSSARY.md',
-    'CODING_STANDARDS.md',
+    ...(await readdir(rootDir, { withFileTypes: true }))
+      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+      .map(entry => entry.name),
     'tasks/todo.md',
   ].map(rel => join(rootDir, rel));
   const docsTreePaths = await listFiles(join(rootDir, 'docs'), /\.md$/);
@@ -1058,41 +1055,41 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 28. Renderer voice/media privacy (ADR-0004): disallow getUserMedia / getDisplayMedia in src/renderer
+  // 28. Renderer voice/media privacy: disallow getUserMedia / getDisplayMedia in src/renderer
   // 29. Renderer raw HTML ban (DESIGN.md §4.8): disallow dangerouslySetInnerHTML / innerHTML = in src/renderer
   for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
     const rel = toPosixRelative(rootDir, file);
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (RENDERER_MEDIA_CAPTURE_RE.test(masked)) {
-      errors.push(`${rel} calls getUserMedia/getDisplayMedia; audio and screen capture are host-owned (ADR-0004).`);
+      errors.push(`${rel} calls getUserMedia/getDisplayMedia; audio and screen capture are host-owned.`);
     }
     if (RENDERER_RAW_HTML_RE.test(masked)) {
       errors.push(`${rel} uses raw HTML injection (dangerouslySetInnerHTML / innerHTML); use SafeMarkdown or structured JSX.`);
     }
   }
 
-  // 30. Dual-window macOS focus discipline (ADR-0001): disallow app.hide() in src/electron
+  // 30. Dual-window macOS focus discipline: disallow app.hide() in src/electron
   for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
     const rel = toPosixRelative(rootDir, file);
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (HOST_APP_HIDE_RE.test(masked)) {
-      errors.push(`${rel} calls app.hide(); hide individual windows instead to preserve macOS dual-window focus (ADR-0001).`);
+      errors.push(`${rel} calls app.hide(); hide individual windows instead to preserve macOS dual-window focus.`);
     }
   }
 
-  // 31. Core module isolation (ADR-0005): src/core/ must never import electron, src/electron/, or src/renderer/ (runtime or type-only)
+  // 31. Core module isolation: src/core/ must never import electron, src/electron/, or src/renderer/ (runtime or type-only)
   for (const file of await listFiles(join(rootDir, 'src/core'), /\.tsx?$/)) {
     const rel = toPosixRelative(rootDir, file);
     const source = await readFile(file, 'utf8');
     checkCoreTrustBoundary(rel, source, errors);
   }
 
-  // 32. Local-first sleep discipline (ADR-0005): disallow powerSaveBlocker anywhere in src/
+  // 32. Local-first sleep discipline: disallow powerSaveBlocker anywhere in src/
   for (const file of await listFiles(join(rootDir, 'src'), CODE_EXT_RE)) {
     const rel = toPosixRelative(rootDir, file);
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));
     if (POWER_SAVE_BLOCKER_RE.test(masked)) {
-      errors.push(`${rel} references powerSaveBlocker; Wick must never block macOS lid-close sleep (ADR-0005).`);
+      errors.push(`${rel} references powerSaveBlocker; Wick must never block macOS lid-close sleep.`);
     }
   }
 

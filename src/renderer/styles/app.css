@@ -5,26 +5,26 @@
 [data-theme="dark"],
 .island-root,
 html[data-theme="light"]:has(.companion-root) {
-  --bg-app: #171719;
-  --bg-sidebar: #131315;
-  --bg-card: #1F1F23;
-  --bg-elevated: #26262B;
-  --bg-hover: #2C2C32;
-  --border-subtle: #2C2C32;
-  --border-strong: #3C3C44;
-  --text-primary: #F2EFE9;
-  --text-secondary: #ABA59B;
-  --text-muted: #948E84;
-  --accent-solid: #D98416;
-  --accent-hover: #BD6F0D;
-  --accent-foreground: #161411;
-  --accent-text: #F4B44B;
-  --accent-soft: rgba(217, 132, 22, 0.16);
+  --bg-app: #161918;
+  --bg-sidebar: #101312;
+  --bg-card: #202523;
+  --bg-elevated: #292F2C;
+  --bg-hover: #323935;
+  --border-subtle: #323935;
+  --border-strong: #434D48;
+  --text-primary: #F2F5F3;
+  --text-secondary: #BCC6C1;
+  --text-muted: #9BA6A1;
+  --accent-solid: #78D5B4;
+  --accent-hover: #94E2C5;
+  --accent-foreground: #102C21;
+  --accent-text: #91DEC1;
+  --accent-soft: rgba(120, 213, 180, 0.16);
   --status-green: #3CC587;
-  --status-amber: #F4B44B;
+  --status-amber: #F3C477;
   --status-red: #F06E7B;
-  --icon-slate: #8A9BB0;
-  --icon-blue: #5B93D6;
+  --icon-slate: #ABBAB3;
+  --icon-blue: #86C6BD;
   --danger-solid: #B82E3F;
   --danger-hover: #A02333;
   --danger-foreground: #FFFFFF;
@@ -38,39 +38,38 @@ html[data-theme="light"]:has(.companion-root) {
   --radius-control: 8px;
   --radius-surface: 12px;
   --radius-pill: 999px;
-  --syntax-keyword: #F4B44B;
+  --syntax-keyword: #91DEC1;
   --syntax-string: #3CC587;
   --syntax-number: #91BBDD;
   --syntax-function: #D7A9E8;
-  --syntax-comment: #948E84;
-  --dot-matrix-color: rgba(255, 255, 255, 0.055);
-  --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -12px rgba(0, 0, 0, 0.45);
+  --syntax-comment: #9BA6A1;
+  --shadow-control: 0 1px 2px rgba(8, 20, 16, 0.06);
+  --shadow-card: 0 2px 6px rgba(8, 20, 16, 0.06);
   --shadow-popover: 0 12px 32px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 28px -10px rgba(0, 0, 0, 0.55);
+  --shadow-composer: 0 4px 16px rgba(8, 20, 16, 0.07);
 }
 
 [data-theme="light"] {
-  --bg-app: #FAF8F4;
-  --bg-sidebar: #F2EEE6;
+  --bg-app: #FBFBF9;
+  --bg-sidebar: #F0F2EF;
   --bg-card: #FFFFFF;
-  --bg-elevated: #F2EEE6;
-  --bg-hover: #E9E2D4;
-  --border-subtle: #DDD5C8;
-  --border-strong: rgba(27, 24, 20, 0.16);
-  --text-primary: #1B1814;
-  --text-secondary: #544D43;
-  --text-muted: #635B50;
-  --accent-solid: #A96007;
-  --accent-hover: #8F4F05;
+  --bg-elevated: #F0F2EF;
+  --bg-hover: #E5EAE6;
+  --border-subtle: #DCDFDB;
+  --border-strong: rgba(24, 35, 29, 0.18);
+  --text-primary: #181B19;
+  --text-secondary: #44514A;
+  --text-muted: #59655F;
+  --accent-solid: #176950;
+  --accent-hover: #0F533E;
   --accent-foreground: #FFFFFF;
-  --accent-text: #854C04;
-  --accent-soft: rgba(169, 96, 7, 0.13);
+  --accent-text: #135E47;
+  --accent-soft: rgba(23, 105, 80, 0.09);
   --status-green: #166844;
-  --status-amber: #945106;
+  --status-amber: #84480B;
   --status-red: #A32938;
-  --icon-slate: #46566B;
-  --icon-blue: #2C6299;
+  --icon-slate: #4B5A54;
+  --icon-blue: #235F59;
   --danger-solid: #A32938;
   --danger-hover: #821C2A;
   --danger-foreground: #FFFFFF;
@@ -84,16 +83,15 @@ html[data-theme="light"]:has(.companion-root) {
   --radius-control: 8px;
   --radius-surface: 12px;
   --radius-pill: 999px;
-  --syntax-keyword: #854C04;
+  --syntax-keyword: #135E47;
   --syntax-string: #166844;
   --syntax-number: #355F85;
   --syntax-function: #76508A;
-  --syntax-comment: #635B50;
-  --dot-matrix-color: rgba(27, 24, 20, 0.055);
-  --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 2px rgba(27, 24, 20, 0.06);
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 1px 2px rgba(27, 24, 20, 0.05), 0 6px 20px -12px rgba(27, 24, 20, 0.12);
-  --shadow-popover: 0 12px 32px -8px rgba(27, 24, 20, 0.16), 0 0 0 1px rgba(27, 24, 20, 0.08);
-  --shadow-composer: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 10px 30px -12px rgba(27, 24, 20, 0.12);
+  --syntax-comment: #59655F;
+  --shadow-control: 0 1px 2px rgba(8, 20, 16, 0.06);
+  --shadow-card: 0 2px 6px rgba(8, 20, 16, 0.06);
+  --shadow-popover: 0 12px 32px -8px rgba(24, 35, 29, 0.18), 0 0 0 1px rgba(27, 24, 20, 0.08);
+  --shadow-composer: 0 4px 16px rgba(8, 20, 16, 0.07);
 }
 
 @layer base {
@@ -179,11 +177,6 @@ html[data-theme="light"]:has(.companion-root) {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-.walla-dot-canvas {
-  background-image: radial-gradient(var(--dot-matrix-color) 1px, transparent 1px);
-  background-size: 16px 16px;
 }
 
 .settings-section {
