@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ExternalDispatch, ExternalSession } from './external-session-contract.ts';
+import { verificationSchema, type Verification, type ExternalDispatch, type ExternalSession } from './external-session-contract.ts';
 import { nowIso, runTransaction } from './db-helpers.ts';
 import { UserError } from './domain.ts';
 
@@ -37,9 +37,10 @@ const sessionQuery = `SELECT id AS externalSessionId, provider, external_thread_
   project_path AS projectPath, title, follow_state AS followState, last_known_status AS lastKnownStatus,
   active_turn_id AS activeTurnId, last_verified_turn_id AS lastVerifiedTurnId,
   last_notified_turn_id AS lastNotifiedTurnId FROM external_sessions`;
-const dispatchQuery = `SELECT id AS dispatchId, external_session_id AS externalSessionId, home_run_id AS homeRunId,
+const dispatchColumns = `SELECT id AS dispatchId, external_session_id AS externalSessionId, home_run_id AS homeRunId,
   kind, user_raw_text AS userRawText, delivery_mode AS deliveryMode, receipt_state AS receiptState,
-  external_turn_id AS externalTurnId, created_at AS createdAt FROM external_dispatches`;
+  external_turn_id AS externalTurnId, created_at AS createdAt`;
+const dispatchQuery = dispatchColumns+" FROM external_dispatches";
 
 export class ExternalSessionRecords {
   #db: DatabaseSync;
@@ -49,7 +50,9 @@ export class ExternalSessionRecords {
     const sessions = this.#db.prepare(sessionQuery+' ORDER BY rowid').all() as Omit<ExternalSession, 'dispatches'>[];
     const all = new Map<string, ExternalSession>();
     for (const session of sessions) all.set(session.externalSessionId, { ...session, dispatches: [] });
-    for (const d of this.#db.prepare(dispatchQuery+' ORDER BY rowid').all() as ExternalDispatch[]) {
+    for (const { snapshot, ...d } of this.#db.prepare(dispatchColumns+', verification_json AS snapshot FROM external_dispatches ORDER BY rowid')
+      .all() as unknown as (ExternalDispatch & { snapshot: string | null })[]) {
+      if (snapshot) d.verification = verificationSchema.parse(JSON.parse(snapshot));
       all.get(d.externalSessionId)!.dispatches.push(d);
     }
     return [...all.values()];
@@ -62,7 +65,7 @@ export class ExternalSessionRecords {
   }
 
   dispatch(id: string) {
-    return this.#db.prepare(dispatchQuery+' WHERE id=?').get(id) as ExternalDispatch | undefined;
+    return this.#db.prepare(dispatchQuery+' WHERE id=?').get(id) as unknown as ExternalDispatch | undefined;
   }
 
   register(id: string, thread: string, path: string, title: string) {
@@ -102,17 +105,29 @@ export class ExternalSessionRecords {
       .run(status,nowIso(),thread,turn,status).changes;
   }
 
-  finish(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted') {
+  updateVerification(id: string, verification: Verification) {
+    this.#db.prepare('UPDATE external_dispatches SET verification_json=?,updated_at=? WHERE id=?')
+      .run(JSON.stringify(verification),nowIso(),id);
+  }
+
+  finish(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted',
+    result?: { dispatchId: string; verification: Verification; followup?: ExternalDispatch }) {
     return runTransaction(this.#db, () => {
       const now = nowIso();
       const session = this.#db.prepare(`UPDATE external_sessions SET last_known_status=?,active_turn_id=NULL,updated_at=?
         WHERE external_thread_id=? AND active_turn_id=? AND follow_state='following' RETURNING id`).get(status,now,thread,turn);
       if (!session) return;
+      if (result) {
+        this.updateVerification(result.dispatchId, result.verification);
+        if (result.followup) this.record(result.followup);
+        this.#db.prepare('UPDATE external_sessions SET last_verified_turn_id=?,last_notified_turn_id=? WHERE id=?')
+          .run(turn,turn,session.id!);
+      }
       this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,updated_at=?
         WHERE external_session_id=? AND external_turn_id=? AND receipt_state IN ('running','accepted')`)
         .run(status === 'completed' ? 'completed' : 'failed',now,session.id!,turn);
       return this.#db.prepare(dispatchQuery+" WHERE external_session_id=? AND receipt_state='queued' ORDER BY rowid LIMIT 1")
-        .get(session.id!) as ExternalDispatch | undefined ?? null;
+        .get(session.id!) as unknown as ExternalDispatch | undefined ?? null;
     });
   }
 

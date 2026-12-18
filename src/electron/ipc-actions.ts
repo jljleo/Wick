@@ -681,6 +681,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const externalId = z.object({ externalSessionId: z.uuid() }).strict();
   register('externalSessionsRespondApproval', z.object({ interventionKey: z.uuid(), approved: z.boolean() }).strict(),
     input => dependencies.externalSessions!.respondApproval(input.interventionKey, input.approved));
+  register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
+    input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));
   register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
   register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));
   register('externalSessionsSetFollow', externalId.extend({ followState: z.enum(['following', 'stopped']) }).strict(),

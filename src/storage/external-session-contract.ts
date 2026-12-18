@@ -1,4 +1,14 @@
+import { z } from 'zod';
+
+export const verificationSchema = z.object({
+  requirements: z.array(z.string()), reportedItems: z.array(z.string()), verifiedItems: z.array(z.string()),
+  unverifiedGaps: z.array(z.string()), pendingNextTurnSupplements: z.array(z.string()), needsUserDecision: z.array(z.string()),
+  wickTokens: z.literal(0), externalTokens: z.null(), read: z.boolean(), followupId: z.uuid().nullable(),
+}).strict();
+export type Verification = z.infer<typeof verificationSchema>;
+
 export type ExternalDispatch = {
+  verification?: Verification;
   dispatchId: string;
   externalSessionId: string;
   homeRunId: string;

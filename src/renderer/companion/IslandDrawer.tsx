@@ -117,7 +117,7 @@ function IslandGroupedQueue({
 }: {
   projection: IslandProjection | null;
   onOpenTask: (taskId: string | null) => void;
-  onOpenDelivery: (taskId: string) => void;
+  onOpenDelivery: (taskId: string | null) => void;
 }): JSX.Element | null {
   const [collapsed, setCollapsed] = useState(false);
   if (!projection) return null;
@@ -173,7 +173,7 @@ function IslandGroupedQueue({
                   type="button"
                   className="island-grouped-item"
                   aria-label={`${item.title}：在工作台打开`}
-                  onClick={() => onOpenDelivery(item.taskId)}
+                  onClick={() => onOpenDelivery(item.external ? null : item.taskId)}
                 >
                   <span className="island-grouped-item-title">{item.title}</span>
                   <span className="island-grouped-item-summary">{item.summary}</span>
@@ -1031,6 +1031,11 @@ export function IslandDrawer({
               projection={companionState?.projection ?? null}
               onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
               onOpenDelivery={taskId => {
+                if (!taskId) {
+                  void getDesktopApi().openMainWindow({ view: 'workbench', resetTask: true })
+                    .catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
+                  return;
+                }
                 void ackDelivery(taskId).catch(() => {});
                 openInWorkbench(taskId);
               }}

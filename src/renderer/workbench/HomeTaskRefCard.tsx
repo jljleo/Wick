@@ -1,3 +1,4 @@
+import type { IslandDeliveryCard as Delivery } from '../../electron/island-projector.ts';
 import type { HomeTaskRef } from '../../storage/workspace-contract.ts';
 import { TASK_STATUS_META } from '../components/ai-elements/task-status.ts';
 import { ArrowRight } from 'reicon-react';
@@ -69,7 +70,7 @@ const statusLabels = {
   failed: '执行失败', interrupted: '已中断', unreachable: '连接不可达',
 };
 
-type Receipt = Pick<ExternalDispatch, 'deliveryMode' | 'receiptState'>;
+type Receipt = Pick<ExternalDispatch, 'deliveryMode' | 'receiptState' | 'verification'>;
 function receiptLabel({ receiptState, deliveryMode }: Receipt) {
   if (receiptState === 'unknown') return '投递未确认，请先核对原会话';
   if (receiptState === 'queued') return '已排入下一轮，当前执行仍可能继续';
@@ -110,6 +111,7 @@ export function ExternalReceiptCard({ session, receipt }: {
       {session.followState === 'following' && (
         <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(false)}>停止跟进</Button>
       )}
+      {receipt.verification?.read && <div className="min-w-0 basis-full"><VerificationLines value={receipt.verification} /></div>}
       {error && <span role="alert">{error}</span>}
       {result?.target === 'manual_command' && (
         <div className="min-w-0 basis-full text-[12px]" role="status">
@@ -122,4 +124,51 @@ export function ExternalReceiptCard({ session, receipt }: {
       )}
     </div>
   );
+}
+
+type Evidence = NonNullable<Delivery['external']>;
+
+function VerificationLines({ value }: { value: Evidence['verification'] }) {
+  const sections = [
+    ['Codex 自报', value.reportedItems], ['我核对了', value.verifiedItems], ['未核实', value.unverifiedGaps],
+    ['尚未在本轮生效', value.pendingNextTurnSupplements], ['待决定', value.needsUserDecision],
+  ] as const;
+  return <div className="grid min-w-0 gap-1 break-words text-[14px]">
+    {sections.map(([title, items]) => items.length > 0 && <p key={title}>{title} · {items.join('；')}</p>)}
+  </div>;
+}
+
+export function ExternalBrief({ title, external, island }: { title: string; external: Evidence; island?: boolean }) {
+  const { externalSessionId, turnId, verification } = external;
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [command, setCommand] = useState('');
+  const feedback = useCopyFeedback();
+  async function act(open: boolean) {
+    setPending(true);
+    setError('');
+    try {
+      if (open) {
+        const result = await getDesktopApi().externalSessionsOpenNative({ externalSessionId });
+        if (result.target === 'manual_command') { setCommand(result.command); return; }
+      }
+      await getDesktopApi().externalSessionsAck({ externalSessionId, turnId });
+    } catch (caught) { setError(formatUiError(caught).message); }
+    finally { setPending(false); }
+  }
+  return <div className="grid min-w-0 gap-2 py-2">
+    {!island && <strong className="truncate text-[14px]">{title}</strong>}
+    <VerificationLines value={verification} />
+    {error && <span role="alert">{error}</span>}
+    {command && <><code className="select-text break-all">{command}</code>
+      <button type="button" onClick={() => void feedback.copy(command)}>
+        {feedback.copied ? '已复制' : feedback.failed ? '复制失败，请重试' : '复制恢复命令'}
+      </button></>}
+    <div className="flex gap-2">
+      <Button type="button" size="xs" className={island ? 'island-button is-primary' : undefined}
+        disabled={pending} onClick={() => void act(true)}>打开原会话</Button>
+      <Button type="button" size="xs" variant="ghost" className={island ? 'island-button' : undefined}
+        disabled={pending} onClick={() => void act(false)}>已读</Button>
+    </div>
+  </div>;
 }

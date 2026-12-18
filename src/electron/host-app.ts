@@ -1434,6 +1434,7 @@ export class HostApp {
     });
     this.#companion.setIslandContent({
       tasks: tasks as IslandTaskSnapshot[],
+      externalDeliveries: this.externalSessions.deliveries(),
       pendingInterventions,
       activeOffers,
       dueCommitments: [],

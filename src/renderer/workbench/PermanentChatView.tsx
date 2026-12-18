@@ -18,7 +18,7 @@ import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
 import type { ExternalSession } from '../../storage/external-session-contract.ts';
-import { HomeTaskRefCard, ExternalReceiptCard } from './HomeTaskRefCard.tsx';
+import { HomeTaskRefCard, ExternalReceiptCard, ExternalBrief } from './HomeTaskRefCard.tsx';
 import { ExternalIntervention, InterventionPanel } from './InterventionPanel.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -112,7 +112,7 @@ export function PermanentChatView({
   const blockedIds = new Set(queue?.approvals.map(item => item.taskId));
   const brief = queue ? [
     ...queue.approvals.filter(item => item.external || activeIds.has(item.taskId)),
-    ...queue.deliveries.filter(item => activeIds.has(item.taskId) && !blockedIds.has(item.taskId)),
+    ...queue.deliveries.filter(item => item.external || (activeIds.has(item.taskId) && !blockedIds.has(item.taskId))),
   ] : [];
   const [external, setExternal] = useState<ExternalSession[]>([]);
   useEffect(() => {
@@ -124,7 +124,7 @@ export function PermanentChatView({
     return () => { current = false; };
   }, [workspace]);
   const stream = [
-    ...external.flatMap(session => session.dispatches.map(receipt => ({
+    ...external.flatMap(session => session.dispatches.filter(d => d.kind !== 'evidence_followup').map(receipt => ({
       at: receipt.createdAt,
       key: receipt.dispatchId,
       node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt} />,
@@ -252,7 +252,9 @@ export function PermanentChatView({
                 工作简报
                 <span className="text-[14px] font-normal text-[var(--text-muted)]">{brief.length} 项待看</span>
               </h2>
-              {brief.map(item => item.kind === 'approval' && item.external ? (
+              {brief.map(item => item.kind === 'delivery' && item.external ? (
+                <ExternalBrief key={item.taskId} title={item.title} external={item.external} />
+              ) : item.kind === 'approval' && item.external ? (
                 <ExternalIntervention key={item.interventionKey} card={item} />
               ) : (
                 <button

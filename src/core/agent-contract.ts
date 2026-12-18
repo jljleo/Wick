@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verificationSchema } from '../storage/external-session-contract.ts';
 import { dispatchOutcomeSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
 import { piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
@@ -79,6 +80,7 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
   z.object({ kind: z.literal('external_status'), notice: z.string(), sessions: z.array(z.object({
     externalSessionId: z.uuid(), title: z.string(), projectPath: z.string(),
+    lastVerifiedTurnId: z.string().nullable(), verification: verificationSchema.optional(),
     lastKnownStatus: z.enum(['idle','running','waiting_external','completed','failed','interrupted','unreachable']),
   }).strict()) }).strict(),
   z.object({ kind: z.literal('external_open'), result: z.union([

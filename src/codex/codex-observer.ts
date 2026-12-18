@@ -13,8 +13,9 @@ export const eventSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('item/permissions/requestApproval'), id: requestId, params: approval }),
   z.object({ method: z.literal('item/tool/requestUserInput'), id: requestId, params: approval.extend({ isBlocking: z.literal(true) }) }),
   z.object({ method: z.literal('serverRequest/resolved'), params: z.object({ threadId, requestId }) }),
+  z.object({ method: z.literal('item/completed'), params: z.object({ threadId, turnId: z.string(), item: z.unknown() }) }),
   z.object({ method: z.literal('turn/completed'), params: z.object({
-    threadId, turn: z.object({ id: z.string().min(1), status: z.enum(['completed','failed','interrupted']) }),
+    threadId, turn: z.object({ id: z.string().min(1), items: z.array(z.unknown()).optional(), itemsView: z.string().optional(), status: z.enum(['completed','failed','interrupted']) }),
   }) }),
   z.object({ method: z.literal('thread/status/changed'), params: z.object({ threadId, turnId: z.string().min(1).optional(), status: active }) }),
 ]);
@@ -23,6 +24,6 @@ export const readSchema = z.object({ thread: z.object({
   id: threadId,
   status: z.unknown().optional(),
   turns: z.array(z.object({
-    id: z.string().min(1), status: z.enum(['inProgress','completed','failed','interrupted']),
+    id: z.string().min(1), items: z.array(z.unknown()).optional(), itemsView: z.string().optional(), status: z.enum(['inProgress','completed','failed','interrupted']),
   })),
 }) });

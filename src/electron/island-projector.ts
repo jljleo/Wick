@@ -86,6 +86,7 @@ export type IslandApprovalCard = {
 };
 
 export type IslandDeliveryCard = {
+  external?: { externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
   kind: 'delivery';
   taskId: string;
   title: string;
@@ -118,6 +119,7 @@ export type IslandProjection = {
 };
 
 export type IslandProjectorInput = {
+  externalDeliveries?: readonly IslandDeliveryCard[];
   tasks?: readonly IslandTaskSnapshot[];
   unreadTaskIds?: readonly string[];
   pendingInterventions?: readonly IslandPendingIntervention[];
@@ -358,7 +360,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     if (offer.taskId && !offerByTaskId.has(offer.taskId)) offerByTaskId.set(offer.taskId, offer);
   }
 
-  const deliveries: IslandDeliveryCard[] = [];
+  const deliveries: IslandDeliveryCard[] = [...input.externalDeliveries ?? []];
   const knownDeliveryTasks = workTasks
     .filter(task => unreadSet.has(task.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));

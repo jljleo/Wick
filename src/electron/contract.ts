@@ -196,6 +196,7 @@ export interface WickApi {
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
   externalSessionsRespondApproval(input: { interventionKey: string; approved: boolean }): Promise<void>;
+  externalSessionsAck(input: { externalSessionId: string; turnId: string }): Promise<void>;
   externalSessionsList(): Promise<ExternalSession[]>;
   externalSessionsOpenNative(input: { externalSessionId: string }): Promise<NativeResult>;
   externalSessionsSetFollow(input: { externalSessionId: string; followState: ExternalSession['followState'] }): Promise<void>;

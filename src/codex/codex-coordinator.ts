@@ -1,3 +1,4 @@
+import { collectEvidence, evidence, verifyTurn } from './codex-verifier.ts';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, readSchema, threadId } from './codex-observer.ts';
 import { z } from 'zod';
@@ -19,6 +20,7 @@ export class CodexCoordinator {
   #changed: () => void;
   #connection?: CodexConnection;
   #generation = 0;
+  #enabledForProjection = false;
   #releaseAtEnd = new Map<string, string | null>();
   #locks = new Map<string, Promise<unknown>>();
 
@@ -41,6 +43,7 @@ export class CodexCoordinator {
     const generation = this.#generation;
     await this.#settings.requireEnabled();
     if (generation !== this.#generation) throw new UserError('Codex 连接已关闭。', 403);
+    this.#enabledForProjection = true;
   }
 
   async list() {
@@ -69,6 +72,7 @@ export class CodexCoordinator {
   }
 
   #clear(thread: string) {
+    this.#items.delete(thread);
     this.#seenRequests.delete(thread);
     for (const [key, card] of this.#pending) if (card.thread === thread) this.#pending.delete(key);
   }
@@ -77,16 +81,26 @@ export class CodexCoordinator {
     await this.#enabled();
     const following = this.#records.list().filter(session => session.followState === 'following');
     if (!following.length) return;
+    this.#changed();
     const rpc = this.#connect();
-    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId }) => {
+    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId, dispatches }) => {
       const result = await rpc.request('thread/read', { threadId, includeTurns: true });
       const { thread } = readSchema.parse(result);
-      if (this.#connection !== rpc || thread.id !== threadId || !activeTurnId) return;
+      if (this.#connection !== rpc || thread.id !== threadId) return;
+      for (const d of dispatches) {
+        if (d.kind !== 'evidence_followup' || d.receiptState !== 'accepted') continue;
+        const answer = thread.turns.find(t => t.id === d.externalTurnId);
+        if (!answer || answer.status === 'inProgress') continue;
+        const { status } = answer;
+        await this.#serial(threadId, () => this.#finish(rpc, threadId, { ...answer, status }, true));
+      }
+      if (!activeTurnId) return;
       const turn = thread.turns.find(t => t.id === activeTurnId);
       if (!turn || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
       if (turn.status !== 'inProgress') {
         // Recovery never drains the delivery queue or guesses which unknown dispatch a turn belongs to.
-        this.#records.finish(threadId, activeTurnId, turn.status);
+        const { status } = turn;
+        await this.#serial(threadId, () => this.#finish(rpc, threadId, { ...turn, status }, true));
         this.#clear(threadId);
         this.#changed();
       } else {
@@ -96,8 +110,31 @@ export class CodexCoordinator {
     }));
   }
 
+  deliveries() {
+    if (!this.#enabledForProjection) return [];
+    return this.#records.list().filter(s => s.followState === 'following').flatMap(s =>
+      s.dispatches.flatMap(d => d.verification && !d.verification.read && d.externalTurnId ? [{
+        kind: 'delivery' as const, taskId: d.dispatchId, title: 'Codex · '+s.title,
+        status: 'succeeded' as const, reviewRequired: false,
+        summary: d.verification.unverifiedGaps.length ? '仍有未核实项' : '核对完成',
+        external: { externalSessionId: s.externalSessionId, turnId: d.externalTurnId, verification: d.verification },
+      }] : []));
+  }
+
+  async acknowledge(id: string, turn: string) {
+    await this.#enabled();
+    const owner = this.#records.list().find(s => s.externalSessionId === id)?.dispatches
+      .find(d => d.externalTurnId === turn && d.verification);
+    if (owner?.verification && !owner.verification.read) {
+      this.#records.updateVerification(owner.dispatchId, { ...owner.verification, read: true });
+      this.#changed();
+    }
+  }
+
   async disconnect() {
+    this.#enabledForProjection = false;
     this.#generation++;
+    this.#items.clear();
     this.#pending.clear();
     this.#seenRequests.clear();
     this.#changed();
@@ -107,7 +144,7 @@ export class CodexCoordinator {
     await rpc?.close();
   }
 
-  #observe(data: Exclude<z.infer<typeof eventSchema>, { method: 'turn/completed' }>) {
+  #observe(data: Exclude<z.infer<typeof eventSchema>, { method: 'turn/completed' | 'item/completed' }>) {
     const thread = data.params.threadId;
     const session = this.#records.observing(thread);
     if (!session?.activeTurnId || ('turnId' in data.params && data.params.turnId !== undefined && data.params.turnId !== session.activeTurnId)) return;
@@ -160,6 +197,71 @@ export class CodexCoordinator {
     this.#changed();
   }
 
+  #items = new Map<string, unknown[]>();
+
+  async #finish(rpc: CodexConnection, threadId: string, turn: {
+    id: string; status: 'completed' | 'failed' | 'interrupted'; items?: unknown[]; itemsView?: string;
+  }, recovery = false) {
+    const session = this.#records.list().find(s => s.externalThreadId === threadId && s.followState === 'following');
+    if (!session || this.#connection !== rpc) return;
+    const { dispatches, activeTurnId } = session;
+    const answer = dispatches.find(d => d.kind === 'evidence_followup' && d.externalTurnId === turn.id && d.receiptState === 'accepted');
+    if (!answer && activeTurnId !== turn.id) return;
+    const items = answer ? [] : this.#items.get(threadId) ?? [];
+    if (!answer) this.#items.delete(threadId);
+    items.push(...turn.items ?? []);
+    if (!recovery && turn.status === 'completed' && ((answer && !turn.items?.length) || (turn.items && !items.length) || turn.itemsView === 'notLoaded' || turn.itemsView === 'summary')) {
+      const read = readSchema.safeParse(await rpc.request('thread/read', { threadId, includeTurns: true }).catch(() => null));
+      if (read.success && read.data.thread.id === threadId) {
+        items.push(...read.data.thread.turns.find(t => t.id === turn.id)?.items ?? []);
+      }
+    }
+    if (this.#connection !== rpc) return;
+    if (answer) {
+      const owner = this.#records.list().find(s => s.externalSessionId === session.externalSessionId && s.followState === 'following')
+        ?.dispatches.find(d => d.verification?.followupId === answer.dispatchId);
+      if (owner?.verification) {
+        const v = owner.verification;
+        v.reportedItems.push(...collectEvidence(items).reportedItems);
+        this.#records.updateVerification(owner.dispatchId, v);
+      }
+      this.#records.receipt(answer.dispatchId, turn.status === 'completed' ? 'completed' : 'failed', 'started', turn.id);
+      this.#changed();
+      return activeTurnId ? undefined : null;
+    }
+    const owner = dispatches.find(d => d.externalTurnId === turn.id && d.kind !== 'evidence_followup' && d.receiptState === 'running');
+    if (!owner || dispatches.some(d => d.externalTurnId === turn.id && d.verification)
+        || turn.status !== 'completed' || session.lastVerifiedTurnId === turn.id || session.lastNotifiedTurnId === turn.id)
+      return this.#records.finish(threadId, turn.id, turn.status);
+    const verification = await verifyTurn(this.#port, session.projectPath, items, dispatches, turn.id);
+    if (this.#connection !== rpc || this.#records.observing(threadId)?.activeTurnId !== turn.id) return;
+    let followup: ExternalDispatch | undefined;
+    // A bare completion has no execution records to ask about. Never displace a queued user turn.
+    const mayAsk = !verification.requirements.some(text => /(?:不要|不许|禁止|别|无需|不得)(?:再|自动)?追问/.test(text));
+    if (!recovery && mayAsk && items.length && verification.unverifiedGaps.length && !verification.pendingNextTurnSupplements.length) {
+      await this.#enabled();
+      if (this.#connection !== rpc || this.#records.observing(threadId)?.activeTurnId !== turn.id) return;
+      verification.followupId = randomUUID();
+      followup = {
+        dispatchId: verification.followupId, homeRunId: owner.homeRunId, externalSessionId: session.externalSessionId,
+        kind: 'evidence_followup', createdAt: new Date().toISOString(), deliveryMode: 'started', receiptState: 'unknown', externalTurnId: null,
+        userRawText: '仅根据上一轮已有执行记录回答，禁止修改代码、使用工具、执行命令或补跑测试。缺失请说无记录。'+verification.unverifiedGaps.join('、'),
+      };
+    }
+    const next = this.#records.finish(threadId, turn.id, turn.status, { dispatchId: owner.dispatchId, verification, followup });
+    if (next === undefined || !followup) return next;
+    this.#clear(threadId);
+    this.#changed();
+    const response = await rpc.request('turn/start', { threadId, approvalPolicy: 'never',
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+      input: [{ type: 'text', text: followup.userRawText, text_elements: [] }],
+    }).catch(() => null);
+    const accepted = z.object({ turn: z.object({ id: z.string().min(1) }) }).safeParse(response);
+    if (accepted.success && this.#connection === rpc && accepted.data.turn.id !== turn.id)
+      this.#records.receipt(followup.dispatchId, 'accepted', 'started', accepted.data.turn.id);
+    return undefined;
+  }
+
   #connect() {
     if (!this.#port.connect) throw new UserError('Codex 服务不可用。', 503);
     if (this.#connection) return this.#connection;
@@ -170,6 +272,15 @@ export class CodexCoordinator {
       const data = event.data;
       void this.#serial(threadId, async () => {
         if (this.#connection !== rpc) return;
+        if (data.method === 'item/completed') {
+          const item = evidence.safeParse(data.params.item).data;
+          if (item && this.#records.observing(threadId)?.activeTurnId === data.params.turnId) {
+            const items = this.#items.get(threadId) ?? [];
+            items.push(item);
+            this.#items.set(threadId, items);
+          }
+          return;
+        }
         if (data.method !== 'turn/completed') {
           this.#observe(data);
           return;
@@ -183,7 +294,7 @@ export class CodexCoordinator {
           }
           return;
         }
-        const next = this.#records.finish(threadId, turn.id, turn.status);
+        const next = await this.#finish(rpc, threadId, turn);
         if (next === undefined) return;
         this.#clear(threadId);
         this.#changed();
@@ -193,6 +304,7 @@ export class CodexCoordinator {
     }, () => {
       if (this.#connection === rpc) {
         this.#connection = undefined;
+        this.#items.clear();
         this.#pending.clear();
         this.#seenRequests.clear();
         this.#changed();

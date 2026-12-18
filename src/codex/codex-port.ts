@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { access, readFile } from 'node:fs/promises';
+import { SEATBELT_BINARY, sandboxStringLiteral } from '../local/seatbelt-profile.ts';
+import { access, readFile, realpath, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { CodexEnvironment } from './codex-contract.ts';
@@ -14,6 +15,7 @@ export interface CodexConnection {
 }
 
 export interface CodexPort {
+  inspectProjectReadOnly?(projectPath: string): Promise<{ changedFiles: string[]; interfaceUnchanged: boolean } | null>;
   knownProjects?(port?: number): Promise<{ paths: string[]; listeners: string[] }>;
   connect?(onEvent: (message: unknown) => void, onDisconnect: () => void): CodexConnection;
   openDesktop?(url: string): Promise<void>;
@@ -27,6 +29,32 @@ export function createCodexPort(): CodexPort {
     env: { ...process.env, PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin',
           '/Applications/Codex.app/Contents/Resources'].filter(Boolean).join(':') } };
   return {
+    async inspectProjectReadOnly(projectPath) {
+      // Only canonical repository roots. A .git pointer can redirect reads outside the grant.
+      if (!projectPath.startsWith('/') || projectPath === '/' || await realpath(projectPath) !== projectPath ||
+          !(await lstat(projectPath+'/.git')).isDirectory()) throw new Error('项目目录不在只读核查范围内');
+      const profile = `(version 1)(allow default)(deny file-write* process-fork network*)
+        (allow file-write-data (literal "/dev/null"))(deny file-read-data)(allow file-read-data (literal "/") (subpath "/usr") (subpath "/System/Library")
+          (subpath "/Library/Developer") (literal "/dev/null") (subpath ${sandboxStringLiteral(projectPath)}))`;
+      const git = async (...args: string[]) => {
+        const { stdout } = await run(SEATBELT_BINARY, ['-p', profile, '/Library/Developer/CommandLineTools/usr/bin/git',
+          '--no-optional-locks', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+          '-c', 'core.worktree='+projectPath, ...args], {
+          cwd: projectPath, timeout: 4000, maxBuffer: 512 * 1024,
+          env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
+            GIT_DIR: projectPath+'/.git', GIT_WORK_TREE: projectPath, GIT_NO_LAZY_FETCH: '1' },
+        });
+        return stdout.split('\0').filter(Boolean);
+      };
+      const tracked = await git('ls-files', '-z', '--');
+      const changedFiles = await git('diff', '--no-ext-diff', '--no-textconv', '--no-renames',
+        '--ignore-submodules=all', '--name-only', '-z', 'HEAD', '--');
+      changedFiles.push(...await git('ls-files', '--others', '--exclude-standard', '-z', '--'));
+      // Only attest to a named interface file set when the entire diff is presentation-only.
+      const interfaceUnchanged = tracked.some(file => /(^|\/)(api|interfaces?|openapi)([./]|$)/i.test(file))
+        && changedFiles.length > 0 && changedFiles.every(file => /\.(css|scss|less)$/i.test(file));
+      return { changedFiles, interfaceUnchanged };
+    },
     async knownProjects(port) {
       const config = await readFile((process.env.CODEX_HOME || homedir() + '/.codex') + '/config.toml', 'utf8')
         .catch(() => '');

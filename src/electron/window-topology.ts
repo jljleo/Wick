@@ -211,6 +211,7 @@ export const WINDOW_STATE_FILE = 'window-state.json';
 
 /** Content the host feeds from the workspace + proactivity store; island flags stay controller-owned. */
 export type IslandProjectionContent = {
+  externalDeliveries?: IslandProjectorInput['externalDeliveries'];
   tasks: readonly IslandTaskSnapshot[];
   pendingInterventions?: readonly IslandPendingIntervention[];
   activeOffers?: readonly OfferRecord[];
@@ -568,6 +569,7 @@ export class DualWindowController {
     const activeIds = new Set(input.tasks.filter(task => !task.archivedAt).map(task => task.id));
     this.content = {
       tasks: [...input.tasks],
+      externalDeliveries: input.externalDeliveries,
       pendingInterventions: input.pendingInterventions ? [...input.pendingInterventions] : undefined,
       activeOffers: input.activeOffers ? [...input.activeOffers] : [],
       dueCommitments: input.dueCommitments ? [...input.dueCommitments] : [],
