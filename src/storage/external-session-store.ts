@@ -91,6 +91,17 @@ export class ExternalSessionRecords {
     });
   }
 
+  observing(thread: string) {
+    return this.#db.prepare(sessionQuery+" WHERE provider='codex' AND external_thread_id=? AND follow_state='following' AND active_turn_id IS NOT NULL")
+      .get(thread) as Omit<ExternalSession, 'dispatches'> | undefined;
+  }
+
+  progress(thread: string, turn: string, status: 'running' | 'waiting_external') {
+    return this.#db.prepare(`UPDATE external_sessions SET last_known_status=?,updated_at=?
+      WHERE provider='codex' AND external_thread_id=? AND active_turn_id=? AND follow_state='following' AND last_known_status<>?`)
+      .run(status,nowIso(),thread,turn,status).changes;
+  }
+
   finish(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted') {
     return runTransaction(this.#db, () => {
       const now = nowIso();

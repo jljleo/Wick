@@ -105,6 +105,7 @@ export const IPC_MANIFEST = {
   cognitionApplyAction: { channel: 'cognition:apply-action', packArgs: 'single', syncScope: 'workspace' },
   cognitionUpdateSettings: { channel: 'cognition:update-settings', packArgs: 'single' },
   cognitionTriggerDream: { channel: 'cognition:trigger-dream', packArgs: 'none', syncScope: 'workspace' },
+  externalSessionsRespondApproval: { channel: 'external-sessions:approval', packArgs: 'single', syncScope: 'workspace' },
   externalSessionsList: { channel: 'external-sessions:list', packArgs: 'none' },
   externalSessionsOpenNative: { channel: 'external-sessions:open-native', packArgs: 'single' },
   externalSessionsSetFollow: { channel: 'external-sessions:set-follow', packArgs: 'single', syncScope: 'workspace' },

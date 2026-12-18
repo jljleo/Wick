@@ -19,7 +19,7 @@ import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
 import type { ExternalSession } from '../../storage/external-session-contract.ts';
 import { HomeTaskRefCard, ExternalReceiptCard } from './HomeTaskRefCard.tsx';
-import { InterventionPanel } from './InterventionPanel.tsx';
+import { ExternalIntervention, InterventionPanel } from './InterventionPanel.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
 
@@ -111,7 +111,7 @@ export function PermanentChatView({
   // A blocked task can also be unread. Keep each decision, suppress only its duplicate delivery.
   const blockedIds = new Set(queue?.approvals.map(item => item.taskId));
   const brief = queue ? [
-    ...queue.approvals.filter(item => activeIds.has(item.taskId)),
+    ...queue.approvals.filter(item => item.external || activeIds.has(item.taskId)),
     ...queue.deliveries.filter(item => activeIds.has(item.taskId) && !blockedIds.has(item.taskId)),
   ] : [];
   const [external, setExternal] = useState<ExternalSession[]>([]);
@@ -252,7 +252,9 @@ export function PermanentChatView({
                 工作简报
                 <span className="text-[14px] font-normal text-[var(--text-muted)]">{brief.length} 项待看</span>
               </h2>
-              {brief.map(item => (
+              {brief.map(item => item.kind === 'approval' && item.external ? (
+                <ExternalIntervention key={item.interventionKey} card={item} />
+              ) : (
                 <button
                   key={item.kind === 'approval' ? item.interventionKey : item.taskId}
                   type="button"

@@ -44,6 +44,7 @@ export type IslandTaskSnapshot = Pick<
 >;
 
 export type IslandPendingIntervention = {
+  external?: 'open' | 'approval';
   taskId: string;
   title: string;
   summary: string;
@@ -77,6 +78,7 @@ export type ProjectedOfferCard = {
 
 export type IslandApprovalCard = {
   kind: 'approval';
+  external?: IslandPendingIntervention['external'];
   taskId: string;
   title: string;
   summary: string;
@@ -388,7 +390,9 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     ? input.pendingInterventions
     : mergeIslandPendingInterventions({ tasks: workTasks, liveInterventions: [] });
   const approvals: IslandApprovalCard[] = [...pending].sort(comparePendingInterventions)
-    .map(({ taskId, title, summary, interventionKey }) => ({ kind: 'approval', taskId, title, summary, interventionKey }));
+    .map(({ taskId, title, summary, interventionKey, external }) => ({
+      kind: 'approval', taskId, title, summary, interventionKey, ...(external ? { external } : {}),
+    }));
 
   const mergedOfferIds = new Set(deliveries.flatMap(card => card.mergedOffer ? [card.mergedOffer.offerId] : []));
   const unmergedOffers = projectedOffers.filter(offer => !mergedOfferIds.has(offer.offerId));

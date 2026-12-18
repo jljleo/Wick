@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { eventSchema, readSchema, threadId } from './codex-observer.ts';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
 import type { ExternalDispatch, ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
@@ -10,10 +11,6 @@ type DispatchText = Pick<ExternalDispatch, 'dispatchId' | 'homeRunId' | 'userRaw
 type DispatchInput = DispatchText & {
   input?: Array<{ type: 'text'; text: string; text_elements: [] } | { type: 'image'; url: string } | { type: 'localImage'; path: string }>;
 };
-const threadId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/);
-const terminal = z.object({ method: z.literal('turn/completed'), params: z.object({
-  threadId, turn: z.object({ id: z.string().min(1), status: z.enum(['completed','failed','interrupted']) }),
-}) });
 
 export class CodexCoordinator {
   #port: CodexPort;
@@ -51,23 +48,133 @@ export class CodexCoordinator {
     return this.#records.list();
   }
 
+  #seenRequests = new Map<string, Set<string | number>>();
+  #pending = new Map<string, {
+    thread: string; requestId?: string | number; taskId: string; title: string; summary: string;
+    external: 'open' | 'approval';
+  }>();
+
+  pending() {
+    return [...this.#pending].map(([interventionKey, { taskId, title, summary, external }]) =>
+      ({ interventionKey, taskId, title, summary, external }));
+  }
+
+  async respondApproval(key: string, approved: boolean) {
+    await this.#enabled();
+    const card = this.#pending.get(key);
+    if (!this.#connection || card?.external !== 'approval' || card.requestId === undefined) throw new UserError('Codex 审批已失效。', 409);
+    this.#pending.delete(key);
+    try { this.#connection.respondApproval(card.requestId, { decision: approved ? 'accept' : 'decline' }); }
+    finally { this.#changed(); }
+  }
+
+  #clear(thread: string) {
+    this.#seenRequests.delete(thread);
+    for (const [key, card] of this.#pending) if (card.thread === thread) this.#pending.delete(key);
+  }
+
+  async recover() {
+    await this.#enabled();
+    const following = this.#records.list().filter(session => session.followState === 'following');
+    if (!following.length) return;
+    const rpc = this.#connect();
+    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId }) => {
+      const result = await rpc.request('thread/read', { threadId, includeTurns: true });
+      const { thread } = readSchema.parse(result);
+      if (this.#connection !== rpc || thread.id !== threadId || !activeTurnId) return;
+      const turn = thread.turns.find(t => t.id === activeTurnId);
+      if (!turn || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
+      if (turn.status !== 'inProgress') {
+        // Recovery never drains the delivery queue or guesses which unknown dispatch a turn belongs to.
+        this.#records.finish(threadId, activeTurnId, turn.status);
+        this.#clear(threadId);
+        this.#changed();
+      } else {
+        const status = eventSchema.safeParse({ method: 'thread/status/changed', params: { threadId, status: thread.status } });
+        if (status.success && status.data.method === 'thread/status/changed') this.#observe(status.data);
+      }
+    }));
+  }
+
   async disconnect() {
     this.#generation++;
+    this.#pending.clear();
+    this.#seenRequests.clear();
+    this.#changed();
     this.#releaseAtEnd.clear();
     const rpc = this.#connection;
     this.#connection = undefined;
     await rpc?.close();
   }
 
+  #observe(data: Exclude<z.infer<typeof eventSchema>, { method: 'turn/completed' }>) {
+    const thread = data.params.threadId;
+    const session = this.#records.observing(thread);
+    if (!session?.activeTurnId || ('turnId' in data.params && data.params.turnId !== undefined && data.params.turnId !== session.activeTurnId)) return;
+    const cards = [...this.#pending].filter(([, card]) => card.thread === thread);
+    if ('id' in data || data.method === 'serverRequest/resolved') {
+      const seen = this.#seenRequests.get(thread) ?? new Set<string | number>();
+      if ('id' in data && seen.has(data.id)) return;
+      seen.add('id' in data ? data.id : data.params.requestId);
+      this.#seenRequests.set(thread, seen);
+    }
+    if (data.method === 'serverRequest/resolved') {
+      for (const [key, card] of cards) {
+        if (card.requestId !== data.params.requestId) continue;
+        this.#pending.delete(key);
+        if (card.external === 'open') this.#records.progress(thread, session.activeTurnId, 'running');
+      }
+      this.#changed();
+      return;
+    }
+    const base = { thread, taskId: session.externalSessionId, title: 'Codex · '+session.title };
+    let summary = '';
+    if (data.method === 'item/commandExecution/requestApproval') {
+      const { command, cwd, reason, kind, networkApprovalContext: network } = data.params;
+      if (command?.trim() || network) summary = [
+        kind === 'writeStdin' && '写入终端', command, cwd, network && network.protocol+'://'+network.host, reason,
+      ].filter(Boolean).join(' · ');
+    } else if (data.method === 'item/fileChange/requestApproval') {
+      summary = ['修改文件', data.params.grantRoot, data.params.reason].filter(Boolean).join(' · ');
+    }
+    if (summary && 'id' in data) {
+      for (const [key, card] of cards) if (card.external === 'open') this.#pending.delete(key);
+      this.#pending.set(randomUUID(), { ...base, requestId: data.id, summary, external: 'approval' });
+      this.#records.progress(thread, session.activeTurnId, 'running');
+    } else {
+      const waiting = data.method !== 'thread/status/changed' || data.params.status.activeFlags.length > 0;
+      if (waiting && cards.length) {
+        if ('id' in data) {
+          const open = cards.find(([, card]) => card.external === 'open')?.[1];
+          if (open) open.requestId = data.id;
+        }
+        return;
+      }
+      if (!waiting && !cards.length && session.lastKnownStatus === 'running') return;
+      for (const [key] of cards) this.#pending.delete(key);
+      this.#records.progress(thread, session.activeTurnId, waiting ? 'waiting_external' : 'running');
+      if (waiting) this.#pending.set(randomUUID(), {
+        ...base, summary: 'Codex 正在等待确认', external: 'open', requestId: 'id' in data ? data.id : undefined,
+      });
+    }
+    this.#changed();
+  }
+
   #connect() {
     if (!this.#port.connect) throw new UserError('Codex 服务不可用。', 503);
     if (this.#connection) return this.#connection;
     const rpc = this.#port.connect(message => {
-      const event = terminal.safeParse(message);
+      const event = eventSchema.safeParse(message);
       if (!event.success) return;
-      const { threadId, turn } = event.data.params;
+      const { threadId } = event.data.params;
+      const data = event.data;
       void this.#serial(threadId, async () => {
         if (this.#connection !== rpc) return;
+        if (data.method !== 'turn/completed') {
+          this.#observe(data);
+          return;
+        }
+        const { turn } = data.params;
         if (this.#releaseAtEnd.has(threadId)) {
           const active = this.#releaseAtEnd.get(threadId);
           if (!active || active === turn.id) {
@@ -78,6 +185,7 @@ export class CodexCoordinator {
         }
         const next = this.#records.finish(threadId, turn.id, turn.status);
         if (next === undefined) return;
+        this.#clear(threadId);
         this.#changed();
         if (next) await this.#deliver(rpc, threadId, next);
         else await rpc.request('thread/unsubscribe', { threadId });
@@ -85,6 +193,9 @@ export class CodexCoordinator {
     }, () => {
       if (this.#connection === rpc) {
         this.#connection = undefined;
+        this.#pending.clear();
+        this.#seenRequests.clear();
+        this.#changed();
         this.#releaseAtEnd.clear();
       }
     });
@@ -175,6 +286,7 @@ export class CodexCoordinator {
     await this.#enabled();
     const session = this.#records.get(id);
     this.#records.follow(id,state);
+    if (state === 'stopped') this.#clear(session.externalThreadId);
     // With unload delay zero, unsubscribing mid-turn interrupts Codex 0.179.0.
     if (state === 'stopped' && this.#connection && (session.activeTurnId || session.lastKnownStatus === 'idle')) {
       this.#releaseAtEnd.set(session.externalThreadId, session.activeTurnId);
