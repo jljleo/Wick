@@ -52,7 +52,10 @@ export class ExternalSessionRecords {
     for (const session of sessions) all.set(session.externalSessionId, { ...session, dispatches: [] });
     for (const { snapshot, ...d } of this.#db.prepare(dispatchColumns+', verification_json AS snapshot FROM external_dispatches ORDER BY rowid')
       .all() as unknown as (ExternalDispatch & { snapshot: string | null })[]) {
-      if (snapshot) d.verification = verificationSchema.parse(JSON.parse(snapshot));
+      if (snapshot !== null) {
+        try { d.verification = verificationSchema.parse(JSON.parse(snapshot)); }
+        catch { continue; } // dispatch(id) still reserves the idempotency key.
+      }
       all.get(d.externalSessionId)!.dispatches.push(d);
     }
     return [...all.values()];
@@ -107,7 +110,20 @@ export class ExternalSessionRecords {
 
   updateVerification(id: string, verification: Verification) {
     this.#db.prepare('UPDATE external_dispatches SET verification_json=?,updated_at=? WHERE id=?')
-      .run(JSON.stringify(verification),nowIso(),id);
+      .run(JSON.stringify(verificationSchema.parse(verification)),nowIso(),id);
+  }
+
+  finalizeFollowup(owner: ExternalDispatch, reports?: string[]) {
+    const v = owner.verification;
+    if (!v?.pendingFollowup || !v.followupId || !owner.externalTurnId) return;
+    const { pendingFollowup, ...final } = v;
+    runTransaction(this.#db, () => {
+      this.updateVerification(owner.dispatchId, { ...final, reportedItems: [...v.reportedItems, ...reports ?? []] });
+      this.#db.prepare("UPDATE external_dispatches SET receipt_state=?,updated_at=? WHERE id=? AND receipt_state='accepted'")
+        .run(reports ? 'completed' : 'failed', nowIso(), v.followupId!);
+      this.#db.prepare('UPDATE external_sessions SET last_verified_turn_id=?,last_notified_turn_id=? WHERE id=?')
+        .run(owner.externalTurnId, owner.externalTurnId, owner.externalSessionId);
+    });
   }
 
   finish(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted',
@@ -120,7 +136,7 @@ export class ExternalSessionRecords {
       if (result) {
         this.updateVerification(result.dispatchId, result.verification);
         if (result.followup) this.record(result.followup);
-        this.#db.prepare('UPDATE external_sessions SET last_verified_turn_id=?,last_notified_turn_id=? WHERE id=?')
+        else this.#db.prepare('UPDATE external_sessions SET last_verified_turn_id=?,last_notified_turn_id=? WHERE id=?')
           .run(turn,turn,session.id!);
       }
       this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,updated_at=?

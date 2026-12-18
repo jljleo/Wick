@@ -715,7 +715,7 @@ export class HostApp {
     this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
     // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
     await this.#skills.refresh();
-    const codexPort = (this.#options.createCodexPort ?? createCodexPort)();
+    const codexPort = this.#options.createCodexPort?.() ?? createCodexPort(this.#local);
     this.#externalAgents = new ExternalAgents(dataDirectory, codexPort);
     this.externalSessions = new CodexCoordinator(codexPort, this.#externalAgents, this.#store.externalSessions,
       () => this.syncWorkspace(true));
@@ -1434,6 +1434,7 @@ export class HostApp {
     });
     this.#companion.setIslandContent({
       tasks: tasks as IslandTaskSnapshot[],
+      externalReceipts: this.externalSessions.receipts(),
       externalDeliveries: this.externalSessions.deliveries(),
       pendingInterventions,
       activeOffers,

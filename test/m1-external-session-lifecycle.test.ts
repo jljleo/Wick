@@ -156,3 +156,21 @@ test('空闲释放订阅，再次补充续接原线程，不另建会话', async
   assert.equal(next.externalTurnId, 'turn-2');
   assert.deepEqual(h.calls, ['thread/start', 'turn/start', 'thread/unsubscribe', 'thread/resume', 'turn/start']);
 });
+
+test('损坏快照逐行跳过，保留投递幂等键，非法写入失败', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ExternalSessionRecords, EXTERNAL_SCHEMA } = await import('../src/storage/external-session-store.ts');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(EXTERNAL_SCHEMA);
+  const records = new ExternalSessionRecords(db);
+  records.register('s','thread','/demo','demo');
+  for (const id of ['bad','invalid','old']) records.record({
+    dispatchId: id, externalSessionId: 's', homeRunId: id, userRawText: id, createdAt: new Date().toISOString(),
+    kind: 'initial', deliveryMode: 'started', receiptState: 'unknown', externalTurnId: null,
+  });
+  db.exec("UPDATE external_dispatches SET verification_json=CASE id WHEN 'bad' THEN '{' WHEN 'invalid' THEN '{}' END");
+  assert.deepEqual(records.list()[0]!.dispatches.map(d => d.dispatchId), ['old']);
+  assert.equal(records.dispatch('bad')?.receiptState, 'unknown');
+  assert.throws(() => records.updateVerification('old', {} as never));
+});

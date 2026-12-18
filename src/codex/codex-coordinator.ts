@@ -8,7 +8,7 @@ import type { ExternalSessionRecords } from '../storage/external-session-store.t
 import type { CodexConnection, CodexPort } from './codex-port.ts';
 import type { ExternalAgents } from './codex-settings.ts';
 
-type DispatchText = Pick<ExternalDispatch, 'dispatchId' | 'homeRunId' | 'userRawText'>;
+type DispatchText = Pick<ExternalDispatch, 'dispatchId' | 'homeRunId' | 'userRawText'> & { signal?: AbortSignal };
 type DispatchInput = DispatchText & {
   input?: Array<{ type: 'text'; text: string; text_elements: [] } | { type: 'image'; url: string } | { type: 'localImage'; path: string }>;
 };
@@ -77,23 +77,37 @@ export class CodexCoordinator {
     for (const [key, card] of this.#pending) if (card.thread === thread) this.#pending.delete(key);
   }
 
+  #forks = new Map<string, { parent: string; owner: ExternalDispatch; timer: NodeJS.Timeout; turn?: string }>();
+
+  #settle(fork: string, reports?: string[]) {
+    const pending = this.#forks.get(fork);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.#forks.delete(fork);
+    this.#records.finalizeFollowup(pending.owner, reports);
+    void this.#connection?.request('thread/unsubscribe', { threadId: fork }).catch(() => {});
+    this.#changed();
+  }
+
+  #finalizeInterrupted() {
+    const sessions = this.#records.list();
+    // Ephemeral forks do not survive process exit. Publish the saved gaps without resending.
+    for (const session of sessions) for (const owner of session.dispatches) {
+      if (owner.verification?.pendingFollowup) this.#records.finalizeFollowup(owner);
+    }
+    return sessions;
+  }
+
   async recover() {
     await this.#enabled();
-    const following = this.#records.list().filter(session => session.followState === 'following');
+    const following = this.#finalizeInterrupted().filter(session => session.followState === 'following');
     if (!following.length) return;
     this.#changed();
     const rpc = this.#connect();
-    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId, dispatches }) => {
+    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId }) => {
       const result = await rpc.request('thread/read', { threadId, includeTurns: true });
       const { thread } = readSchema.parse(result);
       if (this.#connection !== rpc || thread.id !== threadId) return;
-      for (const d of dispatches) {
-        if (d.kind !== 'evidence_followup' || d.receiptState !== 'accepted') continue;
-        const answer = thread.turns.find(t => t.id === d.externalTurnId);
-        if (!answer || answer.status === 'inProgress') continue;
-        const { status } = answer;
-        await this.#serial(threadId, () => this.#finish(rpc, threadId, { ...answer, status }, true));
-      }
       if (!activeTurnId) return;
       const turn = thread.turns.find(t => t.id === activeTurnId);
       if (!turn || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
@@ -110,10 +124,19 @@ export class CodexCoordinator {
     }));
   }
 
+  receipts() {
+    if (!this.#enabledForProjection) return [];
+    return this.#records.list().filter(s => s.followState === 'following').flatMap(s =>
+      s.dispatches.filter(d => d.kind !== 'evidence_followup' && ['running','queued','unknown'].includes(d.receiptState))
+        .map(({ dispatchId, externalSessionId, deliveryMode, receiptState, userRawText }) => ({
+          executor: 'Codex' as const, projectPath: s.projectPath, dispatchId, externalSessionId, deliveryMode, receiptState, userRawText,
+        })));
+  }
+
   deliveries() {
     if (!this.#enabledForProjection) return [];
     return this.#records.list().filter(s => s.followState === 'following').flatMap(s =>
-      s.dispatches.flatMap(d => d.verification && !d.verification.read && d.externalTurnId ? [{
+      s.dispatches.flatMap(d => d.verification && !d.verification.pendingFollowup && !d.verification.read && d.externalTurnId ? [{
         kind: 'delivery' as const, taskId: d.dispatchId, title: 'Codex · '+s.title,
         status: 'succeeded' as const, reviewRequired: false,
         summary: d.verification.unverifiedGaps.length ? '仍有未核实项' : '核对完成',
@@ -125,7 +148,7 @@ export class CodexCoordinator {
     await this.#enabled();
     const owner = this.#records.list().find(s => s.externalSessionId === id)?.dispatches
       .find(d => d.externalTurnId === turn && d.verification);
-    if (owner?.verification && !owner.verification.read) {
+    if (owner?.verification && !owner.verification.pendingFollowup && !owner.verification.read) {
       this.#records.updateVerification(owner.dispatchId, { ...owner.verification, read: true });
       this.#changed();
     }
@@ -134,6 +157,8 @@ export class CodexCoordinator {
   async disconnect() {
     this.#enabledForProjection = false;
     this.#generation++;
+    for (const fork of this.#forks.keys()) this.#settle(fork);
+    this.#finalizeInterrupted();
     this.#items.clear();
     this.#pending.clear();
     this.#seenRequests.clear();
@@ -171,7 +196,7 @@ export class CodexCoordinator {
       if (command?.trim() || network) summary = [
         kind === 'writeStdin' && '写入终端', command, cwd, network && network.protocol+'://'+network.host, reason,
       ].filter(Boolean).join(' · ');
-    } else if (data.method === 'item/fileChange/requestApproval') {
+    } else if (data.method === 'item/fileChange/requestApproval' && data.params.grantRoot?.trim().startsWith('/')) {
       summary = ['修改文件', data.params.grantRoot, data.params.reason].filter(Boolean).join(' · ');
     }
     if (summary && 'id' in data) {
@@ -188,7 +213,7 @@ export class CodexCoordinator {
         return;
       }
       if (!waiting && !cards.length && session.lastKnownStatus === 'running') return;
-      for (const [key] of cards) this.#pending.delete(key);
+      for (const [key, card] of cards) if (card.requestId === undefined) this.#pending.delete(key);
       this.#records.progress(thread, session.activeTurnId, waiting ? 'waiting_external' : 'running');
       if (waiting) this.#pending.set(randomUUID(), {
         ...base, summary: 'Codex 正在等待确认', external: 'open', requestId: 'id' in data ? data.id : undefined,
@@ -205,30 +230,17 @@ export class CodexCoordinator {
     const session = this.#records.list().find(s => s.externalThreadId === threadId && s.followState === 'following');
     if (!session || this.#connection !== rpc) return;
     const { dispatches, activeTurnId } = session;
-    const answer = dispatches.find(d => d.kind === 'evidence_followup' && d.externalTurnId === turn.id && d.receiptState === 'accepted');
-    if (!answer && activeTurnId !== turn.id) return;
-    const items = answer ? [] : this.#items.get(threadId) ?? [];
-    if (!answer) this.#items.delete(threadId);
+    if (activeTurnId !== turn.id) return;
+    const items = this.#items.get(threadId) ?? [];
+    this.#items.delete(threadId);
     items.push(...turn.items ?? []);
-    if (!recovery && turn.status === 'completed' && ((answer && !turn.items?.length) || (turn.items && !items.length) || turn.itemsView === 'notLoaded' || turn.itemsView === 'summary')) {
+    if (!recovery && turn.status === 'completed' && ((turn.items && !items.length) || turn.itemsView === 'notLoaded' || turn.itemsView === 'summary')) {
       const read = readSchema.safeParse(await rpc.request('thread/read', { threadId, includeTurns: true }).catch(() => null));
       if (read.success && read.data.thread.id === threadId) {
         items.push(...read.data.thread.turns.find(t => t.id === turn.id)?.items ?? []);
       }
     }
     if (this.#connection !== rpc) return;
-    if (answer) {
-      const owner = this.#records.list().find(s => s.externalSessionId === session.externalSessionId && s.followState === 'following')
-        ?.dispatches.find(d => d.verification?.followupId === answer.dispatchId);
-      if (owner?.verification) {
-        const v = owner.verification;
-        v.reportedItems.push(...collectEvidence(items).reportedItems);
-        this.#records.updateVerification(owner.dispatchId, v);
-      }
-      this.#records.receipt(answer.dispatchId, turn.status === 'completed' ? 'completed' : 'failed', 'started', turn.id);
-      this.#changed();
-      return activeTurnId ? undefined : null;
-    }
     const owner = dispatches.find(d => d.externalTurnId === turn.id && d.kind !== 'evidence_followup' && d.receiptState === 'running');
     if (!owner || dispatches.some(d => d.externalTurnId === turn.id && d.verification)
         || turn.status !== 'completed' || session.lastVerifiedTurnId === turn.id || session.lastNotifiedTurnId === turn.id)
@@ -241,6 +253,7 @@ export class CodexCoordinator {
     if (!recovery && mayAsk && items.length && verification.unverifiedGaps.length && !verification.pendingNextTurnSupplements.length) {
       await this.#enabled();
       if (this.#connection !== rpc || this.#records.observing(threadId)?.activeTurnId !== turn.id) return;
+      verification.pendingFollowup = true;
       verification.followupId = randomUUID();
       followup = {
         dispatchId: verification.followupId, homeRunId: owner.homeRunId, externalSessionId: session.externalSessionId,
@@ -252,14 +265,34 @@ export class CodexCoordinator {
     if (next === undefined || !followup) return next;
     this.#clear(threadId);
     this.#changed();
-    const response = await rpc.request('turn/start', { threadId, approvalPolicy: 'never',
+    // Both overrides persist on Codex threads. Never apply them to the user's thread.
+    const forked = await rpc.request('thread/fork', {
+      threadId, lastTurnId: turn.id, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
+    }).catch(() => null);
+    const fork = z.object({ thread: z.object({ id: z.string().min(1) }) }).safeParse(forked).data?.thread.id;
+    const snapshot = { ...owner, verification };
+    if (!fork || this.#connection !== rpc || this.#forks.has(fork) ||
+        this.#records.list().some(s => s.externalThreadId === fork) ||
+        this.#records.get(session.externalSessionId).followState !== 'following') {
+      if (this.#connection === rpc) {
+        this.#records.finalizeFollowup(snapshot);
+        this.#changed();
+      }
+      return this.#connection === rpc ? next : undefined;
+    }
+    const timer = setTimeout(() => this.#settle(fork), 60000).unref();
+    this.#forks.set(fork, { parent: threadId, owner: snapshot, timer });
+    const response = await rpc.request('turn/start', { threadId: fork, approvalPolicy: 'never',
       sandboxPolicy: { type: 'readOnly', networkAccess: false },
       input: [{ type: 'text', text: followup.userRawText, text_elements: [] }],
     }).catch(() => null);
     const accepted = z.object({ turn: z.object({ id: z.string().min(1) }) }).safeParse(response);
-    if (accepted.success && this.#connection === rpc && accepted.data.turn.id !== turn.id)
-      this.#records.receipt(followup.dispatchId, 'accepted', 'started', accepted.data.turn.id);
-    return undefined;
+    const pending = this.#forks.get(fork);
+    if (pending && accepted.success && this.#connection === rpc) {
+      pending.turn = accepted.data.turn.id;
+      this.#records.receipt(followup.dispatchId, 'accepted', 'started', pending.turn);
+    } else this.#settle(fork);
+    return next;
   }
 
   #connect() {
@@ -270,7 +303,19 @@ export class CodexCoordinator {
       if (!event.success) return;
       const { threadId } = event.data.params;
       const data = event.data;
-      void this.#serial(threadId, async () => {
+      const fork = this.#forks.get(threadId);
+      void this.#serial(fork?.parent ?? threadId, async () => {
+        if (fork) {
+          if (data.method !== 'turn/completed' || fork.turn !== data.params.turn.id || this.#forks.get(threadId) !== fork) return;
+          const { turn } = data.params;
+          let items = turn.items;
+          if (!items?.length && turn.status === 'completed') {
+            const read = readSchema.safeParse(await rpc.request('thread/read', { threadId, includeTurns: true }).catch(() => null));
+            if (read.data?.thread.id === threadId) items = read.data.thread.turns.find(t => t.id === turn.id)?.items;
+          }
+          this.#settle(threadId, turn.status === 'completed' ? collectEvidence(items ?? []).reportedItems : undefined);
+          return;
+        }
         if (this.#connection !== rpc) return;
         if (data.method === 'item/completed') {
           const item = evidence.safeParse(data.params.item).data;
@@ -304,6 +349,8 @@ export class CodexCoordinator {
     }, () => {
       if (this.#connection === rpc) {
         this.#connection = undefined;
+        for (const fork of this.#forks.keys()) this.#settle(fork);
+        this.#finalizeInterrupted();
         this.#items.clear();
         this.#pending.clear();
         this.#seenRequests.clear();
@@ -318,11 +365,13 @@ export class CodexCoordinator {
   start(input: DispatchInput & { projectPath: string; title: string }) {
     return this.#serial('dispatch:' + input.dispatchId, async () => {
       await this.#enabled();
+      input.signal?.throwIfAborted();
       const prior = this.#records.dispatch(input.dispatchId);
       if (prior) return prior;
       if (!input.projectPath.startsWith('/') || /[\x00-\x1f]/.test(input.projectPath)) throw new UserError('项目目录无效。');
       const rpc = this.#connect();
       const result = await rpc.startSession(input.projectPath);
+      input.signal?.throwIfAborted();
       const thread = z.object({ thread: z.object({ id: threadId }) }).parse(result).thread.id;
       if (this.#connection !== rpc) throw new UserError('Codex 连接已关闭。', 403);
       const id = randomUUID();
@@ -337,6 +386,7 @@ export class CodexCoordinator {
     const thread = this.#records.get(id).externalThreadId;
     return this.#serial(thread, async () => {
       await this.#enabled();
+      input.signal?.throwIfAborted();
       const prior = this.#records.dispatch(input.dispatchId);
       if (prior) {
         if (prior.externalSessionId !== id) throw new UserError('交办标识已被其他会话使用。', 409);
@@ -344,6 +394,7 @@ export class CodexCoordinator {
       }
       const session = this.#records.get(id);
       if (session.followState === 'stopped') throw new UserError('已停止跟进。', 409);
+      for (const [fork, pending] of this.#forks) if (pending.parent === thread) this.#settle(fork);
       const rpc = this.#connect();
       if (!session.activeTurnId) {
         const result = await rpc.request('thread/resume', { threadId: thread });
@@ -354,6 +405,7 @@ export class CodexCoordinator {
   }
 
   #send(rpc: CodexConnection, thread: string, id: string, input: DispatchInput, kind: ExternalDispatch['kind'], turn: string | null) {
+    input.signal?.throwIfAborted();
     if (this.#connection !== rpc || this.#records.get(id).followState !== 'following') throw new UserError('会话已断开。', 409);
     const d: ExternalDispatch = {
       dispatchId: input.dispatchId, homeRunId: input.homeRunId, userRawText: input.userRawText,

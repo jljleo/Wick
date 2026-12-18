@@ -10,20 +10,21 @@ const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 async function fixture(profile?: string) {
   let emit!: (event: unknown) => void;
   let drop!: () => void;
-  const calls = { starts: 0, sends: 0, reads: [] as unknown[], decisions: [] as unknown[], abort: false };
+  const calls = { starts: 0, sends: 0, reads: [] as unknown[], decisions: [] as unknown[], abort: false, cancel: undefined as AbortController | undefined };
   const port: CodexPort = {
     async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: true }; },
     connect(event, disconnected) {
       emit = event;
       drop = disconnected;
       return {
-        async startSession() { return { thread: { id: 't'+ ++calls.starts } }; },
+        async startSession() { calls.cancel?.abort(); return { thread: { id: 't'+ ++calls.starts } }; },
         async sendTurn() {
           calls.sends++;
           if (calls.abort) { drop(); throw new Error('disconnect'); }
           return { turn: { id: calls.sends > 2 ? 'next' : 'same' } };
         },
         async request(method, params) {
+          if (method === 'thread/resume') calls.cancel?.abort();
           if (method === 'thread/read') calls.reads.push(params);
           return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'completed' }] } };
         },
@@ -77,6 +78,7 @@ test('托管审批锁定 FIFO，严格 IPC 单次响应，断连撤销', async t
   await h.sessions.start(input());
   const first = await approval(h, 1);
   const second = await approval(h, 2);
+  await h.event("thread/status/changed", { threadId: "t1", status: { type: "active", activeFlags: [] } });
   assert.partialDeepStrictEqual(await h.projection(), { focusCard: { interventionKey: first, summary: 'ls 1' }, overflowCount: 1 });
   const yes = { interventionKey: first, approved: true };
   assert.partialDeepStrictEqual(await h.call('externalSessionsRespondApproval', { ...yes, extra: 1 }), { ok: false });
@@ -136,4 +138,28 @@ test('已决断请求重复到达不复活，服务端撤回与不可代理输�
   await h.event('serverRequest/resolved', { threadId: 't1', requestId: 9 });
   assert.deepEqual((await h.projection()).groupedQueue.approvals, []);
   assert.deepEqual(h.calls.decisions, [[7, { decision: 'decline' }]]);
+});
+
+test('无文件范围时回原会话，不能盲批', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  await h.event('item/fileChange/requestApproval', { threadId: 't1', turnId: 'same', itemId: 'x' }, 7);
+  const card = (await h.projection()).groupedQueue.approvals[0]!;
+  assert.equal(card.external, 'open');
+  await assert.rejects(h.sessions.respondApproval(card.interventionKey, true));
+});
+
+test('等待建会话或恢复期间取消，零投递', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.cancel = new AbortController();
+  await assert.rejects(h.sessions.start({ ...input(), signal: h.calls.cancel.signal }), { name: 'AbortError' });
+  assert.equal(h.calls.sends, 0);
+  h.calls.cancel = undefined;
+  const { externalSessionId } = await h.sessions.start(input());
+  await h.event('turn/completed', { threadId: 't2', turn: { id: 'same', status: 'completed' } });
+  h.calls.cancel = new AbortController();
+  await assert.rejects(h.sessions.supplement({ ...input(), externalSessionId, signal: h.calls.cancel.signal }), { name: 'AbortError' });
+  assert.equal(h.calls.sends, 1);
 });

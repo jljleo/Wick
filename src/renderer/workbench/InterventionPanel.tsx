@@ -1,5 +1,5 @@
 import type { IslandApprovalCard } from '../../electron/island-projector.ts';
-import { useCopyFeedback } from '../hooks/use-copy-feedback.ts';
+import { useNativeSession } from './HomeTaskRefCard.tsx';
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, ShieldCheck, X } from 'reicon-react';
 import type { UserAnswer, UserRequest } from '../../storage/domain.ts';
@@ -489,19 +489,14 @@ export function ExternalIntervention({ card, island = false }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [command, setCommand] = useState('');
-  const feedback = useCopyFeedback();
+  const native = useNativeSession(card.taskId);
   async function act(approved?: boolean) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
       if (approved === undefined) {
-        const result = await getDesktopApi().externalSessionsOpenNative({ externalSessionId: card.taskId });
-        if (result.target === 'manual_command') {
-          setCommand(result.command);
-          setError(result.message);
-        }
+        await native.open();
       } else {
         await getDesktopApi().externalSessionsRespondApproval({ interventionKey: card.interventionKey, approved });
       }
@@ -523,12 +518,7 @@ export function ExternalIntervention({ card, island = false }: {
         {card.external === 'open' ? action('打开原会话') : <>{action('拒绝', false)}{action('批准本次', true)}</>}
       </div>
       {error && <p role="alert">{error}</p>}
-      {command && <>
-        <code className="block select-text break-all">{command}</code>
-        <button type="button" onClick={() => void feedback.copy(command)}>
-          {feedback.status === 'copied' ? '已复制' : feedback.status === 'failed' ? '复制失败' : '复制命令'}
-        </button>
-      </>}
+      {native.fallback}
     </div>
   );
 }

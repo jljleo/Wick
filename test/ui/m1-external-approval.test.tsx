@@ -50,3 +50,15 @@ test('不可代理时双窗仅引导打开原会话', async () => {
   await act(async () => fireEvent.click(buttons[0]!));
   expect(open).toHaveBeenCalledWith({ externalSessionId: 'external-id' });
 });
+
+test('外部打开失败双窗提供同样的复制恢复命令提示', async () => {
+  const { fake } = mount('open');
+  vi.spyOn(fake, 'externalSessionsOpenNative').mockResolvedValue({
+    target: 'manual_command', command: 'codex resume thread', message: '终端被拒绝', projectPath: '/demo', externalThreadId: 'thread',
+  });
+  for (const button of screen.getAllByRole('button', { name: '打开原会话' })) {
+    await act(async () => fireEvent.click(button));
+  }
+  expect(screen.getAllByText('终端被拒绝')).toHaveLength(2);
+  expect(screen.getAllByRole('button', { name: '复制恢复命令' })).toHaveLength(2);
+});

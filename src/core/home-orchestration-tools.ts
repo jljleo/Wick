@@ -80,7 +80,12 @@ export function createHomeOrchestrationTools(
         externalSessionId: Type.Optional(Type.String({ format: 'uuid' })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
         includeArchived: Type.Optional(Type.Boolean()),
-      }, { additionalProperties: false }),
+      }, {
+        additionalProperties: false,
+        if: { required: ['externalAction'] },
+        then: { properties: { limit: false, includeArchived: false } },
+        else: { properties: { externalSessionId: false } },
+      }),
       execute: async (_id, raw, signal) => {
         signal?.throwIfAborted();
         if (typeof raw === 'object' && raw && 'externalAction' in raw) {

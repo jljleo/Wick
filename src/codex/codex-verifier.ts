@@ -53,7 +53,11 @@ export async function verifyTurn(port: CodexPort, path: string, items: unknown[]
   }
   if (/移动端|手机|安卓|iOS|Android|mobile/i.test(text) && !v.verifiedItems.some(f => f.startsWith('移动端测试通过'))) v.unverifiedGaps.push('移动端验证记录');
   if (/测试|\btest\b/i.test(text) && !v.verifiedItems.some(f => /^(移动端)?测试通过/.test(f))) v.unverifiedGaps.push('测试通过记录');
-  if (!v.verifiedItems.length || /修复|修好|解决/.test(text)) v.unverifiedGaps.push('原始要求是否达成');
+  if (/桌面端|desktop/i.test(text)) v.unverifiedGaps.push('桌面端验证记录');
+  // A successful command or file change alone cannot establish an arbitrary user outcome.
+  if (!requirements.length || requirements.some(line =>
+    !(line === '确认测试' && v.verifiedItems.some(f => f.startsWith('测试通过'))) &&
+    !(/^(别改|不要修改)接口$/.test(line) && v.verifiedItems.some(f => f.startsWith('接口未改动'))))) v.unverifiedGaps.push('原始要求是否达成');
   if (v.unverifiedGaps.length) v.needsUserDecision.push('是否需要进一步验证');
   return v;
 }

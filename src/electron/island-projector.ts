@@ -108,6 +108,8 @@ export type IslandGroupedQueue = {
 };
 
 export type IslandProjection = {
+  externalReceipts?: Array<Pick<import('../storage/external-session-contract.ts').ExternalDispatch,
+    'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & { executor: 'Codex'; projectPath: string }>;
   surface: IslandSurface;
   priority: number;
   focusCard: IslandFocusCard | null;
@@ -119,6 +121,7 @@ export type IslandProjection = {
 };
 
 export type IslandProjectorInput = {
+  externalReceipts?: IslandProjection['externalReceipts'];
   externalDeliveries?: readonly IslandDeliveryCard[];
   tasks?: readonly IslandTaskSnapshot[];
   unreadTaskIds?: readonly string[];
@@ -435,6 +438,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;
   return {
     surface,
+    ...(input.externalReceipts?.length ? { externalReceipts: input.externalReceipts } : {}),
     priority: ISLAND_SURFACE_PRIORITY[surface],
     focusCard,
     pendingCount,

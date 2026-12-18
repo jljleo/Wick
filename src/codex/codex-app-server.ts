@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import type { CodexConnection } from './codex-port.ts';
 
-export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknown) => void, onDisconnect: () => void): CodexConnection {
+export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknown) => void, onDisconnect: () => void, timeoutMs = 30000): CodexConnection {
   const child = spawn('codex', ['app-server', '-c', 'thread_unload_delay_secs=0'], {
     cwd: homedir(), env, stdio: ['pipe','pipe','ignore'], windowsHide: true,
   });
@@ -42,7 +42,7 @@ export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknow
   function call(method: string, params: unknown) {
     return new Promise<unknown>((resolve, reject) => {
       const id = ++sequence;
-      const timer = setTimeout(() => pending.get(id)?.(null, new Error('Codex 回执超时')), 30000);
+      const timer = setTimeout(() => pending.get(id)?.(null, new Error('Codex 回执超时')), timeoutMs);
       pending.set(id, (value, error) => {
         pending.delete(id);
         clearTimeout(timer);

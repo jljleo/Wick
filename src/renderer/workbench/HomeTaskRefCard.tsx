@@ -71,7 +71,7 @@ const statusLabels = {
 };
 
 type Receipt = Pick<ExternalDispatch, 'deliveryMode' | 'receiptState' | 'verification'>;
-function receiptLabel({ receiptState, deliveryMode }: Receipt) {
+export function receiptLabel({ receiptState, deliveryMode }: Receipt) {
   if (receiptState === 'unknown') return '投递未确认，请先核对原会话';
   if (receiptState === 'queued') return '已排入下一轮，当前执行仍可能继续';
   if (receiptState === 'failed') return '执行未完成';
@@ -80,20 +80,41 @@ function receiptLabel({ receiptState, deliveryMode }: Receipt) {
   return { accepted: '已接收', running: '已开工', completed: '本轮已结束' }[receiptState];
 }
 
-export function ExternalReceiptCard({ session, receipt }: {
-  session: Pick<ExternalSession, 'externalSessionId' | 'title' | 'lastKnownStatus' | 'followState'>;
-  receipt: Receipt;
-}) {
+export function useNativeSession(externalSessionId: string) {
   const [result, setResult] = useState<NativeResult>();
+  const feedback = useCopyFeedback();
+  async function open() {
+    setResult(undefined);
+    feedback.reset();
+    const next = await getDesktopApi().externalSessionsOpenNative({ externalSessionId });
+    setResult(next);
+    return next.target !== 'manual_command';
+  }
+  const fallback = result?.target === 'manual_command' && (
+    <div className="min-w-0 basis-full text-[12px]" role="status">
+      {result.message}
+      <code className="block select-text break-all">{result.command}</code>
+      <Button type="button" variant="ghost" size="xs" onClick={() => void feedback.copy(result.command)}>
+        {feedback.copied ? '已复制' : feedback.failed ? '复制失败，请重试' : '复制恢复命令'}
+      </Button>
+    </div>
+  );
+  return { open, fallback };
+}
+
+export function ExternalReceiptCard({ session, receipt }: {
+  session: Pick<ExternalSession, 'externalSessionId' | 'title' | 'lastKnownStatus' | 'followState'> & { projectPath?: string };
+  receipt: Receipt & { userRawText?: string };
+}) {
+  const native = useNativeSession(session.externalSessionId);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const feedback = useCopyFeedback();
   const { externalSessionId } = session;
   async function act(open: boolean) {
     setPending(true);
     setError('');
     try {
-      if (open) setResult(await getDesktopApi().externalSessionsOpenNative({ externalSessionId }));
+      if (open) await native.open();
       else await getDesktopApi().externalSessionsSetFollow({ externalSessionId, followState: 'stopped' });
     } catch (caught) { setError(formatUiError(caught).message); }
     finally { setPending(false); }
@@ -106,6 +127,8 @@ export function ExternalReceiptCard({ session, receipt }: {
           {session.followState === 'stopped' ? '已停止跟进' : statusLabels[session.lastKnownStatus]}
           {' · '}<span>{receiptLabel(receipt)}</span>
         </div>
+        {session.projectPath && <div className="break-all text-[12px]">{session.projectPath}</div>}
+        {receipt.userRawText && <p className="whitespace-pre-wrap break-all text-[14px]">{receipt.userRawText}</p>}
       </div>
       <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(true)}>打开原会话</Button>
       {session.followState === 'following' && (
@@ -113,15 +136,7 @@ export function ExternalReceiptCard({ session, receipt }: {
       )}
       {receipt.verification?.read && <div className="min-w-0 basis-full"><VerificationLines value={receipt.verification} /></div>}
       {error && <span role="alert">{error}</span>}
-      {result?.target === 'manual_command' && (
-        <div className="min-w-0 basis-full text-[12px]" role="status">
-          {result.message}
-          <code className="block select-text break-all">{result.command}</code>
-          <Button type="button" variant="ghost" size="xs" onClick={() => void feedback.copy(result.command)}>
-            {feedback.copied ? '已复制' : feedback.failed ? '复制失败，请重试' : '复制恢复命令'}
-          </Button>
-        </div>
-      )}
+      {native.fallback}
     </div>
   );
 }
@@ -142,16 +157,12 @@ export function ExternalBrief({ title, external, island }: { title: string; exte
   const { externalSessionId, turnId, verification } = external;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const [command, setCommand] = useState('');
-  const feedback = useCopyFeedback();
+  const native = useNativeSession(externalSessionId);
   async function act(open: boolean) {
     setPending(true);
     setError('');
     try {
-      if (open) {
-        const result = await getDesktopApi().externalSessionsOpenNative({ externalSessionId });
-        if (result.target === 'manual_command') { setCommand(result.command); return; }
-      }
+      if (open && !await native.open()) return;
       await getDesktopApi().externalSessionsAck({ externalSessionId, turnId });
     } catch (caught) { setError(formatUiError(caught).message); }
     finally { setPending(false); }
@@ -160,10 +171,7 @@ export function ExternalBrief({ title, external, island }: { title: string; exte
     {!island && <strong className="truncate text-[14px]">{title}</strong>}
     <VerificationLines value={verification} />
     {error && <span role="alert">{error}</span>}
-    {command && <><code className="select-text break-all">{command}</code>
-      <button type="button" onClick={() => void feedback.copy(command)}>
-        {feedback.copied ? '已复制' : feedback.failed ? '复制失败，请重试' : '复制恢复命令'}
-      </button></>}
+    {native.fallback}
     <div className="flex gap-2">
       <Button type="button" size="xs" className={island ? 'island-button is-primary' : undefined}
         disabled={pending} onClick={() => void act(true)}>打开原会话</Button>

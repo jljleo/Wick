@@ -1,3 +1,4 @@
+import type { LocalFileCapability } from '../local/local-file-capability.ts';
 import { execFile } from 'node:child_process';
 import { SEATBELT_BINARY, sandboxStringLiteral } from '../local/seatbelt-profile.ts';
 import { access, readFile, realpath, lstat } from 'node:fs/promises';
@@ -24,19 +25,27 @@ export interface CodexPort {
 }
 
 const run = promisify(execFile);
-export function createCodexPort(): CodexPort {
+export function createCodexPort(local: LocalFileCapability): CodexPort {
   const options = { timeout: 4000, maxBuffer: 16384, cwd: homedir(),
     env: { ...process.env, PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin',
           '/Applications/Codex.app/Contents/Resources'].filter(Boolean).join(':') } };
   return {
     async inspectProjectReadOnly(projectPath) {
+      const authorize = async () => {
+        const canonical = await local.assertRevealable({ path: projectPath });
+        local.guard.assertGrantableRoot(canonical); // External sessions never own Wick task artifacts.
+        if (canonical !== projectPath) throw new Error('项目目录不在只读核查范围内');
+      };
+      await authorize();
       // Only canonical repository roots. A .git pointer can redirect reads outside the grant.
       if (!projectPath.startsWith('/') || projectPath === '/' || await realpath(projectPath) !== projectPath ||
           !(await lstat(projectPath+'/.git')).isDirectory()) throw new Error('项目目录不在只读核查范围内');
       const profile = `(version 1)(allow default)(deny file-write* process-fork network*)
         (allow file-write-data (literal "/dev/null"))(deny file-read-data)(allow file-read-data (literal "/") (subpath "/usr") (subpath "/System/Library")
-          (subpath "/Library/Developer") (literal "/dev/null") (subpath ${sandboxStringLiteral(projectPath)}))`;
+          (subpath "/Library/Developer") (literal "/dev/null") (subpath ${sandboxStringLiteral(projectPath)}))
+        (deny file-read-data (regex #"/[.][eE][nN][vV]([./]|$)"))`;
       const git = async (...args: string[]) => {
+        await authorize();
         const { stdout } = await run(SEATBELT_BINARY, ['-p', profile, '/Library/Developer/CommandLineTools/usr/bin/git',
           '--no-optional-locks', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
           '-c', 'core.worktree='+projectPath, ...args], {
@@ -44,12 +53,15 @@ export function createCodexPort(): CodexPort {
           env: { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_OPTIONAL_LOCKS: '0',
             GIT_DIR: projectPath+'/.git', GIT_WORK_TREE: projectPath, GIT_NO_LAZY_FETCH: '1' },
         });
-        return stdout.split('\0').filter(Boolean);
+        const files = stdout.split('\0').filter(Boolean);
+        for (const file of files) local.guard.assertNotHardBlocked(projectPath+'/'+file);
+        return files;
       };
       const tracked = await git('ls-files', '-z', '--');
       const changedFiles = await git('diff', '--no-ext-diff', '--no-textconv', '--no-renames',
         '--ignore-submodules=all', '--name-only', '-z', 'HEAD', '--');
       changedFiles.push(...await git('ls-files', '--others', '--exclude-standard', '-z', '--'));
+      await authorize();
       // Only attest to a named interface file set when the entire diff is presentation-only.
       const interfaceUnchanged = tracked.some(file => /(^|\/)(api|interfaces?|openapi)([./]|$)/i.test(file))
         && changedFiles.length > 0 && changedFiles.every(file => /\.(css|scss|less)$/i.test(file));

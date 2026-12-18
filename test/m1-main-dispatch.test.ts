@@ -55,12 +55,17 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
 }
 
 test('唯一已确认项目按顺位交办，运行中继续聊天，重放返回原回执', async t => {
-  const { lead, starts, turns } = await fixture(t, ['/work/demo']);
+  const { h, lead, starts, turns } = await fixture(t, ['/work/demo']);
   const input = { text: '修复 /work/demo 不要改接口', requestId: randomUUID() };
   const first = await lead.sendHomeMessage(input);
   assert.deepEqual(starts, ['/work/demo']);
   assert.deepEqual(turns[0]?.input, [{ type: 'text', text: input.text, text_elements: [] }]);
   assert.match(first.run.result!, /running/);
+  const receipt = { executor: 'Codex', projectPath: '/work/demo', userRawText: input.text, receiptState: 'running' };
+  assert.partialDeepStrictEqual(JSON.parse(first.run.result!), receipt);
+  assert.partialDeepStrictEqual(await h.value('getCompanionState'), {
+    projection: { externalReceipts: [receipt], pendingCount: 0 },
+  });
   assert.equal((await lead.sendHomeMessage({ text: '无关聊天' })).run.result, '普通回答');
   const replay = await lead.sendHomeMessage(input);
   assert.deepEqual(replay.externalReceipts, first.externalReceipts);
@@ -187,4 +192,13 @@ test('带空格的引号目录不能被截断到另一个已确认项目', async
   const { lead, starts } = await fixture(t, ['/work/demo', '/work/demo site']);
   await lead.sendHomeMessage({ text: '修复 "/work/demo site" 的登录问题' });
   assert.deepEqual(starts, ['/work/demo site']);
+});
+
+test('普通 API 与窗口或监听端口冲突需消歧', async () => {
+  const { resolveProject } = await import('../src/codex/project-resolver.ts');
+  for (const clue of ['shop','']) {
+    const result = resolveProject('别改 API', ['/api','/shop'], [], clue, [], clue ? [] : ['/shop/server']);
+    assert.equal(result.selected, undefined);
+    assert.deepEqual(result.candidates, ['/api','/shop']);
+  }
 });

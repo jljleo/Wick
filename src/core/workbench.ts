@@ -1582,7 +1582,8 @@ export class Workbench {
       unknown: '未确认，请勿重发', completed: '已完成',
     })[d.receiptState] + ' · ' + d.dispatchId;
     this.#store.agents.event(sessionId, d.homeRunId, { kind: 'status', text: notice, exitCode: null });
-    return { kind: 'external_dispatch', dispatchId: d.dispatchId, externalSessionId: d.externalSessionId,
+    return { kind: 'external_dispatch', executor: 'Codex', userRawText: d.userRawText,
+      projectPath: this.#store.externalSessions.get(d.externalSessionId).projectPath, dispatchId: d.dispatchId, externalSessionId: d.externalSessionId,
       receiptState: d.receiptState, deliveryMode: d.deliveryMode, notice };
   }
 
@@ -1670,7 +1671,7 @@ export class Workbench {
       const externalSessionId = target.externalSessionId;
       if (action.externalAction === 'open') return { kind: 'external_open', result: await sessions.openNative(externalSessionId) };
       return this.#externalReceipt(sessionId, await sessions.supplement({
-        dispatchId: runId, homeRunId: runId, externalSessionId, userRawText: text,
+        signal, dispatchId: runId, homeRunId: runId, externalSessionId, userRawText: text,
       }));
     }
     if (action.kind === 'dispatch_tasks') {
@@ -1698,7 +1699,7 @@ export class Workbench {
                 .flatMap(value => value ? [{ type: 'text' as const, text: value, text_elements: [] as [] }] : []),
               ...images?.map(image => ({ type: 'image' as const, url: 'data:' + image.mimeType + ';base64,' + image.data })) ?? [],
             ],
-            dispatchId: runId, homeRunId: runId, projectPath, title: text.slice(0, 160), userRawText: text,
+            signal, dispatchId: runId, homeRunId: runId, projectPath, title: text.slice(0, 160), userRawText: text,
           });
           return this.#externalReceipt(sessionId, receipt);
         }

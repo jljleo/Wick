@@ -585,3 +585,16 @@ test('交办与续接仅允许模型传业务参数，逐项回执必须由宿�
     }
   }
 });
+
+test('list_tasks 内外参数互斥且拒绝宿主字段', async () => {
+  const { Value } = await import('typebox/value');
+  const tool = createHomeOrchestrationTools(async () => { throw new Error('unexpected'); }).find(t => t.name === 'list_tasks')!;
+  const externalSessionId = crypto.randomUUID();
+  for (const raw of [{}, { limit: 20 }, { externalAction: 'open', externalSessionId },
+    { externalSessionId }, { externalAction: 'status', limit: 1 }, { externalAction: 'supplement', includeArchived: true },
+    { externalAction: 'open', sessionId: externalSessionId }, { homeRunId: externalSessionId }, { limit: 21 }]) {
+    const valid = peerActionSchema.safeParse({ kind: 'externalAction' in raw ? 'external_session' : 'list_tasks', ...raw }).success;
+    assert.equal(Value.Check(tool.parameters, raw), valid, JSON.stringify(raw));
+    if (!valid) await assert.rejects(tool.execute('call', raw as never, undefined, undefined, undefined as never));
+  }
+});
