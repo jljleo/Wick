@@ -76,7 +76,7 @@ test('按目标轮核对命令、接口与生效补充，追问仅一次且回�
   await h.sessions.supplement({ ...input('确认移动端表现'), externalSessionId });
   h.item({ type: 'commandExecution', command: 'npm test', status: 'completed', exitCode: 0 });
   await h.complete('run1');
-  assert.deepEqual(h.forks, [{ threadId: 'parent', lastTurnId: 'run1', ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never' }]);
+  assert.deepEqual(h.forks, [{ threadId: 'parent', lastTurnId: 'run1', ephemeral: true, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' }]);
   assert.deepEqual(await h.deliveries(), []);
   assert.equal((await h.session()).lastNotifiedTurnId, null);
   await h.sessions.acknowledge(externalSessionId, 'run1');

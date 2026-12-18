@@ -267,7 +267,7 @@ export class CodexCoordinator {
     this.#changed();
     // Both overrides persist on Codex threads. Never apply them to the user's thread.
     const forked = await rpc.request('thread/fork', {
-      threadId, lastTurnId: turn.id, ephemeral: true, sandbox: 'read-only', approvalPolicy: 'never',
+      threadId, lastTurnId: turn.id, ephemeral: true, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never',
     }).catch(() => null);
     const fork = z.object({ thread: z.object({ id: z.string().min(1) }) }).safeParse(forked).data?.thread.id;
     const snapshot = { ...owner, verification };
