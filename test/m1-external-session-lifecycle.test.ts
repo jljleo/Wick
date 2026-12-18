@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { Store } from '../src/storage/store.ts';
+import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+
+const enabled = { codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } };
+const request = () => ({ dispatchId: randomUUID(), homeRunId: randomUUID(), userRawText: '不要修改接口' });
+const project = { projectPath: "/tmp/Wick's project", title: '修复加载' };
+
+async function fixture() {
+  const calls: string[] = [];
+  let event!: (message: unknown) => void;
+  let turn = 0;
+  const state = { desktop: true, desktopFailed: false, denied: false, steer: 'ok', closed: 0 };
+  const h = await createProactivityHostHarness(() => ({
+    async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: state.desktop }; },
+    connect(listener: typeof event) {
+      event = listener;
+      return {
+        async request(method: string, params: Record<string, unknown>) {
+          calls.push(method);
+          if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread-1' } };
+          if (method === 'turn/start') return { turn: { id: 'turn-'+(++turn), status: 'inProgress' } };
+          if (method === 'turn/steer') {
+            assert.equal(params.expectedTurnId, 'turn-'+turn);
+            if (state.steer === 'unsupported') throw Object.assign(new Error(), { code: -32601 });
+            if (state.steer === 'rejected') throw Object.assign(new Error('invalid params'), { code: -32602 });
+            if (state.steer === 'timeout') throw new Error('timeout');
+            return { turnId: params.expectedTurnId };
+          }
+          return {};
+        },
+        startSession(cwd) { return this.request('thread/start', { cwd }); },
+        sendTurn(params) { return this.request(params.expectedTurnId ? 'turn/steer' : 'turn/start', params); },
+        respondApproval() {},
+        async close() { state.closed++; },
+      };
+    },
+    async openDesktop(url: string) { calls.push(url); if (state.desktopFailed) throw new Error(); },
+    async openTerminal(command: string) { calls.push(command); if (state.denied) throw new Error('denied'); },
+  }));
+  return { ...h, calls, state, sessions: h.hostApp.app.externalSessions,
+    finish: () => event({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } }) };
+}
+
+test('满 100 项仍能静默交办，按实际回执追加或排队，终态只投递一次', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  const store = new Store(join(h.profile, 'data/tasks.sqlite'));
+  for (let i = 0; i < 100; i++) store.workspace.createTask({ title: '任务'+i, model: { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' } });
+  store.close();
+  const focus = h.windows.map(w => t.mock.method(w, 'focus'));
+  const first = { ...project, ...request() };
+  await assert.rejects(h.sessions.start(first), { status: 403 });
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const initial = await h.sessions.start(first);
+  assert.equal(initial.receiptState, 'running');
+  assert.deepEqual(await h.sessions.start(first), initial);
+  const externalSessionId = initial.externalSessionId;
+  const supplement = () => h.sessions.supplement({ externalSessionId, ...request() });
+  assert.partialDeepStrictEqual(await supplement(), { deliveryMode: 'appended_current_turn', externalTurnId: 'turn-1' });
+  h.state.steer = 'unsupported';
+  assert.partialDeepStrictEqual(await supplement(), { deliveryMode: 'queued_next_turn', receiptState: 'queued', externalTurnId: null });
+  h.finish();
+  h.finish();
+  await waitUntil(() => h.calls.filter(m => m === 'turn/start').length === 2, '下一轮');
+  const [session] = await h.sessions.list();
+  assert.equal(session?.activeTurnId, 'turn-2');
+  assert.deepEqual(session?.dispatches.map(d => d.receiptState), ['completed','completed','running']);
+  assert.ok(focus.every(fn => !fn.mock.callCount()));
+  assert.equal(h.calls.filter(m => m === 'thread/start').length, 1);
+});
+
+test('未知回执不重发，停止跟进等待自然终态再退订，撤销后禁止读取', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'timeout';
+  const input = { ...request(), externalSessionId };
+  assert.equal((await h.sessions.supplement(input)).receiptState, 'unknown');
+  assert.equal((await h.sessions.supplement(input)).receiptState, 'unknown');
+  assert.equal(h.calls.filter(m => m === 'turn/steer').length, 1);
+  const stop = { externalSessionId, followState: 'stopped' };
+  assert.partialDeepStrictEqual(await h.call('externalSessionsSetFollow', { ...stop, extra: true }), { ok: false });
+  assert.partialDeepStrictEqual(await h.call('externalSessionsSetFollow', { ...stop, externalSessionId: randomUUID() }), { error: { code: 'WICK_404' } });
+  const n = h.calls.length;
+  await h.value('externalSessionsSetFollow', stop);
+  assert.deepEqual(h.calls.slice(n), [], '运行中退订会中断真实 Codex 轮次');
+  h.finish();
+  await waitUntil(() => h.calls.length > n, '终态释放订阅');
+  assert.deepEqual(h.calls.slice(n), ['thread/unsubscribe']);
+  assert.equal(h.state.closed, 0);
+  assert.partialDeepStrictEqual(await h.value('externalSessionsList'), [{ followState: 'stopped', lastKnownStatus: 'running' }]);
+  await h.value('externalAgentsUpdateSettings', { codex: { enabled: false } });
+  assert.equal(h.state.closed, 1);
+  assert.partialDeepStrictEqual(await h.call('externalSessionsList'), { error: { code: 'WICK_403' } });
+});
+
+test('打开原会话按桌面、终端、手动命令回退，保留跟进', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  const open = () => h.value('externalSessionsOpenNative', { externalSessionId });
+  assert.deepEqual(await open(), { target: 'desktop' });
+  assert.equal(h.calls.at(-1), 'codex://threads/thread-1');
+  h.state.desktopFailed = true;
+  assert.deepEqual(await open(), { target: 'terminal' });
+  h.state.desktop = false;
+  assert.deepEqual(await open(), { target: 'terminal' });
+  const command = h.calls.at(-1);
+  assert.equal(command, "cd -- '/tmp/Wick'\\''s project' && codex resume thread-1");
+  h.state.denied = true;
+  assert.partialDeepStrictEqual(await open(), { target: 'manual_command', command, projectPath: project.projectPath, externalThreadId: 'thread-1' });
+  assert.equal((await h.sessions.list())[0]?.followState, 'following');
+  await h.hostApp.shutdown();
+  assert.equal(h.state.closed, 1);
+});
+
+test('中途撤销后，迟到的事件不得让排队补充开工', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'unsupported';
+  await h.sessions.supplement({ externalSessionId, ...request() });
+  await h.value('externalAgentsUpdateSettings', { codex: { enabled: false } });
+  h.finish();
+  await h.value('externalAgentsUpdateSettings', enabled);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 1);
+  assert.equal((await h.sessions.list())[0]?.dispatches.at(-1)?.receiptState, 'queued');
+});
+
+test('已确认的投递失败与未确认回执分开记录', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'rejected';
+  const receipt = await h.sessions.supplement({ externalSessionId, ...request() });
+  assert.equal(receipt.receiptState, 'failed');
+  assert.equal(receipt.externalTurnId, null);
+});
+
+test('空闲释放订阅，再次补充续接原线程，不另建会话', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.finish();
+  await waitUntil(() => h.calls.includes('thread/unsubscribe'), '空闲释放');
+  const next = await h.sessions.supplement({ externalSessionId, ...request() });
+  assert.equal(next.externalTurnId, 'turn-2');
+  assert.deepEqual(h.calls, ['thread/start', 'turn/start', 'thread/unsubscribe', 'thread/resume', 'turn/start']);
+});

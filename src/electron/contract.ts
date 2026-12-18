@@ -1,3 +1,4 @@
+import type { ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
 import type { ExternalState, ExternalUpdate } from '../codex/codex-contract.ts';
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi/pi-contract.ts';
 import type { UserAnswer } from '../storage/domain.ts';
@@ -194,6 +195,9 @@ export interface WickApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  externalSessionsList(): Promise<ExternalSession[]>;
+  externalSessionsOpenNative(input: { externalSessionId: string }): Promise<NativeResult>;
+  externalSessionsSetFollow(input: { externalSessionId: string; followState: ExternalSession['followState'] }): Promise<void>;
   externalAgentsGetState(): Promise<ExternalState>;
   externalAgentsUpdateSettings(input: ExternalUpdate): Promise<ExternalState>;
   proactivityState(): Promise<ProactivityActiveState>;

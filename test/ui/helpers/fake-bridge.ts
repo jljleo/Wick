@@ -780,6 +780,18 @@ export class FakeWickBridge implements WickApi {
     codex: { enabled: false, consentAcceptedAt: null }, developerToolOrder: ['wick', 'codex'], environment: null,
   };
 
+  async externalSessionsList() {
+    return this.run('externalSessionsList', [], () => []);
+  }
+
+  async externalSessionsOpenNative(input: { externalSessionId: string }): ReturnType<WickApi['externalSessionsOpenNative']> {
+    return this.run('externalSessionsOpenNative', [input], () => ({ target: 'desktop' as const }));
+  }
+
+  async externalSessionsSetFollow(input: Parameters<WickApi['externalSessionsSetFollow']>[0]) {
+    return this.run('externalSessionsSetFollow', [input], () => {});
+  }
+
   async externalAgentsGetState() {
     return this.run('externalAgentsGetState', [], () => clone(this.external));
   }

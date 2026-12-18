@@ -28,6 +28,11 @@ export class ExternalAgents {
     }
   }
 
+  async requireEnabled() {
+    await this.#writes;
+    if (!(await this.#load()).codex.enabled) throw new UserError('未连接 Codex。', 403);
+  }
+
   async state(request?: 'auto' | 'codex'): Promise<ExternalState> {
     await this.#writes;
     const revision = this.#revision;

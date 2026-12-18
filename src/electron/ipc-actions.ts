@@ -186,6 +186,7 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  externalSessions?: import('../codex/codex-coordinator.ts').CodexCoordinator;
   externalAgents?: ExternalAgents;
   /** Host-built proactivity surface; absent only in minimal test compositions. */
   proactivity?: ProactivityIpcPort;
@@ -672,7 +673,16 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return { kind: 'none' };
   };
   register('externalAgentsGetState', empty, () => dependencies.externalAgents!.state());
-  register('externalAgentsUpdateSettings', externalUpdateSchema, input => dependencies.externalAgents!.update(input));
+  register('externalAgentsUpdateSettings', externalUpdateSchema, async input => {
+    const state = await dependencies.externalAgents!.update(input);
+    if (input.codex?.enabled === false) await dependencies.externalSessions!.disconnect();
+    return state;
+  });
+  const externalId = z.object({ externalSessionId: z.uuid() }).strict();
+  register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
+  register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));
+  register('externalSessionsSetFollow', externalId.extend({ followState: z.enum(['following', 'stopped']) }).strict(),
+    input => dependencies.externalSessions!.setFollow(input.externalSessionId, input.followState));
   register('proactivityState', empty, () => requireProactivity().state());
   register('proactivityUpdateSettings', proactivitySettingsPatchSchema,
     input => requireProactivity().updateSettings(input));

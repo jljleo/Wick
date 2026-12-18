@@ -62,13 +62,13 @@ function messageAndEventCounts(path: string) {
   } finally { db.close(); }
 }
 
-test('A01-1 全新空库直接初始化为 v10 并包含 4 张认知表', async () => {
+test('A01-1 全新空库直接初始化为 v11 并包含 4 张认知表', async () => {
   const f = await scratch('codelead-cognition-fresh-');
   try {
     const store = new Store(f.path);
     store.close();
-    assert.equal(SCHEMA_VERSION, 10);
-    assert.equal(version(f.path), 10);
+    assert.equal(SCHEMA_VERSION, 11);
+    assert.equal(version(f.path), 11);
     const tables = tableNames(f.path);
     for (const table of ['memory_items', 'attention_items', 'retraction_tombstones', 'cognition_meta']) {
       assert.equal(tables.has(table), true, table);
@@ -81,7 +81,7 @@ test('A01-1 全新空库直接初始化为 v10 并包含 4 张认知表', async 
   }
 });
 
-test('A01-1 真实 v8 库自动迁移到 v10，历史会话、事件与用量账本零丢失', async () => {
+test('A01-1 真实 v8 库自动迁移到 v11，历史会话、事件与用量账本零丢失', async () => {
   const f = await scratch('codelead-cognition-upgrade-');
   try {
     const seeded = seedV8(f.path);
@@ -90,7 +90,7 @@ test('A01-1 真实 v8 库自动迁移到 v10，历史会话、事件与用量账
     assert.equal(version(f.path), 8);
     const store = new Store(f.path);
     try {
-      assert.equal(version(f.path), 10);
+      assert.equal(version(f.path), 11);
       assert.equal(store.workspace.task(seeded.taskId).title, '迁移前任务');
       assert.equal(store.workspace.taskUsage(seeded.taskId)?.totalTokens, 20);
       assert.equal(store.workspace.usage().entries, 2);
@@ -112,11 +112,11 @@ test('A01-1 真实 v8 库自动迁移到 v10，历史会话、事件与用量账
   }
 });
 
-test('A01-2 数据库版本高于 v10 时抛 409 且原文件字节不变', async () => {
+test('A01-2 数据库版本高于 v11 时抛 409 且原文件字节不变', async () => {
   const f = await scratch('codelead-cognition-newer-');
   try {
     const db = new DatabaseSync(f.path);
-    db.exec('PRAGMA user_version=11; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
+    db.exec('PRAGMA user_version=12; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
     db.close();
     const before = await readFile(f.path);
     assert.throws(() => new Store(f.path), error => error instanceof UserError && error.status === 409);
@@ -148,7 +148,7 @@ test('A01-2 迁移中途失败完整回滚：版本仍为 v8、无残缺认知�
     repair.close();
     const store = new Store(f.path);
     try {
-      assert.equal(version(f.path), 10);
+      assert.equal(version(f.path), 11);
       assert.equal(store.workspace.taskUsage(seeded.taskId)?.input, 6);
       assert.equal(tableNames(f.path).has('retraction_tombstones'), true);
     } finally { store.close(); }

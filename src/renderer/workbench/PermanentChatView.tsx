@@ -17,7 +17,8 @@ import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
-import { HomeTaskRefCard } from './HomeTaskRefCard.tsx';
+import type { ExternalSession } from '../../storage/external-session-contract.ts';
+import { HomeTaskRefCard, ExternalReceiptCard } from './HomeTaskRefCard.tsx';
 import { InterventionPanel } from './InterventionPanel.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
@@ -113,7 +114,21 @@ export function PermanentChatView({
     ...queue.approvals.filter(item => activeIds.has(item.taskId)),
     ...queue.deliveries.filter(item => activeIds.has(item.taskId) && !blockedIds.has(item.taskId)),
   ] : [];
+  const [external, setExternal] = useState<ExternalSession[]>([]);
+  useEffect(() => {
+    if (!workspace) return;
+    let current = true;
+    void getDesktopApi().externalSessionsList().then(sessions => {
+      if (current) setExternal(sessions);
+    }).catch(() => { if (current) setExternal([]); });
+    return () => { current = false; };
+  }, [workspace]);
   const stream = [
+    ...external.flatMap(session => session.dispatches.map(receipt => ({
+      at: receipt.createdAt,
+      key: receipt.dispatchId,
+      node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt} />,
+    }))),
     ...(homeDetail?.messages ?? []).map(message => ({
       at: message.at,
       key: message.id,

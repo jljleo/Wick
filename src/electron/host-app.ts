@@ -1,3 +1,4 @@
+import { CodexCoordinator } from '../codex/codex-coordinator.ts';
 import { createCodexPort, type CodexPort } from '../codex/codex-port.ts';
 import { ExternalAgents } from '../codex/codex-settings.ts';
 import { randomUUID } from 'node:crypto';
@@ -408,6 +409,7 @@ export class HostApp {
   #voiceHotkeyApplied: string | null = null;
   #outsideClickGuardKey: string | null = null;
   #arbiter: HotkeyArbiter;
+  externalSessions!: CodexCoordinator;
   #externalAgents!: ExternalAgents;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
@@ -713,7 +715,10 @@ export class HostApp {
     this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
     // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
     await this.#skills.refresh();
-    this.#externalAgents = new ExternalAgents(dataDirectory, (this.#options.createCodexPort ?? createCodexPort)());
+    const codexPort = (this.#options.createCodexPort ?? createCodexPort)();
+    this.#externalAgents = new ExternalAgents(dataDirectory, codexPort);
+    this.externalSessions = new CodexCoordinator(codexPort, this.#externalAgents, this.#store.externalSessions,
+      () => this.syncWorkspace(true));
     this.#lead = new Workbench({
       routeDeveloper: request => this.#externalAgents.route(request),
       store: this.#store,
@@ -1003,6 +1008,7 @@ export class HostApp {
       this.#mcpPool?.stopIdleReaper();
       await this.#mcpPool?.closeAll();
     });
+    await attempt('codex', () => this.externalSessions?.disconnect());
     await attempt('workbench', () => this.#lead?.shutdown());
     await attempt('cognition_scheduler', async () => {
       this.#cognitionInterruptOff?.();
@@ -1501,6 +1507,7 @@ export class HostApp {
           triggerDream: () => this.#cognitionScheduler!.triggerManual(),
         } : undefined,
         externalAgents: this.#externalAgents,
+        externalSessions: this.externalSessions,
         proactivity: this.#proactivity && this.#proactivityPreferences ? {
           state: () => this.#proactivity!.listActiveState(),
           updateSettings: async patch => {

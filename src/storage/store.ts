@@ -6,10 +6,11 @@ import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
 import { COGNITION_SCHEMA, CognitionRecords } from './cognition-store.ts';
 import { PROACTIVITY_SCHEMA, ProactivityRecords } from './proactivity-store.ts';
+import { EXTERNAL_SCHEMA, ExternalSessionRecords } from './external-session-store.ts';
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 export const TASK_DATABASE = 'tasks.sqlite';
-const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}\n${COGNITION_SCHEMA}\n${PROACTIVITY_SCHEMA}`;
+const SCHEMA = `${AGENT_SCHEMA}\n${WORKSPACE_SCHEMA}\n${COGNITION_SCHEMA}\n${PROACTIVITY_SCHEMA}\n${EXTERNAL_SCHEMA}`;
 
 export type MigrationFn = (db: DatabaseSync) => void;
 export type MigrationStep = {
@@ -42,7 +43,12 @@ export function migrateV9ToV10(db: DatabaseSync) {
   if (violations.length > 0) throw new UserError('主动提醒数据迁移后外键校验失败，已回滚。', 409);
 }
 
-const BUILT_IN_MIGRATIONS: Readonly<Record<number, Migration>> = { 8: migrateV8ToV9, 9: migrateV9ToV10 };
+export function migrateV10ToV11(db: DatabaseSync) {
+  db.exec(EXTERNAL_SCHEMA);
+  if (db.prepare('PRAGMA foreign_key_check').get()) throw new UserError('外部会话迁移外键校验失败。', 409);
+}
+
+const BUILT_IN_MIGRATIONS: Readonly<Record<number, Migration>> = { 8: migrateV8ToV9, 9: migrateV9ToV10, 10: migrateV10ToV11 };
 
 function schemaState(db: DatabaseSync) {
   const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
@@ -63,6 +69,7 @@ export class Store {
   readonly workspace: WorkspaceRecords;
   readonly cognition: CognitionRecords;
   readonly proactivity: ProactivityRecords;
+  readonly externalSessions: ExternalSessionRecords;
 
   constructor(path: string, options: StoreOptions = {}) {
     const targetVersion = options.targetVersion ?? SCHEMA_VERSION;
@@ -92,6 +99,7 @@ export class Store {
     this.workspace = new WorkspaceRecords(this.#db, this.agents);
     this.cognition = new CognitionRecords(this.#db);
     this.proactivity = new ProactivityRecords(this.#db);
+    this.externalSessions = new ExternalSessionRecords(this.#db);
     try {
       this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;');
       const state = schemaState(this.#db);
@@ -110,7 +118,7 @@ export class Store {
         if (current?.foreignKeysOff === foreignKeysOff) current.steps.push(step);
         else groups.push({ foreignKeysOff, steps: [step] });
       }
-      // A fresh v10 database has no incremental steps but still needs the schema-creation transaction.
+      // A fresh database has no incremental steps but still needs the schema-creation transaction.
       if (!groups.length) groups.push({ foreignKeysOff: false, steps: [] });
       let version = state.version;
       for (const group of groups) {

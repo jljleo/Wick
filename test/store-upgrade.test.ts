@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { Store, type Migration, type MigrationStep } from '../src/storage/store.ts';
+import { Store, migrateV9ToV10, type Migration, type MigrationStep } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { seedV8Database } from './storage-v8-fixture.ts';
 import { seedV9Database } from './storage-v9-fixture.ts';
@@ -90,7 +90,7 @@ test('更新版本数据库拒绝打开，开发配置与认证文件不受影�
   await writeFile(join(data, 'pi', 'auth.json'), '{"token":"keep"}');
   try {
     const db = new DatabaseSync(path);
-    db.exec('PRAGMA user_version=11; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
+    db.exec('PRAGMA user_version=12; CREATE TABLE future_projection(id TEXT PRIMARY KEY);');
     db.close();
     assert.throws(() => new Store(path), /更新版本/);
     assert.equal(await readFile(join(data, 'pi', 'settings.json'), 'utf8'), '{"model":"keep"}');
@@ -100,7 +100,7 @@ test('更新版本数据库拒绝打开，开发配置与认证文件不受影�
   }
 });
 
-test('全新任务库创建 v10 agent/workspace/cognition/proactivity schema', async () => {
+test('全新任务库创建 v11 agent/workspace/cognition/proactivity schema', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-fresh-task-db-'));
   const path = join(root, 'tasks.sqlite');
   try {
@@ -108,7 +108,7 @@ test('全新任务库创建 v10 agent/workspace/cognition/proactivity schema', a
     store.close();
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 10);
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 11);
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()
         .map(row => String(row.name)));
       for (const table of ['agents', 'agent_messages', 'agent_turns', 'agent_events', 'workspace_tasks',
@@ -124,17 +124,17 @@ test('全新任务库创建 v10 agent/workspace/cognition/proactivity schema', a
   }
 });
 
-test('全新库直接升级 v11 时迁移内部看到事务内 v10 基线', async () => {
+test('全新库直接升级 v12 时迁移内部看到事务内 v11 基线', async () => {
   const f = await scratch();
   try {
     const seen: number[] = [];
-    const store = new Store(f.path, { targetVersion: 11, migrations: { 10: db => {
+    const store = new Store(f.path, { targetVersion: 12, migrations: { 11: db => {
       seen.push((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
       db.exec('CREATE TABLE fresh_upgrade(id TEXT PRIMARY KEY);');
     } } });
     store.close();
-    assert.deepEqual(seen, [10]);
-    assert.equal(version(f.path), 11);
+    assert.deepEqual(seen, [11]);
+    assert.equal(version(f.path), 12);
     const db = new DatabaseSync(f.path, { readOnly: true });
     try {
       assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='fresh_upgrade'").get()?.name, 'fresh_upgrade');
@@ -146,8 +146,8 @@ test('全新库直接升级 v11 时迁移内部看到事务内 v10 基线', asyn
 test('全新库增量迁移失败时基线、版本和增量结构完整回滚', async () => {
   const f = await scratch();
   try {
-    assert.throws(() => new Store(f.path, { targetVersion: 11, migrations: { 10: db => {
-      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 10);
+    assert.throws(() => new Store(f.path, { targetVersion: 12, migrations: { 11: db => {
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 11);
       db.exec('CREATE TABLE fresh_rollback(id TEXT PRIMARY KEY);');
       throw new Error('fresh migration failed');
     } } }), /fresh migration failed/);
@@ -159,7 +159,7 @@ test('全新库增量迁移失败时基线、版本和增量结构完整回滚',
   } finally { await f.close(); }
 });
 
-test('现有 v10 库默认打开不执行迁移且数据与版本保持原样', async () => {
+test('现有 v11 库默认打开不执行迁移且数据与版本保持原样', async () => {
   const f = await scratch();
   try {
     const store = new Store(f.path);
@@ -176,7 +176,7 @@ test('现有 v10 库默认打开不执行迁移且数据与版本保持原样', 
       assert.equal(reopened.workspace.taskUsage(task.task.id)?.totalTokens, 10);
       assert.equal(reopened.workspace.task(task.task.id).title, '当前版本任务');
     } finally { reopened.close(); }
-    assert.equal(version(f.path), 10);
+    assert.equal(version(f.path), 11);
     assert.deepEqual(usageRows(f.path), rows);
   } finally {
     await f.close();
@@ -193,12 +193,12 @@ test('注入 8 -> 9 迁移时事务升级并完整保留历史用量账本', asy
       ran.push(db.prepare('PRAGMA user_version').get()!.user_version as number);
       db.exec('CREATE TABLE run_leases(id TEXT PRIMARY KEY, browser_id TEXT NOT NULL);');
     };
-    const upgraded = new Store(f.path, { targetVersion: 10, migrations: { 8: migrate } });
+    const upgraded = new Store(f.path, { targetVersion: 11, migrations: { 8: migrate } });
     upgraded.close();
     assert.deepEqual(ran, [8]);
-    assert.equal(version(f.path), 10);
+    assert.equal(version(f.path), 11);
     assert.deepEqual(usageRows(f.path), before);
-    const reopened = new Store(f.path, { targetVersion: 10 });
+    const reopened = new Store(f.path, { targetVersion: 11 });
     try {
       assert.equal(reopened.workspace.taskUsage(seeded.taskId)?.input, 6);
       assert.equal(reopened.workspace.usage().entries, 2);
@@ -223,7 +223,7 @@ test('迁移中途抛错时整体回滚，版本仍为 8 且用量记录不变',
       db.prepare("INSERT INTO run_leases VALUES('lease-1')").run();
       throw new Error('迁移中途失败');
     };
-    assert.throws(() => new Store(f.path, { targetVersion: 10, migrations: { 8: migrate } }), /迁移中途失败/);
+    assert.throws(() => new Store(f.path, { targetVersion: 11, migrations: { 8: migrate } }), /迁移中途失败/);
     assert.equal(version(f.path), 8);
     assert.deepEqual(usageRows(f.path), before);
     const db = new DatabaseSync(f.path, { readOnly: true });
@@ -281,7 +281,7 @@ test('缺少迁移步骤时拒绝升级且不写入任何结构', async () => {
   }
 });
 
-test('真实 v9 库增量升级 v10：任务、运行、用量、认知与 data/pi/* 零变化', async () => {
+test('真实 v9 库增量升级 v11：任务、运行、用量、认知与 data/pi/* 零变化', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-proactivity-upgrade-'));
   const data = join(root, 'data');
   const path = join(data, 'tasks.sqlite');
@@ -293,7 +293,7 @@ test('真实 v9 库增量升级 v10：任务、运行、用量、认知与 data/
     assert.equal(version(path), 9);
     const store = new Store(path);
     try {
-      assert.equal(version(path), 10);
+      assert.equal(version(path), 11);
       assert.equal(store.workspace.task(seeded.taskId).title, '升级前守约任务');
       assert.equal(store.workspace.taskUsage(seeded.taskId)?.totalTokens, 20);
       assert.equal(store.workspace.usage().entries, 2);
@@ -355,7 +355,7 @@ test('混合迁移链按步骤切换 foreign_keys，而不是被任一 foreignKe
     seedV8(f.path);
     const seen: number[] = [];
     const store = new Store(f.path, {
-      targetVersion: 10,
+      targetVersion: 11,
       migrations: {
         8: db => {
           seen.push((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys);
@@ -372,7 +372,7 @@ test('混合迁移链按步骤切换 foreign_keys，而不是被任一 foreignKe
     });
     try {
       assert.deepEqual(seen, [1, 0]);
-      assert.equal(version(f.path), 10);
+      assert.equal(version(f.path), 11);
     } finally {
       store.close();
     }
@@ -405,10 +405,10 @@ test('foreignKeysOff 表重建迁移在事务外关闭外键、提交前校验�
         `);
       },
     };
-    const store = new Store(f.path, { targetVersion: 10, migrations: { 8: rebuild } });
+    const store = new Store(f.path, { targetVersion: 11, migrations: { 8: rebuild } });
     try {
       assert.equal(fkDuringMigration, 0);
-      assert.equal(version(f.path), 10);
+      assert.equal(version(f.path), 11);
       assert.deepEqual(usageRows(f.path), beforeUsage);
       assert.deepEqual(foreignKeyViolations(f.path), []);
       // Live Store handle must have PRAGMA foreign_keys=ON restored so delete cascades child rows.
@@ -445,7 +445,7 @@ test('foreignKeysOff 迁移若留下外键违例则抛 409 并完整回滚，默
       },
     };
     assert.throws(
-      () => new Store(f.path, { targetVersion: 10, migrations: { 8: badRebuild } }),
+      () => new Store(f.path, { targetVersion: 11, migrations: { 8: badRebuild } }),
       error => errorStatus(error) === 409,
     );
     assert.equal(version(f.path), 8);
@@ -455,7 +455,7 @@ test('foreignKeysOff 迁移若留下外键违例则抛 409 并完整回滚，默
     // Normal function migration without foreignKeysOff must fail immediately with FK ON.
     let fkDuringNormal: number | undefined;
     assert.throws(() => new Store(f.path, {
-      targetVersion: 10,
+      targetVersion: 11,
       migrations: {
         8: db => {
           fkDuringNormal = (db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys;
@@ -472,4 +472,29 @@ test('foreignKeysOff 迁移若留下外键违例则抛 409 并完整回滚，默
   } finally {
     await f.close();
   }
+});
+
+test('v10 → v11 仅增加两张外部账本表，原有 14 张表数据完整', async () => {
+  const f = await scratch();
+  try {
+    seedV9Database(f.path, { title: '升级前任务', dataDirectory: dirname(f.path) });
+    const db = new DatabaseSync(f.path);
+    migrateV9ToV10(db);
+    db.exec(`PRAGMA user_version=10;
+      INSERT INTO commitments(id,summary,condition,check_at,expires_at,created_at,updated_at)
+      VALUES('old','保留','检查','a','b','a','a')`);
+    const tables = [...tableNames(f.path)];
+    assert.equal(tables.length, 14);
+    const rows = (conn: DatabaseSync) => tables.map(name => conn.prepare('SELECT * FROM '+name).all());
+    const before = rows(db);
+    db.close();
+    new Store(f.path).close();
+    assert.equal(version(f.path), 11);
+    const after = new DatabaseSync(f.path);
+    try {
+      assert.deepEqual(rows(after), before);
+      assert.deepEqual(tableNames(f.path), new Set([...tables, 'external_sessions', 'external_dispatches']));
+      assert.deepEqual(foreignKeyViolations(f.path), []);
+    } finally { after.close(); }
+  } finally { await f.close(); }
 });

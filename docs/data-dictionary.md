@@ -1,16 +1,25 @@
 # Wick 数据字典
 
-覆盖当前 SQLite v10 和宿主管理的持久化文件。模块协作与权限见[架构](architecture.md)，业务用语见[术语表](../GLOSSARY.md)。下文用 `表.data.属性` 表示 JSON 路径。修改字段、外键、兼容读取或删除策略时，随实现同步本页并核对历史数据测试。
+覆盖当前 SQLite v11 和宿主管理的持久化文件。模块协作与权限见[架构](architecture.md)，业务用语见[术语表](../GLOSSARY.md)。下文用 `表.data.属性` 表示 JSON 路径。修改字段、外键、兼容读取或删除策略时，随实现同步本页并核对历史数据测试。
 
 ## 数据库与迁移
 
 [Store](../src/storage/store.ts) 管理 `tasks.sqlite`，版本由 `PRAGMA user_version` 标记。
 
-全新空库在同一事务中建立 v10 基线（agent/workspace 旧表 + 4 张认知表 + 3 张主动提醒表）与 `PRAGMA user_version=10`。
+全新空库在同一事务中建立 v11 基线（agent/workspace 旧表 + 4 张认知表 + 3 张主动提醒表 + 2 张外部账本表）与 `PRAGMA user_version=11`。
 
-既有 v8/v9 库打开时在同一事务内依次执行内置 `migrateV8ToV9` / `migrateV9ToV10`：仅 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` 增量新增表与索引，不重建任何旧表；提交前执行 `PRAGMA foreign_key_check`，任一步失败完整回滚且原文件保持可读。
+既有 v8/v9/v10 库打开时在同一事务内依次执行内置 `migrateV8ToV9` / `migrateV9ToV10` / `migrateV10ToV11`：仅 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` 增量新增表与索引，不重建任何旧表；提交前执行 `PRAGMA foreign_key_check`，任一步失败完整回滚且原文件保持可读。
 
-混合自定义迁移链按外键模式分组：同一 `foreignKeysOff` 模式保持单事务原子性，仅模式切换处在事务外切换并提交上一组，普通步骤不会被无关表重建步骤连带为 FK OFF；每组提交前均执行外键校验并推进 `user_version`，失败组完整回滚且可从最后成功组恢复。`user_version > 10` 时以 `409 UserError` 拒绝打开且不修改原文件。`data/pi/*` 与 `usage_records` 在迁移中零重建、零清空。
+混合自定义迁移链按外键模式分组：同一 `foreignKeysOff` 模式保持单事务原子性，仅模式切换处在事务外切换并提交上一组，普通步骤不会被无关表重建步骤连带为 FK OFF；每组提交前均执行外键校验并推进 `user_version`，失败组完整回滚且可从最后成功组恢复。`user_version > 11` 时以 `409 UserError` 拒绝打开且不修改原文件。`data/pi/*` 与 `usage_records` 在迁移中零重建、零清空。
+
+## 外部会话与交办
+
+[ExternalSessionRecords](../src/storage/external-session-store.ts) 由宿主独占写入。两表的 `id` 为 Wick UUID 主键，`created_at` / `updated_at` 记录 ISO 创建和更新时间。停止跟进、断开和删除内置任务均保留账本。仅删除登记行会通过外键级联删除对应交办，不触碰原生文件。两表不占内置任务配额，不保存原生对话全文、图片、凭据或工具日志。
+
+| 表 | 列与含义 |
+| --- | --- |
+| `external_sessions` | `provider` 固定为 codex，与原生线程 `external_thread_id` 联合唯一。`project_path` 为已确认项目目录，`title` 为标题。`follow_state` 为 following / stopped。`last_known_status` 为最后确认的 idle / running / waiting_external / completed / failed / interrupted / unreachable。`active_turn_id`、`last_verified_turn_id`、`last_notified_turn_id` 分别为活跃、最近核对和最近提醒的原生轮次，未知时为空。 |
+| `external_dispatches` | `external_session_id` 指向登记表 id（ON DELETE CASCADE）。`home_run_id` 记录发起交办的主会话轮次。`kind` 为 initial / supplement / evidence_followup。`user_raw_text` 保存当轮原话与限制。`delivery_mode` 为 started / appended_current_turn / queued_next_turn，`receipt_state` 为 queued / accepted / running / completed / failed / unknown。写入协议前先记 unknown，未确认禁止自动重发。`external_turn_id` 为已确认绑定轮次，未绑定为空。`verification_json` 预留核对快照，当前为空。 |
 
 ## 会话与工作区
 
