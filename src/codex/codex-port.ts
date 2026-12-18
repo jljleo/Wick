@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { access } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { CodexEnvironment } from './codex-contract.ts';
@@ -14,6 +14,7 @@ export interface CodexConnection {
 }
 
 export interface CodexPort {
+  knownProjects?(port?: number): Promise<{ paths: string[]; listeners: string[] }>;
   connect?(onEvent: (message: unknown) => void, onDisconnect: () => void): CodexConnection;
   openDesktop?(url: string): Promise<void>;
   openTerminal?(command: string): Promise<void>;
@@ -26,6 +27,23 @@ export function createCodexPort(): CodexPort {
     env: { ...process.env, PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin',
           '/Applications/Codex.app/Contents/Resources'].filter(Boolean).join(':') } };
   return {
+    async knownProjects(port) {
+      const config = await readFile((process.env.CODEX_HOME || homedir() + '/.codex') + '/config.toml', 'utf8')
+        .catch(() => '');
+      // Only project table names are hints. Never import Codex trust settings.
+      const paths = Array.from(config.matchAll(/^\s*\[projects\.(["'])(\/[^"'\r\n]+)\1\]\s*$/gm), match => match[2]!);
+      const listeners: string[] = [];
+      if (port) {
+        const pids = await run('/usr/sbin/lsof', ['-nP','-t','-iTCP:' + port,'-sTCP:LISTEN'], options)
+          .then(({ stdout }) => stdout.trim().split(/\s+/).filter(id => /^\d+$/.test(id)), () => []);
+        if (pids.length) {
+          const cwd = await run('/usr/sbin/lsof', ['-a','-p',pids.join(','),'-d','cwd','-Fn'], options)
+            .then(({ stdout }) => stdout, () => '');
+          for (const match of cwd.matchAll(/^n(\/.*)$/gm)) listeners.push(match[1]!);
+        }
+      }
+      return { paths, listeners };
+    },
     connect: (event, disconnected) => connectAppServer(options.env, event, disconnected),
     async openDesktop(url) { await run('/usr/bin/open', ['-a', 'Codex', url], options); },
     async openTerminal(command) {

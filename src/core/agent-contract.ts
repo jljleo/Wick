@@ -30,7 +30,11 @@ export const promptImageSchema = z.object({
 export type PromptImage = z.infer<typeof promptImageSchema>;
 
 export const developerToolSchema = z.enum(['auto', 'wick', 'codex']);
+export const externalActionInput = z.object({
+  externalAction: z.enum(['status', 'open', 'supplement']), externalSessionId: z.uuid().optional(),
+}).strict();
 export const peerActionSchema = z.discriminatedUnion('kind', [
+  externalActionInput.extend({ kind: z.literal('external_session') }),
   z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
   // Capability payloads are validated by their own adapter at the host boundary.
@@ -73,6 +77,18 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
     .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
+  z.object({ kind: z.literal('external_status'), notice: z.string(), sessions: z.array(z.object({
+    externalSessionId: z.uuid(), title: z.string(), projectPath: z.string(),
+    lastKnownStatus: z.enum(['idle','running','waiting_external','completed','failed','interrupted','unreachable']),
+  }).strict()) }).strict(),
+  z.object({ kind: z.literal('external_open'), result: z.union([
+    z.object({ target: z.enum(['desktop','terminal']) }).strict(),
+    z.object({ target: z.literal('manual_command'), command: z.string(), message: z.string(),
+      projectPath: z.string(), externalThreadId: z.string() }).strict(),
+  ]) }).strict(),
+  z.object({ kind: z.literal('external_dispatch'), dispatchId: z.uuid(), externalSessionId: z.uuid(),
+    receiptState: z.enum(['queued','accepted','running','completed','failed','unknown']),
+    deliveryMode: z.enum(['started','appended_current_turn','queued_next_turn']), notice: z.string() }).strict(),
   z.object({ kind: z.literal('developer_route'), selected: z.literal('codex').nullable(), notice: z.string().min(1) }).strict(),
   z.object({ kind: z.literal('dispatch_tasks'), notice: z.string().optional(), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),

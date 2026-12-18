@@ -16,6 +16,8 @@
 
 [ExternalSessionRecords](../src/storage/external-session-store.ts) 由宿主独占写入。两表的 `id` 为 Wick UUID 主键，`created_at` / `updated_at` 记录 ISO 创建和更新时间。停止跟进、断开和删除内置任务均保留账本。仅删除登记行会通过外键级联删除对应交办，不触碰原生文件。两表不占内置任务配额，不保存原生对话全文、图片、凭据或工具日志。
 
+Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同一请求重放复用原轮次及其宿主状态事件中的回执，账本中的执行状态可继续推进。目录确认沿用现有用户输入事件，候选和手填目录均由宿主校验。
+
 | 表 | 列与含义 |
 | --- | --- |
 | `external_sessions` | `provider` 固定为 codex，与原生线程 `external_thread_id` 联合唯一。`project_path` 为已确认项目目录，`title` 为标题。`follow_state` 为 following / stopped。`last_known_status` 为最后确认的 idle / running / waiting_external / completed / failed / interrupted / unreachable。`active_turn_id`、`last_verified_turn_id`、`last_notified_turn_id` 分别为活跃、最近核对和最近提醒的原生轮次，未知时为空。 |

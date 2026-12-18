@@ -33,6 +33,13 @@ export class ExternalAgents {
     if (!(await this.#load()).codex.enabled) throw new UserError('未连接 Codex。', 403);
   }
 
+  async projects(port?: number) {
+    await this.requireEnabled();
+    const known = await this.#port.knownProjects?.(port);
+    await this.requireEnabled();
+    return { confirmed: (await this.#load()).confirmedProjectPaths, known: known?.paths ?? [], listeners: known?.listeners ?? [] };
+  }
+
   async state(request?: 'auto' | 'codex'): Promise<ExternalState> {
     await this.#writes;
     const revision = this.#revision;
@@ -54,8 +61,21 @@ export class ExternalAgents {
   }
 
   async update(input: ExternalUpdate) {
+    await this.#save(input);
+    return this.state();
+  }
+
+  confirmProject(path: string) {
+    return this.#save({}, path);
+  }
+
+  async #save(input: ExternalUpdate, path?: string) {
     const write = this.#writes.then(async () => {
       const settings = await this.#load();
+      if (path) {
+        if (!settings.codex.enabled) throw new UserError('未连接 Codex。', 403);
+        if (!settings.confirmedProjectPaths.includes(path)) settings.confirmedProjectPaths.push(path);
+      }
       if (input.codex) {
         settings.codex.enabled = input.codex.enabled;
         if (input.codex.enabled) settings.codex.consentAcceptedAt ??= input.codex.consentAcceptedAt ?? null;
@@ -73,6 +93,5 @@ export class ExternalAgents {
     });
     this.#writes = write.catch(() => {});
     await write;
-    return this.state();
   }
 }

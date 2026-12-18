@@ -1,3 +1,4 @@
+import { resolveProject, projectPath as validateProject } from '../codex/project-resolver.ts';
 import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat } from 'node:fs/promises';
@@ -71,7 +72,12 @@ type DeveloperRouter = (request: 'auto' | 'codex') => Promise<
   { selected: 'wick'; notice?: string } | { selected: 'codex' | null; notice: string }
 >;
 
+type External = { sessions: import('../codex/codex-coordinator.ts').CodexCoordinator;
+  settings: import('../codex/codex-settings.ts').ExternalAgents };
+const receiptPrefix = 'Codex 交办回执 · ';
+
 export class Workbench {
+  #external?: External;
   #store: Store;
   #runtime: AgentRuntime;
   #directory: string;
@@ -89,7 +95,8 @@ export class Workbench {
   #probePromise: Promise<void> | null = null;
   #scheduler: ExecutionScheduler;
   #reassigning = new Set<string>();
-  #homeInputs = new Map<string, { text: string; autoImageIds?: string[]; stagedImageIds?: string[]; stagedFileContextIds?: string[] }>();
+  #homeInputs = new Map<string, { text: string; images?: PromptImage[]; target?: BrowserTargetContext;
+    desktop?: string; files?: string[]; autoImageIds?: string[]; stagedImageIds?: string[]; stagedFileContextIds?: string[] }>();
 
   #interventions: InterventionCoordinator;
   #desktop?: DesktopCapability;
@@ -106,6 +113,7 @@ export class Workbench {
   #mcpStore?: McpConfigStore;
 
   constructor(input: {
+    external?: External;
     routeDeveloper?: DeveloperRouter;
     store: Store;
     agent: AgentRuntime;
@@ -141,6 +149,7 @@ export class Workbench {
     this.#cognition = input.cognition;
     this.#proactivity = input.proactivity;
     this.#onUserSend = input.onUserSend;
+    this.#external = input.external;
     this.#routeDeveloper = input.routeDeveloper;
     this.#capabilities = new CapabilityHub({ pathLocks: input.local?.pathLocks })
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
@@ -763,12 +772,15 @@ export class Workbench {
     if (finished?.status !== 'succeeded') {
       throw new UserError(finished?.error ?? '本次请求未完成。');
     }
-    const receipts = dispatchItems(this.#store.agents.eventsForRun(home.primarySessionId, run.id))
+    const events = this.#store.agents.eventsForRun(home.primarySessionId, run.id);
+    const receipts = dispatchItems(events)
       .filter(item => item.kind !== 'reassigned');
     return {
       home: taskSummary(this.#store, home.id, this.#outcomes),
       run: finished,
       receipts,
+      externalReceipts: events.filter(event => event.kind === 'status' && event.text.startsWith(receiptPrefix))
+        .map(event => event.text),
       dispatchedTaskIds: receipts.filter(item => item.kind === 'spawned').map(item => item.taskId),
       continuedTaskId: receipts.findLast(item => item.kind === 'continued')?.taskId ?? null,
     };
@@ -1126,6 +1138,8 @@ export class Workbench {
         const prepared = await this.#capabilities.prepareRunAttachments(runForAttachments(), imageIds);
         if (!prepared) throw new UserError('附件不存在或已失效，请重新添加。', 404);
         preparedImages = prepared.images;
+        const home = this.#homeInputs.get(input.id);
+        if (home) home.images = preparedImages;
         preparedEphemeral = prepared.ephemeral;
         preparedAttachments = true;
       }
@@ -1358,7 +1372,7 @@ export class Workbench {
         if (signal.aborted) abortWaiting();
         return {
           onEvent: (event: AgentEvent) => {
-            if (event.taskDispatch || event.dispatchReceipt) throw new UserError('交办事件仅限宿主写入。', 403);
+            if (event.taskDispatch || event.dispatchReceipt || (event.kind === 'status' && event.text.startsWith(receiptPrefix))) throw new UserError('交办事件仅限宿主写入。', 403);
             if (this.#scheduler.runId(input.sessionId) !== turn.id) return;
             if (!this.#store.workspace.forSession(input.sessionId)) return;
             if (event.usage) {
@@ -1382,6 +1396,8 @@ export class Workbench {
       throw error;
     }
     if (home) this.#homeInputs.set(turn.id, {
+      desktop: input.autoRuntimeContext, target: input.target,
+      files: input.stagedFileContextIds?.map(id => this.#capabilities.formatContextPrompt({ fileContextIds: [id] }) ?? ''),
       text: turn.text, autoImageIds: input.autoImageIds, stagedImageIds: input.stagedImageIds, stagedFileContextIds: input.stagedFileContextIds,
     });
     let runStatus: 'succeeded' | 'failed' | 'cancelled' = 'failed';
@@ -1543,6 +1559,33 @@ export class Workbench {
       runId: pending.result.id, status: this.getTask(target.id).task.status, outcome };
   }
 
+  async #chooseProject(ctx: { sessionId: string; taskId: string; runId: string }, candidates: string[]) {
+    const options = candidates.map((label, i) => ({ label, id: String(i) }));
+    const ask = async (manual: boolean) => {
+      const result = await this.#interventions.awaitUserInput(ctx, {
+        requestId: randomUUID(), kind: manual ? 'input' : 'choice',
+        prompt: manual ? '请输入本次 Codex 交办的项目绝对路径' : '确认交给 Codex 的项目目录',
+        options: manual ? [] : [...options, { id: 'manual', label: '手动输入目录' }],
+      });
+      if (result.kind !== 'user_input') throw new UserError('未确认项目目录。');
+      return result.answer;
+    };
+    let answer = await ask(!options.length);
+    if (answer.optionId === 'manual') answer = await ask(true);
+    return validateProject(options.find(item => item.id === answer.optionId)?.label ?? answer.text?.trim() ?? '');
+  }
+
+  #externalReceipt(sessionId: string, d: import('../storage/external-session-contract.ts').ExternalDispatch): PeerResult {
+    const notice = receiptPrefix + ({
+      running: d.deliveryMode === 'appended_current_turn' ? '已追加到当前轮' : '已开始执行',
+      queued: '已排入下一轮，当前轮仍可能涉及', accepted: '已接收', failed: '投递失败',
+      unknown: '未确认，请勿重发', completed: '已完成',
+    })[d.receiptState] + ' · ' + d.dispatchId;
+    this.#store.agents.event(sessionId, d.homeRunId, { kind: 'status', text: notice, exitCode: null });
+    return { kind: 'external_dispatch', dispatchId: d.dispatchId, externalSessionId: d.externalSessionId,
+      receiptState: d.receiptState, deliveryMode: d.deliveryMode, notice };
+  }
+
   #manageCommitment(action: Extract<PeerAction, { kind: 'manage_commitment' }>): PeerResult {
     const proactivity = this.#proactivity;
     if (!proactivity) throw new UserError('主动提醒尚未就绪。', 503);
@@ -1581,7 +1624,7 @@ export class Workbench {
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
     const home = this.#store.workspace.task(member.taskId).home;
-    if (['dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment']
+    if (['external_session', 'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment']
       .includes(action.kind) && !home) {
       throw new UserError('只有专属对话可以调度、查看后台任务或管理守约。', 403);
     }
@@ -1605,6 +1648,30 @@ export class Workbench {
         ? { kind: 'capability', ok: false, error: outcome.error }
         : { kind: 'capability', ok: true, ...(outcome.data !== undefined ? { data: outcome.data } : {}) };
     }
+    if (action.kind === 'external_session') {
+      if (!this.#external) throw new UserError('未连接 Codex。', 403);
+      const { sessions } = this.#external;
+      const following = (await sessions.list()).filter(item => item.followState === 'following')
+        .map(({ externalSessionId, title, projectPath, lastKnownStatus }) =>
+          ({ externalSessionId, title, projectPath, lastKnownStatus }));
+      signal.throwIfAborted();
+      const requested = action.externalSessionId;
+      const candidates = following.filter(item => !requested || item.externalSessionId === requested);
+      if (action.externalAction === 'status') return { kind: 'external_status', sessions: candidates, notice: 'Codex 跟进状态' };
+      const { text } = this.#homeInputs.get(runId)!;
+      const internal = this.#store.workspace.workTasks().some(task => !task.home && !task.archivedAt);
+      const project = resolveProject(text, following.map(item => item.projectPath), [], '', [], []);
+      const named = following.filter(item => text.includes(item.externalSessionId) || item.projectPath === project.selected);
+      const target = named.length === 1 ? named[0] : following.length === 1 && (!internal || /codex/i.test(text)) ? following[0] : null;
+      if (!target || (requested && requested !== target.externalSessionId)) {
+        return { kind: 'external_status', sessions: following, notice: '尚未操作，请向用户澄清目标会话。' };
+      }
+      const externalSessionId = target.externalSessionId;
+      if (action.externalAction === 'open') return { kind: 'external_open', result: await sessions.openNative(externalSessionId) };
+      return this.#externalReceipt(sessionId, await sessions.supplement({
+        dispatchId: runId, homeRunId: runId, externalSessionId, userRawText: text,
+      }));
+    }
     if (action.kind === 'dispatch_tasks') {
       signal.throwIfAborted();
       if (action.developerTool && action.developerTool !== 'wick') {
@@ -1612,6 +1679,28 @@ export class Workbench {
         signal.throwIfAborted();
         if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
         if (!route && action.developerTool === 'codex') throw new UserError('Codex 未连接，是否改由 Wick 内置执行？', 403);
+        if (route?.selected === 'codex' && this.#external) {
+          const { text, images, target, desktop, files } = this.#homeInputs.get(runId)!;
+          const clues = [target?.title, target?.url, desktop?.match(/^窗口：(.*)$/m)?.[1]].join(' ');
+          const attached = (files ?? []).flatMap(file => file.match(/^- (\/.{1,399})（目录）$/m)?.[1] ?? []);
+          const port = Number(clues.match(/\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})\b/i)?.[1]);
+          const { confirmed, known, listeners } = await this.#external.settings.projects(port && port <= 65535 ? port : undefined);
+          signal.throwIfAborted();
+          const { selected, candidates } = resolveProject(text, confirmed, known, clues, attached, listeners);
+          const projectPath = selected ?? await this.#chooseProject({ sessionId, taskId: member.taskId, runId }, candidates);
+          signal.throwIfAborted();
+          if (!selected) await this.#external.settings.confirmProject(projectPath);
+          signal.throwIfAborted();
+          const receipt = await this.#external.sessions.start({
+            input: [
+              ...[text, desktop, target && JSON.stringify({ title: target.title, url: target.url }), ...files ?? []]
+                .flatMap(value => value ? [{ type: 'text' as const, text: value, text_elements: [] as [] }] : []),
+              ...images?.map(image => ({ type: 'image' as const, url: 'data:' + image.mimeType + ';base64,' + image.data })) ?? [],
+            ],
+            dispatchId: runId, homeRunId: runId, projectPath, title: text.slice(0, 160), userRawText: text,
+          });
+          return this.#externalReceipt(sessionId, receipt);
+        }
         if (route && route.selected !== 'wick') return { kind: 'developer_route' as const, ...route };
         if (route?.notice) return { ...this.#dispatchTasks(sessionId, runId, action.tasks), notice: route.notice };
       }

@@ -1,6 +1,6 @@
 import { Type } from 'typebox';
 import { z } from 'zod';
-import { developerToolSchema, peerResultSchema } from './agent-contract.ts';
+import { developerToolSchema, externalActionInput, peerResultSchema } from './agent-contract.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
 import { hasRecurringField } from './proactivity-contract.ts';
 import { UserError } from '../storage/domain.ts';
@@ -44,7 +44,7 @@ export function createHomeOrchestrationTools(
   return [
     {
       name: 'dispatch_tasks', label: '派发后台任务',
-      description: '新开发任务必须传 developerTool，未点名传 auto，用户点名传 codex 或 wick；非开发任务省略。不同工具分批调用。向用户转述 notice，developer_route 表示尚未投递，不得自行改派。把已经明确的较大目标拆成 1–8 个相互独立的后台任务；每项写清目标、边界与交付标准。按 outcome 逐项说明交办结果，accepted 仅代表已交办，failed 未能启动，unknown 未确认且不要重发。',
+      description: '新开发任务必须传 developerTool，未点名传 auto，用户点名传 codex 或 wick；非开发任务省略。Codex 按本轮用户原话整体交办一次，目录由宿主向用户确认。补充、查询和打开外部会话使用 list_tasks。不同工具分批调用。向用户转述 notice，developer_route 表示尚未投递，不得自行改派。把已经明确的较大目标拆成 1–8 个相互独立的后台任务；每项写清目标、边界与交付标准。按 outcome 逐项说明交办结果，accepted 仅代表已交办，failed 未能启动，unknown 未确认且不要重发。',
       parameters: Type.Object({
         developerTool: Type.Optional(Type.Union([Type.Literal('auto'), Type.Literal('wick'), Type.Literal('codex')])),
         tasks: Type.Array(Type.Object({
@@ -73,14 +73,19 @@ export function createHomeOrchestrationTools(
       },
     },
     {
-      name: 'list_tasks', label: '查看后台任务',
-      description: '按最近更新查看后台任务，以及每个任务的最新结论摘要与近期历史产物数量（跨轮次）。',
+      name: 'list_tasks', label: '查看后台任务或操作 Codex 会话',
+      description: '默认只读查看内部后台任务、最新结论与历史产物数量。外部会话单独传 externalAction，status 查询跟进中的会话，supplement 将本轮用户原话补充给原会话，open 应用户要求打开原生会话。可指定 externalSessionId，指代不清先澄清，禁止猜测最近会话。转述 notice，未确认不要重发。',
       parameters: Type.Object({
+        externalAction: Type.Optional(Type.Union([Type.Literal('status'), Type.Literal('supplement'), Type.Literal('open')])),
+        externalSessionId: Type.Optional(Type.String({ format: 'uuid' })),
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
         includeArchived: Type.Optional(Type.Boolean()),
       }, { additionalProperties: false }),
       execute: async (_id, raw, signal) => {
         signal?.throwIfAborted();
+        if (typeof raw === 'object' && raw && 'externalAction' in raw) {
+          return reply(await invoke({ kind: 'external_session', ...externalActionInput.parse(raw) }, signal));
+        }
         return reply(await invoke({ kind: 'list_tasks', ...listInput.parse(raw) }, signal));
       },
     },

@@ -720,6 +720,7 @@ export class HostApp {
     this.externalSessions = new CodexCoordinator(codexPort, this.#externalAgents, this.#store.externalSessions,
       () => this.syncWorkspace(true));
     this.#lead = new Workbench({
+      external: codexPort.connect ? { sessions: this.externalSessions, settings: this.#externalAgents } : undefined,
       routeDeveloper: request => this.#externalAgents.route(request),
       store: this.#store,
       agent: runtime,
