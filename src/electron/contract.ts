@@ -1,3 +1,4 @@
+import type { ExternalState, ExternalUpdate } from '../codex/codex-contract.ts';
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi/pi-contract.ts';
 import type { UserAnswer } from '../storage/domain.ts';
 import type {
@@ -193,6 +194,8 @@ export interface WickApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  externalAgentsGetState(): Promise<ExternalState>;
+  externalAgentsUpdateSettings(input: ExternalUpdate): Promise<ExternalState>;
   proactivityState(): Promise<ProactivityActiveState>;
   proactivityUpdateSettings(input: ProactivitySettingsPatch): Promise<ProactivitySettings>;
   proactivityCancelCommitment(input: { commitmentId: string }): Promise<ProactivityActiveState>;

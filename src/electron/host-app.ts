@@ -1,3 +1,5 @@
+import { createCodexPort, type CodexPort } from '../codex/codex-port.ts';
+import { ExternalAgents } from '../codex/codex-settings.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -242,6 +244,7 @@ export type HostAgentRuntime = AgentRuntime & IpcAgentRuntime & {
 };
 
 export type HostAppOptions = {
+  createCodexPort?: () => CodexPort;
   /** Overrides the Pi runtime factory; production uses the real `PiHost`. */
   createAgentRuntime?: (input: {
     directory: string;
@@ -405,6 +408,7 @@ export class HostApp {
   #voiceHotkeyApplied: string | null = null;
   #outsideClickGuardKey: string | null = null;
   #arbiter: HotkeyArbiter;
+  #externalAgents!: ExternalAgents;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
   #cognition: CognitionModule | null = null;
@@ -709,7 +713,9 @@ export class HostApp {
     this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
     // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
     await this.#skills.refresh();
+    this.#externalAgents = new ExternalAgents(dataDirectory, (this.#options.createCodexPort ?? createCodexPort)());
     this.#lead = new Workbench({
+      routeDeveloper: request => this.#externalAgents.route(request),
       store: this.#store,
       agent: runtime,
       directory: dataDirectory,
@@ -1494,6 +1500,7 @@ export class HostApp {
           },
           triggerDream: () => this.#cognitionScheduler!.triggerManual(),
         } : undefined,
+        externalAgents: this.#externalAgents,
         proactivity: this.#proactivity && this.#proactivityPreferences ? {
           state: () => this.#proactivity!.listActiveState(),
           updateSettings: async patch => {
@@ -1620,6 +1627,9 @@ export class HostApp {
         return { ok: true, value };
       } catch (error) {
         const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : '请求失败。';
+        if (method === 'externalAgentsUpdateSettings' && error instanceof z.ZodError) {
+          error = new UserError(message, 400);
+        }
         const code = error instanceof UserError ? `WICK_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
         this.#logger?.warn('ipc.end', {
           channel, requestId, durationMs: Date.now() - startedAt, ok: false, code,

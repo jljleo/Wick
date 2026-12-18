@@ -67,12 +67,17 @@ const sameImageIds = (left: string[] | undefined, right: string[] | undefined) =
   JSON.stringify(left ?? []) === JSON.stringify(right ?? []);
 const IMAGE_ONLY_PROMPT = '请结合附带的图片回答。';
 const FILE_ONLY_PROMPT = '请结合附带的本地文件回答。';
+type DeveloperRouter = (request: 'auto' | 'codex') => Promise<
+  { selected: 'wick'; notice?: string } | { selected: 'codex' | null; notice: string }
+>;
+
 export class Workbench {
   #store: Store;
   #runtime: AgentRuntime;
   #directory: string;
   #settings: () => PiSettings;
   #idleMs: number;
+  #routeDeveloper?: DeveloperRouter;
   #capabilities: CapabilityHub;
   #supportsImage: (model: PiModelSelection) => boolean;
   #onChange: (urgent: boolean) => void;
@@ -101,6 +106,7 @@ export class Workbench {
   #mcpStore?: McpConfigStore;
 
   constructor(input: {
+    routeDeveloper?: DeveloperRouter;
     store: Store;
     agent: AgentRuntime;
     directory: string;
@@ -135,6 +141,7 @@ export class Workbench {
     this.#cognition = input.cognition;
     this.#proactivity = input.proactivity;
     this.#onUserSend = input.onUserSend;
+    this.#routeDeveloper = input.routeDeveloper;
     this.#capabilities = new CapabilityHub({ pathLocks: input.local?.pathLocks })
       .register(new BrowserCapability(input.browser, input.activeForegroundTab))
       .register(new WebFetchCapability());
@@ -1600,6 +1607,14 @@ export class Workbench {
     }
     if (action.kind === 'dispatch_tasks') {
       signal.throwIfAborted();
+      if (action.developerTool && action.developerTool !== 'wick') {
+        const route = await this.#routeDeveloper?.(action.developerTool);
+        signal.throwIfAborted();
+        if (this.#scheduler.runId(sessionId) !== runId) throw new UserError('当前任务已结束。', 409);
+        if (!route && action.developerTool === 'codex') throw new UserError('Codex 未连接，是否改由 Wick 内置执行？', 403);
+        if (route && route.selected !== 'wick') return { kind: 'developer_route' as const, ...route };
+        if (route?.notice) return { ...this.#dispatchTasks(sessionId, runId, action.tasks), notice: route.notice };
+      }
       return this.#dispatchTasks(sessionId, runId, action.tasks);
     }
     if (action.kind === 'continue_task') {

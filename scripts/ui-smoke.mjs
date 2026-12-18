@@ -1594,11 +1594,25 @@ try {
         ['语音交互', 'settings-voice'],
         ['本地文件与授权', 'settings-local-files'],
         ['灵动岛与快捷键', 'settings-hotkey'],
+        ['开发工具', 'settings-external-agents'],
         ['命令、技能与 MCP', 'settings-commands'],
       ]) {
         await main.locator('.settings-nav button', { hasText: label }).click();
         await main.getByRole('heading', { name: label }).waitFor({ state: 'visible', timeout: 5000 });
         await main.waitForTimeout(200);
+        if (slug === 'settings-external-agents') {
+          const toggle = main.getByRole('checkbox', { name: '连接 Codex' });
+          await toggle.click();
+          const consent = main.getByRole('alertdialog');
+          await consent.waitFor({ state: 'visible' });
+          assert.match(await consent.innerText(), /当轮原话.*现场.*看屏图像.*保存/);
+          const consentShot = join(opts.outDir, `${slug}-consent-${theme}.png`);
+          await main.screenshot({ path: consentShot, animations: 'disabled' });
+          shots.push(consentShot);
+          await main.keyboard.press('Escape');
+          await consent.waitFor({ state: 'hidden' });
+          assert.equal(await toggle.isChecked(), false);
+        }
         if (slug === 'settings-local-files') {
           for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
             await main.getByRole('heading', { name: group, exact: true }).waitFor({ state: 'visible', timeout: 5000 });

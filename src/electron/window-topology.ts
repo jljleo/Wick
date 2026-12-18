@@ -48,6 +48,7 @@ export const SETTINGS_SECTIONS = [
   'screen',
   'voice',
   'local-files',
+  'external-agents',
   'commands-skills-mcp',
 ] as const;
 export const settingsSectionSchema = z.enum(SETTINGS_SECTIONS);

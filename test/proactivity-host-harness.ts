@@ -85,7 +85,7 @@ class MockWindow extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('closed'); }
 }
 
-export async function createProactivityHostHarness() {
+export async function createProactivityHostHarness(createCodexPort?: import('../src/electron/host-app.ts').HostAppOptions['createCodexPort']) {
   const root = await mkdtemp(join(tmpdir(), 'walla-proactivity-host-'));
   const profile = join(root, 'profile');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
@@ -235,6 +235,7 @@ export async function createProactivityHostHarness() {
 
   const hostApp = createHostApp(hostOs, {
     env,
+    createCodexPort,
     createAgentRuntime: () => runtime,
     proactivityIntervalMs: 15,
   });

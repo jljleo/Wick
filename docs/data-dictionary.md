@@ -60,6 +60,7 @@
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
+| `data/external-agents.json` | 宿主 ExternalAgents | 原子替换，权限 `0600`。保存 `codex.enabled`、首次确认共享时间 `codex.consentAcceptedAt`（ISO 时间或 null）、`developerToolOrder`（首位优先，必须含 wick）和 `confirmedProjectPaths`（已确认绝对路径，仅宿主维护）。断开保留顺位和确认记录，不存凭据或探测结果。 |
 | `data/bridge.json` | 主进程 | `0o600` 每浏览器独立授权凭证 |
 | `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`。新配置默认开启自动看屏与桌面操控（`autoContextEnabled`、`desktopControlEnabled`），实际能力另受系统权限和角色限制。手动图片默认保存（`ephemeral=false`），读取 v1 时保留原图片偏好，补齐开关并尝试升级。首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 | `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |

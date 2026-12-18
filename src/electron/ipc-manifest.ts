@@ -105,6 +105,8 @@ export const IPC_MANIFEST = {
   cognitionApplyAction: { channel: 'cognition:apply-action', packArgs: 'single', syncScope: 'workspace' },
   cognitionUpdateSettings: { channel: 'cognition:update-settings', packArgs: 'single' },
   cognitionTriggerDream: { channel: 'cognition:trigger-dream', packArgs: 'none', syncScope: 'workspace' },
+  externalAgentsGetState: { channel: 'external-agents:get-state', packArgs: 'none' },
+  externalAgentsUpdateSettings: { channel: 'external-agents:update-settings', packArgs: 'single', syncScope: 'workspace' },
   proactivityState: { channel: 'proactivity:state', packArgs: 'none' },
   proactivityUpdateSettings: { channel: 'proactivity:settings:update', packArgs: 'single' },
   proactivityCancelCommitment: { channel: 'proactivity:commitment:cancel', packArgs: 'single', syncScope: 'workspace' },

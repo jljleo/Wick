@@ -29,12 +29,13 @@ export const promptImageSchema = z.object({
 });
 export type PromptImage = z.infer<typeof promptImageSchema>;
 
+export const developerToolSchema = z.enum(['auto', 'wick', 'codex']);
 export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
   // Capability payloads are validated by their own adapter at the host boundary.
   z.object({ kind: z.literal('capability'), capability: z.string().min(1).max(80), action: z.unknown() }).strict(),
-  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+  z.object({ kind: z.literal('dispatch_tasks'), developerTool: developerToolSchema.optional(), tasks: z.array(z.object({
     title: z.string().trim().min(1).max(160), prompt: z.string().trim().min(1).max(20000),
   }).strict()).min(1).max(8) }).strict(),
   z.object({ kind: z.literal('continue_task'), taskId: z.uuid(),
@@ -72,7 +73,8 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
     .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
-  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+  z.object({ kind: z.literal('developer_route'), selected: z.literal('codex').nullable(), notice: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('dispatch_tasks'), notice: z.string().optional(), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
     outcome: dispatchOutcomeSchema,
   }).strict()).min(1).max(8) }).strict(),

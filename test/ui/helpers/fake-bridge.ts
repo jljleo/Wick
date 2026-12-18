@@ -1,3 +1,4 @@
+import type { ExternalState, ExternalUpdate } from '../../../src/codex/codex-contract.ts';
 import { interventionKey } from '../../../src/storage/intervention-key.ts';
 import type { AppTheme, WickApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
 import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
@@ -772,6 +773,24 @@ export class FakeWickBridge implements WickApi {
         status: 'committed', ranAt, processedTurns: 2, addedInferred: 1,
         narrowedCount: 0, expiredCount: 0, discardedByTombstone: 0,
       };
+    });
+  }
+
+  private external: ExternalState = {
+    codex: { enabled: false, consentAcceptedAt: null }, developerToolOrder: ['wick', 'codex'], environment: null,
+  };
+
+  async externalAgentsGetState() {
+    return this.run('externalAgentsGetState', [], () => clone(this.external));
+  }
+
+  async externalAgentsUpdateSettings(input: ExternalUpdate) {
+    return this.run('externalAgentsUpdateSettings', [input], () => {
+      if (input.codex) this.external.codex = { ...this.external.codex, ...input.codex };
+      if (input.developerToolOrder) this.external.developerToolOrder = input.developerToolOrder;
+      this.external.environment = this.external.codex.enabled
+        ? { version: '0.178.0', loggedIn: true, desktopInstalled: true } : null;
+      return clone(this.external);
     });
   }
 

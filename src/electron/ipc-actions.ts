@@ -1,3 +1,5 @@
+import { externalUpdateSchema } from '../codex/codex-contract.ts';
+import type { ExternalAgents } from '../codex/codex-settings.ts';
 import { z } from 'zod';
 import { UserError, taskTitleSchema, userAnswerSchema } from '../storage/domain.ts';
 import { piModelSelectionSchema, piSettingsSchema, type PiModelSelection } from '../pi/pi-contract.ts';
@@ -184,6 +186,7 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  externalAgents?: ExternalAgents;
   /** Host-built proactivity surface; absent only in minimal test compositions. */
   proactivity?: ProactivityIpcPort;
   /** Composite convergence hook: viewing/acking a task also withdraws offers bound to it. */
@@ -668,6 +671,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     }
     return { kind: 'none' };
   };
+  register('externalAgentsGetState', empty, () => dependencies.externalAgents!.state());
+  register('externalAgentsUpdateSettings', externalUpdateSchema, input => dependencies.externalAgents!.update(input));
   register('proactivityState', empty, () => requireProactivity().state());
   register('proactivityUpdateSettings', proactivitySettingsPatchSchema,
     input => requireProactivity().updateSettings(input));
