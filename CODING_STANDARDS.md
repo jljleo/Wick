@@ -26,7 +26,7 @@
 
 12. **测试命中真实边界**：改动网络传输、调度、权限或 IPC 生产路径时，核查回归测试是否真实驱动生产 seam（禁止只靠注入替身跳过被改代码或空断言放行）；复审多提交修复时按全范围 `git diff <prev-review-head>..HEAD` 核对，而非只看最后一个提交。
 13. **原生装包真验门禁**：审阅发版与验证改动时，核查 `package:smoke`、`voice-e2e` 与 macOS CI 是否真实驱动 `wick-helper` 就绪握手与 `sherpa-onnx-node` 原生加载，禁止凭惰性 `'idle'` 快照或加载前早退放行。
-14. **文案核对与单一真源同步**：精简文案前先保留故障排查、恢复指引与安全边界提示；改动 `data/*.json`、SQLite schema 或安全边界时同步更新 [架构与数据](docs/architecture.md)，进度、路线与延后债务只记 [任务与债务](tasks/todo.md)，不重复维护多份进度或数据字典。
+14. **文案核对与单一真源同步**：精简文案前先保留故障排查、恢复指引与安全边界提示；改动 SQLite 表列、持久化 JSON、外键或保留策略时核对源码并更新[数据字典](docs/data-dictionary.md)。安全边界同步到[架构](docs/architecture.md)，里程碑和延期债务记入[路线](tasks/todo.md)，单票状态见[工单流程](docs/agents/issue-tracker.md)。
 15. **门禁与重试矩阵**：由设置开关、角色或权限门控的写路径，必须覆盖关闭/无权限分支；角色工具集用负向断言固定（如后台 Task 不得挂载仅限 Home 的写入 Tool）。任何轮询或重试循环必须覆盖失败预算或退避，禁止失败后按固定间隔无限重调模型。
 16. **游标、派生标识与限额边界**：水位/游标只能推进到实际消费的行；删除、rowid 复用或尾部截断必须有回归测试。派生标识（如 topic fingerprint）按其持久化 schema 的上限做边界测试；展示用 `LIMIT` 不得充当正确性或安全门禁，须用索引存在性查询并覆盖第 N+1 条。
 17. **新工具契约与来源字段隔离**：新增或修改对话 Tool 时，宿主代填的来源字段（如 `sessionId`、`evidenceCutoffId`）不得暴露给模型，并同步纳入 `test/contracts.test.ts` 的 Zod/TypeBox 奇偶断言。

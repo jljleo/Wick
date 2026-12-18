@@ -107,11 +107,11 @@ export function ScreenSettingsSection() {
       <SettingSection title="自动看屏">
         <SettingRow
           as="label"
-          label="发送时自动附带当前窗口画面"
-          description="只在你从灵动岛发消息或语音停麦时抓取一帧前台窗口，用完即弃；工作台内发送、贴了图片或关闭本开关时都不抓屏。"
+          label="发送时自动附带画面"
+          description="从灵动岛发送或结束全局语音时，优先截取前台窗口，无法获取时可能截取光标所在的整块屏幕。画面可发送给当前模型，本地不保存。工作台发送或已附图片时不自动截图。"
         >
           <Switch
-            ariaLabel="发送时自动附带当前窗口画面"
+            ariaLabel="发送时自动附带画面"
             checked={settings?.autoContextEnabled ?? false}
             disabled={loading || saving || !settings}
             onCheckedChange={autoContextEnabled => void save({ autoContextEnabled })}
@@ -137,11 +137,11 @@ export function ScreenSettingsSection() {
       <SettingSection title="桌面操控">
         <SettingRow
           as="label"
-          label="允许后台任务在你看得见的前提下操控桌面"
-          description="仅后台任务可用，按可访问性动作优先、像素点击兜底；操控期间灵动岛常驻急停条，你随时可点急停或按 ⌥Esc，重新接管鼠标键盘也会立即停止。"
+          label="允许专属对话操控桌面"
+          description="后台任务无权操控桌面。专属对话优先使用辅助功能，必要时按坐标点击。可随时点击灵动岛急停、按 ⌥Esc 或接管键鼠来停止。"
         >
           <Switch
-            ariaLabel="允许后台任务在你看得见的前提下操控桌面"
+            ariaLabel="允许专属对话操控桌面"
             checked={settings?.desktopControlEnabled ?? false}
             disabled={loading || saving || !settings}
             onCheckedChange={desktopControlEnabled => void save({ desktopControlEnabled })}

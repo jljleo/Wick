@@ -29,7 +29,12 @@ const commitmentInput = z.object({
 }).strict();
 
 function reply(result: PeerResult) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(peerResultSchema.parse(result)) }], details: {} };
+  const validated = peerResultSchema.parse(result);
+  // Session ownership is host evidence, never a model-supplied routing handle.
+  const text = validated.kind === 'inspect_task'
+    ? JSON.stringify(validated, (key, value) => key === 'sessionId' ? undefined : value)
+    : JSON.stringify(validated);
+  return { content: [{ type: 'text' as const, text }], details: {} };
 }
 
 // Home-only orchestration surface: creates and follows up Tasks without exposing browser control.
@@ -39,7 +44,7 @@ export function createHomeOrchestrationTools(
   return [
     {
       name: 'dispatch_tasks', label: '派发后台任务',
-      description: '把已经明确的较大目标拆成 1–8 个相互独立的后台任务；每项写清目标、边界与交付标准。',
+      description: '把已经明确的较大目标拆成 1–8 个相互独立的后台任务；每项写清目标、边界与交付标准。按 outcome 逐项说明交办结果，accepted 仅代表已交办，failed 未能启动，unknown 未确认且不要重发。',
       parameters: Type.Object({
         tasks: Type.Array(Type.Object({
           title: Type.String({ minLength: 1, maxLength: 160 }),
@@ -54,7 +59,7 @@ export function createHomeOrchestrationTools(
     },
     {
       name: 'continue_task', label: '续接后台任务',
-      description: '在已有后台任务上继续对话或补充要求，不新建任务。',
+      description: '在已有后台任务上继续对话或补充要求，不新建任务。按 outcome 判断是否已续接，unknown 时不要重发。',
       parameters: Type.Object({
         taskId: Type.String({ format: 'uuid' }),
         prompt: Type.String({ minLength: 1, maxLength: 20000 }),
@@ -68,7 +73,7 @@ export function createHomeOrchestrationTools(
     },
     {
       name: 'list_tasks', label: '查看后台任务',
-      description: '按最近更新查看后台任务，以及每个任务的最新结论摘要与产物数量。',
+      description: '按最近更新查看后台任务，以及每个任务的最新结论摘要与近期历史产物数量（跨轮次）。',
       parameters: Type.Object({
         limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
         includeArchived: Type.Optional(Type.Boolean()),
@@ -80,7 +85,7 @@ export function createHomeOrchestrationTools(
     },
     {
       name: 'inspect_task', label: '查看任务详情',
-      description: '只读取某个后台任务的最新执行结论、阻塞待处理原因与最近交付产物；不会启动新的执行或写入任何内容。',
+      description: '只读最新轮结论、待处理原因和 runEvidence。hasFileWrites 为 false 时说明未找到本轮写入记录。顶层 artifacts 和 artifactCount 是近期历史，不能证明本轮更新或当前文件内容。',
       parameters: Type.Object({
         taskId: Type.String({ format: 'uuid' }),
       }, { additionalProperties: false }),

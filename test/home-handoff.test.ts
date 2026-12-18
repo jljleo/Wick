@@ -51,10 +51,12 @@ test('H01-1 readTaskOutcome 截断最新 Run 结论并列出最近产物', () =>
     assert.equal(outcome.outcomeSummary, '甲'.repeat(400));
     assert.equal(outcome.pendingReason, null);
     assert.equal(outcome.browserOutcomeUncertain, false);
+    assert.equal(outcome.runEvidence?.artifactCount, 14);
+    assert.equal(outcome.runEvidence?.artifacts.length, 12);
     assert.equal(outcome.artifactCount, 14);
     assert.equal(outcome.artifacts.length, 12);
     assert.deepEqual(outcome.artifacts[0], {
-      kind: 'screenshot', name: '核对截图', relativePath: 'screens/check.png', at: outcome.artifacts[0]!.at,
+      sessionId, runId: run.id, kind: 'screenshot', name: '核对截图', relativePath: 'screens/check.png', at: outcome.artifacts[0]!.at,
     });
     assert.equal(outcome.artifacts[1]?.name, 'report-12.md');
     assert.deepEqual(outcome.artifacts.slice(2).map(item => item.name),
@@ -83,6 +85,7 @@ test('H01-2 从未运行过的 Task 返回尚未执行与空产物', () => {
     assert.equal(outcome.outcomeSummary, '尚未执行');
     assert.equal(outcome.pendingReason, null);
     assert.equal(outcome.browserOutcomeUncertain, false);
+    assert.equal(outcome.runEvidence, null);
     assert.equal(outcome.artifactCount, 0);
     assert.deepEqual(outcome.artifacts, []);
   } finally {
@@ -452,4 +455,44 @@ test('sendHomeMessage 携带有效 BrowserTargetContext 注入上下文，后台
   } finally {
     await f.close();
   }
+});
+
+test('交办证据按会话与执行定位，历史、同名、改写和超出窗口的写入分别核对', () => {
+  const store = new Store(':memory:');
+  try {
+    const { task, sessionId } = seedTask(store);
+    const write = (runId: string | null, absolutePath: string) => store.agents.event(sessionId, runId, {
+      kind: 'change', text: '写入', exitCode: null,
+      localFileAction: { action: 'write', outcome: 'completed', scope: 'grant', absolutePath, summary: '写入' },
+    });
+    write(null, '/private/legacy.md');
+    const first = store.agents.startTurn(sessionId, '第一版', null);
+    for (const dir of ['a', 'a', 'b']) write(first.id, '/private/' + dir + '/result.md');
+    store.agents.finishTurn(sessionId, first.id, 'succeeded', '原结论', null);
+    const next = store.agents.startTurn(sessionId, '第二版', null);
+    store.agents.finishTurn(sessionId, next.id, 'succeeded', '文字', null);
+    const latest = readTaskOutcome(store, task.id, () => false);
+    assert.equal(latest.artifactCount, 3);
+    assert.equal(latest.artifacts.at(-1)?.runId, null);
+    assert.equal(latest.runEvidence?.artifactCount, 0);
+    assert.equal(latest.runEvidence?.runId, next.id);
+    const third = store.agents.startTurn(sessionId, '再修改', null);
+    write(third.id, '/private/a/result.md');
+    for (let i = 0; i < 501; i++) store.agents.event(sessionId, third.id, { kind: 'status', text: '处理中', exitCode: null });
+    store.agents.finishTurn(sessionId, third.id, 'succeeded', '新结论', null);
+    const current = readTaskOutcome(store, task.id, () => false);
+    assert.equal(current.artifactCount, 0);
+    assert.equal(current.runEvidence?.artifactCount, 1);
+    const target = { sessionId, runId: first.id };
+    const old = readTaskOutcome(store, task.id, () => false, { target });
+    assert.equal(old.outcomeSummary, '原结论');
+    assert.equal(old.runEvidence?.artifactCount, 2);
+    assert.ok(old.runEvidence?.artifacts.every(ref => ref.sessionId === sessionId && ref.runId === first.id));
+    assert.doesNotMatch(JSON.stringify(old), /private/);
+    for (const bad of [{ ...target, sessionId: seedTask(store).sessionId }, { ...target, runId: randomUUID() }]) {
+      const missing = readTaskOutcome(store, task.id, () => false, { target: bad });
+      assert.equal(missing.runEvidence, null);
+      assert.equal(missing.outcomeSummary, '无法确认指定轮次');
+    }
+  } finally { store.close(); }
 });

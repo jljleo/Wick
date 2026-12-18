@@ -33,7 +33,14 @@ export function residentProcess(channel: PiChannel, input: AgentOpen, onExit: (e
   });
   channel.onMessage(raw => {
     const parsed = residentOutputSchema.safeParse(raw);
-    if (!parsed.success) { rejectReady(new UserError('Agent 进程返回无效协议。')); channel.kill(); return; }
+    if (!parsed.success) {
+      const error = new UserError('Agent 进程返回无效协议。');
+      closing = true;
+      rejectReady(error);
+      finishTurn(error);
+      channel.kill();
+      return;
+    }
     const message = parsed.data;
     if (message.kind === 'agent_ready') { sessionFile = message.sessionFile; maybeReady(); return; }
     if (message.kind === 'agent_error' && message.runId === null) {

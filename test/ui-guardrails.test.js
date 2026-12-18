@@ -856,6 +856,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     await mkdir(join(root, 'docs/agents'), { recursive: true });
     await mkdir(join(root, '.agents/skills/demo'), { recursive: true });
     await mkdir(join(root, '.cursor/skills'), { recursive: true });
+    await mkdir(join(root, '.pi/skills'), { recursive: true });
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
@@ -885,6 +886,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     await writeFile(join(root, 'docs/agents/domain.md'), 'See [missing](./missing.md).\n');
     await writeFile(join(root, '.agents/skills/demo/SKILL.md'), 'See [missing-feature](./features/none.md).\n');
     await symlink('../../.agents/skills/nonexistent', join(root, '.cursor/skills/broken-link'));
+    await symlink('../../.agents/skills/nonexistent', join(root, '.pi/skills/broken-link'));
 
     const bad = await checkUiGuardrails(root);
     assert.equal(bad.ok, false);
@@ -898,6 +900,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     assert.match(joined, /docs\/agents\/domain\.md has broken local markdown link "\.\/missing\.md"/);
     assert.match(joined, /\.agents\/skills\/demo\/SKILL\.md has broken local markdown link "\.\/features\/none\.md"/);
     assert.match(joined, /\.cursor\/skills\/broken-link is a broken skill symlink/);
+    assert.match(joined, /\.pi\/skills\/broken-link is a broken skill symlink/);
 
     await rm(join(root, 'src/core/bad-core.ts'));
     await rm(join(root, 'src/electron/bad-power.ts'));
@@ -908,7 +911,9 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     await writeFile(join(root, 'docs/agents/domain.md'), '# Domain\n');
     await writeFile(join(root, '.agents/skills/demo/SKILL.md'), '# Demo\n');
     await rm(join(root, '.cursor/skills/broken-link'));
+    await rm(join(root, '.pi/skills/broken-link'));
     await symlink('../../.agents/skills/demo', join(root, '.cursor/skills/demo'));
+    await symlink('../../.agents/skills/demo', join(root, '.pi/skills/demo'));
 
     const good = await checkUiGuardrails(root);
     assert.deepEqual(good, { ok: true, errors: [] });

@@ -20,8 +20,6 @@ type CompletedTurn = {
   taskId: string;
   runId: string;
   text: string;
-  dispatchedCount?: number;
-  continuedTitle?: string | null;
 };
 
 /** Owns per-run voice state so a background Task can never overwrite Home's receipt. */
@@ -151,7 +149,7 @@ export class VoiceCoordinator {
         const homeId = result.detail.home.id;
         this.#speakReceipt(result, homeId);
         if (stagedImageIds?.length) {
-          this.#submitted({ scope: origin.scope, taskId: homeId, runId: result.detail.runs[0]?.id ?? '', imageIds: stagedImageIds });
+          this.#submitted({ scope: origin.scope, taskId: homeId, runId: result.runId, imageIds: stagedImageIds });
         }
         return;
       }
@@ -197,13 +195,7 @@ export class VoiceCoordinator {
     const tracked = this.#runs.get(turn.runId);
     if (tracked) this.#runs.delete(turn.runId);
     if (this.#disposed) return;
-    const text = turn.scope === 'home'
-      ? (turn.dispatchedCount
-        ? `已为你启动 ${turn.dispatchedCount} 个后台任务`
-        : turn.continuedTitle
-          ? `已续接到任务：${turn.continuedTitle}`
-          : turn.text)
-      : tracked ? turn.text : null;
+    const text = turn.scope === 'home' || tracked ? turn.text : null;
     if (text) void this.#voice()?.speakReply(text).catch(() => {});
   }
 
@@ -218,22 +210,20 @@ export class VoiceCoordinator {
     this.#pendingContext = null;
   }
 
-  #speakReceipt(result: { dispatchedTaskIds: string[]; continuedTaskId: string | null }, homeId: string): void {
-    const last = this.#lead.getHome()?.messages.at(-1);
-    if (!result.dispatchedTaskIds.length && !result.continuedTaskId && last?.text) {
-      this.handleCompletedTurn({ scope: 'home', taskId: homeId, runId: '', text: last.text });
-      return;
+  #speakReceipt(result: Awaited<ReturnType<HomeCoordinatorPort['sendHomeMessage']>>, homeId: string): void {
+    const { receipts, runId, reply } = result;
+    const continued = receipts.filter(item => item.kind === 'continued' && item.outcome === 'accepted');
+    const accepted = receipts.filter(item => item.kind === 'spawned' && item.outcome === 'accepted').length;
+    const failed = receipts.filter(item => item.outcome === 'failed').length;
+    const unknown = receipts.filter(item => item.outcome === 'unknown').length;
+    let text = receipts.length ? [
+      accepted && `${accepted} 项已交办`, continued.length && `${continued.length} 项已续接`,
+      failed && `${failed} 项未能启动`, unknown && `${unknown} 项未确认`,
+    ].filter(Boolean).join('，') : reply;
+    if (receipts.length === 1 && continued[0]) {
+      try { text = `已续接到任务：${this.#lead.getTask(continued[0].taskId).task.title}`; }
+      catch { /* The target may have been deleted since dispatch. */ }
     }
-    const continuedTitle = result.continuedTaskId
-      ? (() => { try { return this.#lead.getTask(result.continuedTaskId).task.title; } catch { return null; } })()
-      : null;
-    this.handleCompletedTurn({
-      scope: 'home',
-      taskId: homeId,
-      runId: '',
-      text: last?.text ?? '',
-      dispatchedCount: result.dispatchedTaskIds.length,
-      continuedTitle,
-    });
+    this.handleCompletedTurn({ scope: 'home', taskId: homeId, runId, text });
   }
 }

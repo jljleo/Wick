@@ -1,6 +1,6 @@
 import type { ClockPort, SystemPowerPort } from '../core/cognition-contract.ts';
 import type {
-  CommitmentRecord, EvaluateTriggerResult, ProactivityModule, ProactivityTrigger, TaskSettledTrigger,
+  CommitmentRecord, EvaluateTriggerResult, ProactivityModule, ProactivityTrigger,
 } from '../core/proactivity-contract.ts';
 import type { CommitmentEvidence } from '../core/proactivity-evidence.ts';
 import type { ProactiveSourceAdapter } from '../core/proactivity-source.ts';
@@ -18,7 +18,7 @@ export type ProactivitySchedulerDeps = {
   /** Deterministic read-only collection bound to the shared PathBoundaryGuard. */
   readEvidence: (commitment: CommitmentRecord, signal: AbortSignal) => Promise<CommitmentEvidence>;
   /** The Stage B read-only task projection, reused for `TaskSettled` triggers. */
-  readTaskOutcome: (taskId: string) => TaskOutcomeSnapshot;
+  readTaskOutcome: (taskId: string, target: { sessionId: string; runId: string }) => TaskOutcomeSnapshot;
   /** Home is not a background Task: its settled runs never become `TaskSettled` offers. */
   isTaskEligible?: (taskId: string) => boolean;
   intervalMs?: number;
@@ -89,30 +89,21 @@ export class ProactivityScheduler {
     await this.#drainPromise;
   }
 
-  notifyTaskSettled(taskId: string, runId: string): void {
+  notifyTaskSettled(taskId: string, runId: string, sessionId: string): void {
     if (this.#stopped || this.#suspended) return;
-    const { enabled, sources } = this.#deps.settings();
-    if (!enabled || !sources.internalTasks) return;
-    if (this.#deps.isTaskEligible && !this.#deps.isTaskEligible(taskId)) return;
-    let outcome: TaskOutcomeSnapshot;
-    try {
-      outcome = this.#deps.readTaskOutcome(taskId);
-    } catch (error) {
-      this.#deps.onError?.(error);
-      return;
-    }
-    const trigger: TaskSettledTrigger = {
-      kind: 'TaskSettled',
-      taskId,
-      runId,
-      title: outcome.title,
-      status: outcome.status,
-      outcomeSummary: outcome.outcomeSummary,
-      pendingReason: outcome.pendingReason,
-      // The settled run is the evidence identity: a later run invalidates any bound offer.
-      evidenceFingerprint: `task:${taskId}:${runId}:${outcome.latestRunId ?? 'none'}`,
-    };
-    this.#enqueue(signal => this.#evaluate(trigger, signal).then(() => {}));
+    this.#enqueue(async signal => {
+      const { enabled, sources } = this.#deps.settings();
+      if (!enabled || !sources.internalTasks) return;
+      if (this.#deps.isTaskEligible && !this.#deps.isTaskEligible(taskId)) return;
+      const outcome = this.#deps.readTaskOutcome(taskId, { sessionId, runId });
+      if (outcome.latestRunId !== runId || outcome.runEvidence?.sessionId !== sessionId
+        || outcome.runEvidence.runId !== runId) return;
+      await this.#evaluate({
+        kind: 'TaskSettled', taskId, runId, title: outcome.title, status: outcome.status,
+        outcomeSummary: outcome.outcomeSummary, pendingReason: outcome.pendingReason,
+        evidenceFingerprint: `task:${taskId}:${runId}:${outcome.latestRunId}`,
+      }, signal);
+    });
   }
 
   /** Aborts the in-flight gate call and drops queued work; pending Commitment rows stay untouched. */

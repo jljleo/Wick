@@ -72,7 +72,6 @@ import type {
   OfferRecord, OfferResponseAction, ProactivityActiveState, ProactivityModule,
 } from '../core/proactivity-contract.ts';
 import { collectCommitmentEvidence } from '../core/proactivity-evidence.ts';
-import { readTaskOutcome } from '../storage/workspace-view.ts';
 import { McpConfigStore } from '../mcp/mcp-store.ts';
 import { McpPool } from '../mcp/mcp-pool.ts';
 import {
@@ -743,7 +742,7 @@ export class HostApp {
       },
       onRunSettled: event => {
         this.#voiceCoordinator?.forgetRun(event.runId);
-        this.#proactivityScheduler?.notifyTaskSettled(event.taskId, event.runId);
+        this.#proactivityScheduler?.notifyTaskSettled(event.taskId, event.runId, event.sessionId);
       },
       onProactivityChanged: () => this.#broadcastProactivityChanged(),
       browser: directory => {
@@ -773,6 +772,7 @@ export class HostApp {
     }
     if (this.#proactivity && this.#powerAdapter && this.#store) {
       const proactivityStore = this.#store;
+      const readTaskOutcome = this.#lead.readTaskOutcome.bind(this.#lead);
       const proactivityPreferences = this.#proactivityPreferences;
       const guard = this.#local?.guard ?? new PathBoundaryGuard({ dataDirectory });
       const mcpSource = new McpProactiveSourceAdapter({
@@ -806,7 +806,7 @@ export class HostApp {
           ? { intervalMs: this.#options.proactivityIntervalMs } : {}),
         externalSource: mcpSource,
         readEvidence: (commitment, signal) => collectCommitmentEvidence(commitment, signal, {
-          store: proactivityStore, guard,
+          store: proactivityStore, guard, readOutcome: readTaskOutcome,
           assertReadablePath: ({ taskId, path }) => {
             const local = this.#local;
             if (!local) throw new UserError('本地文件能力暂不可用。', 503);
@@ -814,7 +814,7 @@ export class HostApp {
           },
           readMcpSource: (sourceId, evidenceSignal) => mcpSource.readSnapshot(sourceId, evidenceSignal),
         }),
-        readTaskOutcome: taskId => readTaskOutcome(proactivityStore, taskId, () => false),
+        readTaskOutcome,
         isTaskEligible: taskId => {
           try { return !proactivityStore.workspace.task(taskId).home; } catch { return false; }
         },

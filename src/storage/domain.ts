@@ -93,6 +93,13 @@ export type ScreenAttachmentEventItem = z.infer<typeof screenAttachmentEventItem
 
 export const EVENT_TEXT_MAX_CHARS = 16000;
 
+export const dispatchOutcomeSchema = z.enum(['accepted', 'failed', 'unknown']);
+const dispatchReceiptSchema = z.object({
+  dispatchId: z.uuid(), taskId: z.uuid(), sessionId: z.uuid(),
+  runId: z.uuid().nullable(), outcome: z.enum(['accepted', 'failed']),
+}).strict().refine(value => value.outcome !== 'accepted' || value.runId !== null);
+export type DispatchReceipt = z.infer<typeof dispatchReceiptSchema>;
+
 export const taskDispatchEventSchema = z.object({
   dispatchId: z.uuid(),
   kind: z.enum(['spawned', 'continued', 'reassigned']),
@@ -103,6 +110,7 @@ export const taskDispatchEventSchema = z.object({
   targetTaskId: z.uuid().optional(),
   targetRunId: z.uuid().optional(),
   supersededByTaskId: z.uuid().optional(),
+  supersedesDispatchId: z.uuid().optional(),
 }).strict();
 export type TaskDispatchEvent = z.infer<typeof taskDispatchEventSchema>;
 
@@ -138,6 +146,7 @@ export const eventSchema = z.object({
   localFileAction: localFileActionSchema.optional(),
   commandAction: commandActionSchema.optional(),
   taskDispatch: taskDispatchEventSchema.optional(),
+  dispatchReceipt: dispatchReceiptSchema.optional(),
   desktopAction: desktopActionSchema.optional(),
   mcpAction: mcpActionSchema.optional(),
 }).strict();

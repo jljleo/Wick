@@ -160,7 +160,7 @@ test('C07-a 晨间交接：list_tasks/inspect_task 返回真实分歧、阻塞�
     );
 
     const blocked = f.store.workspace.createTask({ title: '权限申请草稿', model: TASK_MODEL });
-    f.store.agents.startTurn(blocked.session.id, '准备权限申请', null, randomUUID());
+    const blockedRun = f.store.agents.startTurn(blocked.session.id, '准备权限申请', null, randomUUID());
     f.store.agents.event(blocked.session.id, null, {
       kind: 'status', exitCode: null, text: '等待审批',
       approval: {
@@ -170,6 +170,9 @@ test('C07-a 晨间交接：list_tasks/inspect_task 返回真实分歧、阻塞�
       },
     });
 
+    assert.match(f.lead.readTaskOutcome(blocked.task.id).pendingReason ?? '', /git push origin main/);
+    const exact = f.lead.readTaskOutcome(blocked.task.id, { sessionId: blocked.session.id, runId: blockedRun.id });
+    assert.equal(exact.pendingReason, null, '无 runId 的待办不能归给指定轮次');
     const divergentRunsBefore = f.store.agents.participantHistory([divergent.session.id]).runs.length;
     const blockedRunsBefore = f.store.agents.participantHistory([blocked.session.id]).runs.length;
     const pendingBefore = f.store.agents.pending([divergent.session.id, blocked.session.id]).length;

@@ -371,15 +371,32 @@ test('grouped queue orders approvals oldest-first FIFO while deliveries and offe
     activeOffers: [offer({ taskId: TASK_A, id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1' })],
   }));
   assert.deepEqual(projection.groupedQueue.approvals.map(card => card.interventionKey), [
-    `${TASK_A}:approval:old`,
-    `${TASK_B}:approval:new`,
+    's:approval:old',
+    's:approval:new',
   ]);
   assert.deepEqual(projection.groupedQueue.deliveries.map(card => card.taskId), [TASK_C]);
   assert.deepEqual(projection.groupedQueue.offers.map(card => card.offerId), ['aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1']);
   assert.equal(projection.pendingCount, 4);
   assert.equal(projection.overflowCount, 3);
   assert.equal(projection.focusCard?.kind, 'approval');
-  assert.equal(projection.focusCard.interventionKey, `${TASK_A}:approval:old`);
+  assert.equal(projection.focusCard.interventionKey, 's:approval:old');
+});
+
+test('一个旧任务的两个会话同 ID 不合并，恢复与实时按会话、版本去重', () => {
+  const proposal = (sessionId: string, revision: number) => ({
+    sessionId, agentName: 'Wick', request: null, plan: {
+      planId: 'shared', revision, phase: 'proposed' as const, change: 'material' as const,
+      summary: '方案', details: '详情', reason: '原因', basis: '依据',
+    },
+  });
+  const a = task(TASK_A, { pending: [proposal('one', 1)] });
+  const b = task(TASK_A, { pending: [proposal('two', 1)] });
+  assert.deepEqual(collectUnreadDeliveryIds([a], [b], null), [TASK_A]);
+  const tasks = [task(TASK_A, { pending: [...a.pending, ...b.pending, proposal('one', 2)] })];
+  const liveInterventions = [{ taskId: TASK_A, title: '甲', summary: '新版', interventionKey: 'one:plan:shared:2', arrivalSeq: 1 }];
+  const merged = mergeIslandPendingInterventions({ tasks, liveInterventions });
+  assert.deepEqual(merged.map(item => item.interventionKey), ['one:plan:shared:2', 'one:plan:shared:1', 'two:plan:shared:1']);
+  assert.equal(projectIslandSurface({ tasks, island: IDLE }).groupedQueue.approvals.length, 3);
 });
 
 test('持久化待办合并保留事件原始 occurredAt，后续任务更新不会重排 FIFO', () => {
@@ -405,8 +422,8 @@ test('持久化待办合并保留事件原始 occurredAt，后续任务更新不
   ]);
   const projected = projectIslandSurface(input({ pendingInterventions: merged }));
   assert.deepEqual(projected.groupedQueue.approvals.map(card => card.interventionKey), [
-    `${TASK_A}:plan:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:1`,
-    `${TASK_B}:request:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
+    `session-a:plan:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:1`,
+    `session-b:request:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`,
   ]);
 });
 

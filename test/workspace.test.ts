@@ -597,7 +597,7 @@ test('BUG-0159：浏览器动作完成后模型失败时，宿主拒绝重发直
       () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '再次提交' }),
       /浏览器动作结果待核对/,
     );
-    const reviewed = f.lead.reviewBrowserOutcome(f.task.id);
+    const reviewed = f.lead.reviewBrowserOutcome(f.task.id, run.id);
     assert.equal(reviewed.browserOutcomeReviewedRunId, run.id);
     assert.equal(f.store.workspace.task(f.task.id).browserOutcomeReviewedRunId, run.id);
 
@@ -670,7 +670,7 @@ test('BUG-0162：未成功结束的浏览器 Run 一律要求核对，即使没�
         () => f.lead.sendTaskMessage({ taskId: f.task.id, text: '核对前不得重发' }),
         /浏览器动作结果待核对/,
       );
-      const reviewed = f.lead.reviewBrowserOutcome(f.task.id);
+      const reviewed = f.lead.reviewBrowserOutcome(f.task.id, run.id);
       assert.equal(reviewed.browserOutcomeReviewedRunId, run.id);
     } finally {
       await f.close();
@@ -3329,7 +3329,8 @@ test('Stage B：Home 只读附带本地文件并原样透传给后台 Task，越
     const contextId = staged.items[0]!.id;
     const canonicalNotes = join(await realpathOr(repo), 'notes.md');
 
-    const sent = await f.lead.sendHomeMessage({ text: '', stagedFileContextIds: [contextId] });
+    const input = { text: '', stagedFileContextIds: [contextId], requestId: randomUUID() };
+    const sent = await f.lead.sendHomeMessage(input);
     assert.equal(turns.length >= 1, true);
     assert.match(turns[0]?.contextPrompt ?? '', new RegExp(canonicalNotes.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(turns[0]?.text ?? '', /请结合附带的本地文件/);
@@ -3350,6 +3351,13 @@ test('Stage B：Home 只读附带本地文件并原样透传给后台 Task，越
       event.fileContext?.items.some(item => item.id === contextId)));
     assert.equal(f.store.agents.pending([f.store.workspace.home()!.primarySessionId, taskSessionId]).length, 0,
       'Home 的只读文件动作绝不能产生 Approval');
+    f.local!.discard(contextId);
+    const replayed = await f.lead.sendHomeMessage(input);
+    assert.deepEqual(replayed.receipts, sent.receipts);
+    assert.equal(replayed.run.id, sent.run.id);
+    await assert.rejects(f.lead.sendHomeMessage({ ...input, stagedFileContextIds: [randomUUID()] }), { status: 409 });
+    await assert.rejects(f.lead.sendHomeMessage({ ...input, requestId: randomUUID() }), { status: 404 });
+    assert.equal(turns.length, 2, '回放与无效请求不得再次访问本地文件或启动新轮次');
   } finally {
     await f.close();
   }

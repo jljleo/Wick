@@ -3,6 +3,7 @@ import { lstat, open } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { Store } from '../storage/store.ts';
 import { UserError } from '../storage/domain.ts';
+import { browserOutcomeUncertain } from '../browser/browser-capability.ts';
 import { readTaskOutcome } from '../storage/workspace-view.ts';
 import type { PathBoundaryGuard } from '../local/path-boundary.ts';
 import type { CommitmentRecord } from './proactivity-contract.ts';
@@ -41,7 +42,7 @@ export type CommitmentEvidenceDeps = {
   /** Required: local evidence may only read inside an effective Folder Grant or managed artifacts. */
   assertReadablePath: CommitmentReadBoundary;
   /** Injectable for tests; defaults to the Stage B read-only task-outcome projection. */
-  readOutcome?: typeof readTaskOutcome;
+  readOutcome?: (taskId: string) => ReturnType<typeof readTaskOutcome>;
   /** Absent when no MCP signal source is configured: `mcp:` refs then stay unreadable. */
   readMcpSource?: CommitmentMcpSourceReader;
   maxTotalChars?: number;
@@ -95,17 +96,21 @@ export async function collectCommitmentEvidence(
   const maxTotalChars = deps.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS;
   const maxFileChars = deps.maxFileChars ?? DEFAULT_MAX_FILE_CHARS;
   const maxFileBytes = deps.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
-  const readOutcome = deps.readOutcome ?? readTaskOutcome;
   const parts: string[] = [];
 
   signal.throwIfAborted();
   if (commitment.taskId) {
     try {
-      const outcome = readOutcome(deps.store, commitment.taskId, () => false);
-      parts.push(`任务「${outcome.title}」（${outcome.status}）：${outcome.outcomeSummary}`);
+      const outcome = deps.readOutcome?.(commitment.taskId)
+        ?? readTaskOutcome(deps.store, commitment.taskId, browserOutcomeUncertain);
+      parts.push(`任务「${outcome.title}」（${outcome.status}）最新轮：${outcome.outcomeSummary}`);
       if (outcome.pendingReason) parts.push(`待处理：${outcome.pendingReason}`);
-      if (outcome.artifactCount > 0) {
-        parts.push(`交付产物：${outcome.artifacts.map(item => item.name).join('、') || `${outcome.artifactCount} 项`}`);
+      const evidence = outcome.runEvidence;
+      if (evidence?.artifactCount) {
+        parts.push(`本轮产物记录：${evidence.artifacts.map(item => item.name).join('、')}（共 ${evidence.artifactCount} 项）`);
+      }
+      if (!evidence?.hasFileWrites) {
+        parts.push('未找到本轮写入记录。');
       }
     } catch (error) {
       if (error instanceof UserError && error.status === 404) {

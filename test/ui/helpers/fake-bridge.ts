@@ -1,3 +1,4 @@
+import { interventionKey } from '../../../src/storage/intervention-key.ts';
 import type { AppTheme, WickApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
 import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
 import type { VoiceModelId, VoiceModelRuntimeState } from '../../../src/voice/voice-contract.ts';
@@ -305,11 +306,21 @@ export class FakeWickBridge implements WickApi {
     return () => { if (previous) Object.defineProperty(window, 'wick', previous); else Reflect.deleteProperty(window, 'wick'); };
   }
   emitCompanionEvent(event: CompanionEvent): void { for (const listener of [...this.listeners]) listener(clone(event)); }
+  private identifyPending(task: TaskSummary) {
+    for (const entry of task.pending) {
+      const subject = entry.plan ?? entry.request ?? entry.approval;
+      if (subject) entry.interventionKey = interventionKey(entry.sessionId, subject);
+    }
+    if (task.latestRun && task.browserOutcomeUncertain) {
+      task.reviewInterventionKey = interventionKey(task.latestRun.agentId, { reviewRunId: task.latestRun.id });
+    }
+  }
   seedTask(summary: Partial<TaskSummary>, detail?: Partial<TaskDetail>): TaskSummary {
     const id = summary.id ?? uuid(); const sessionId = summary.primarySessionId ?? uuid(); const at = new Date().toISOString();
     const task: TaskSummary = { id, primarySessionId: sessionId, title: '新任务', paused: false, archivedAt: null,
       createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: false, status: 'idle', action: '', error: null, failure: null,
       latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
+    this.identifyPending(task);
     this.workspace.tasks.push(task);
     this.details.set(id, { task, messages: [], events: [], runs: [], messageCursor: 0, ...clone(detail ?? {}) });
     return clone(task);
@@ -355,6 +366,7 @@ export class FakeWickBridge implements WickApi {
   recordCalls(method: keyof WickApi): unknown[][] { return (this.calls.get(method) ?? []).map(args => [...args]); }
 
   getWorkspace() {
+    for (const task of this.workspace.tasks) this.identifyPending(task);
     return this.run('getWorkspace', [], () => clone(this.workspace));
   }
   seedHome(summary: Partial<TaskSummary> = {}): TaskSummary {
@@ -362,6 +374,7 @@ export class FakeWickBridge implements WickApi {
     const home: TaskSummary = { id, primarySessionId: sessionId, title: 'Wick · 专属对话', paused: false, archivedAt: null,
       createdAt: at, updatedAt: at, browserOutcomeReviewedRunId: null, home: true, status: 'idle', action: '', error: null, failure: null,
       latestRun: null, browserOutcomeUncertain: false, participants: [], pending: [], usage: null, ...clone(summary) };
+    this.identifyPending(home);
     this.workspace.home = home;
     this.homeDetails.set(id, { home, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 });
     return clone(home);
@@ -458,7 +471,7 @@ export class FakeWickBridge implements WickApi {
   }); }
   reviewBrowserOutcome(input: Parameters<WickApi['reviewBrowserOutcome']>[0]) { return this.run('reviewBrowserOutcome', [input], () => {
     const task = this.task(input.taskId);
-    if (!task.browserOutcomeUncertain || !task.latestRun) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'WICK_409' });
+    if (!needsBrowserOutcomeReview(task) || !task.latestRun || task.latestRun.id !== input.runId) throw Object.assign(new Error('当前没有待核对的浏览器动作结果。'), { code: 'WICK_409' });
     task.browserOutcomeReviewedRunId = task.latestRun.id; this.sync('workspace'); return clone(task);
   }); }
   pauseTask(input: Parameters<WickApi['pauseTask']>[0]) { return this.run('pauseTask', [input], () => { const task = this.task(input.taskId); task.status = 'paused'; task.paused = true; this.sync('workspace'); return clone(task); }); }
@@ -483,9 +496,9 @@ export class FakeWickBridge implements WickApi {
     } else task.status = 'running';
     this.sync('workspace'); return { runId };
   }); }
-  respondToTaskRequest(input: Parameters<WickApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
-  respondToTaskPlan(input: Parameters<WickApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.plan?.planId !== input.planId); this.sync('workspace'); }); }
-  respondToTaskApproval(input: Parameters<WickApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
+  respondToTaskRequest(input: Parameters<WickApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
+  respondToTaskPlan(input: Parameters<WickApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.plan?.planId !== input.planId || item.plan.revision !== input.revision); this.sync('workspace'); }); }
+  respondToTaskApproval(input: Parameters<WickApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
   getTaskScreenshot(input: Parameters<WickApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'WICK_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
   setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {

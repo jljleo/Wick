@@ -478,7 +478,7 @@ describe('Wick workbench', () => {
     const refreshed = (await fake.getTask({ taskId: task.id })).task;
     expect(refreshed.browserOutcomeUncertain).toBe(true);
     expect(refreshed.browserOutcomeReviewedRunId).toBe(run.id);
-    expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id }]);
+    expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id, runId: task.latestRun!.id }]);
   });
 
   test('screenshot gallery opens preview and isolates rejected images', async () => {
@@ -658,6 +658,23 @@ describe('Wick workbench', () => {
     await userEvent.click(screen.getByRole('button', { name: '确认长期授权' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
       { taskId: task.id, sessionId, approvalId, approved: true, grantScope: 'persistent' },
+    ]));
+  });
+
+  test('同任务两会话共用审批 ID，切换长期授权只影响对应卡片', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const approvalId = crypto.randomUUID();
+    const task = fake.seedTask({ pending: [0, 1].map(i => ({
+      sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: null,
+      approval: { approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '目录' + i,
+        targetApp: 'Finder', riskReason: '写入', grantScopeOptions: ['task', 'persistent'] },
+    })) });
+    await mount(fake, task.id);
+    await userEvent.click((await screen.findAllByRole('button', { name: '长期授权' }))[0]!);
+    expect(screen.getAllByRole('button', { name: '确认长期授权' })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '批准本次' }));
+    await waitFor(() => expect(fake.recordCalls('respondToTaskApproval').at(-1)).toEqual([
+      { taskId: task.id, sessionId: task.pending[1]!.sessionId, approvalId, approved: true, grantScope: 'task' },
     ]));
   });
 

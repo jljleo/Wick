@@ -5,8 +5,10 @@ import { VoiceCoordinator } from '../src/electron/voice-coordinator.ts';
 test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 run 隔离', async () => {
   const spoken: string[] = [];
   const submitted: string[] = [];
+  const pair = ['a', 'b'].map(taskId => ({ taskId, kind: 'spawned', outcome: 'accepted' }));
   let homeResult = {
-    detail: { home: { id: 'home' }, messages: [{ text: '直接回答' }], events: [], runs: [{ id: 'home-run' }], taskRefs: [], messageCursor: 0 },
+    receipts: pair, reply: '直接回答', runId: 'home-run',
+    detail: { home: { id: 'home' }, messages: [{ text: '另一轮回复' }], events: [], runs: [{ id: 'home-run' }], taskRefs: [], messageCursor: 0 },
     dispatchedTaskIds: ['a', 'b'], continuedTaskId: null as string | null,
   };
   const voice = {
@@ -33,11 +35,14 @@ test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 ru
     submitted: event => { submitted.push(`${event.scope}:${event.runId}`); },
   });
   await coordinator.handleTranscript({ autoSend: true, text: '做两件事', target: { kind: 'home' } } as never);
-  assert.deepEqual(spoken, ['已为你启动 2 个后台任务']);
-  homeResult = { ...homeResult, dispatchedTaskIds: [], continuedTaskId: 'task-1' };
+  assert.deepEqual(spoken, ['2 项已交办']);
+  homeResult = { ...homeResult, receipts: [{ taskId: 'task-1', kind: 'continued', outcome: 'accepted' }], dispatchedTaskIds: [], continuedTaskId: 'task-1' };
   await coordinator.handleTranscript({ autoSend: true, text: '继续', target: { kind: 'home' } } as never);
   assert.equal(spoken.at(-1), '已续接到任务：报告');
-  homeResult = { ...homeResult, continuedTaskId: null };
+  homeResult = { ...homeResult, receipts: [...pair, ...homeResult.receipts, { taskId: 'c', kind: 'spawned', outcome: 'unknown' }] };
+  await coordinator.handleTranscript({ autoSend: true, text: '混合', target: { kind: 'home' } } as never);
+  assert.equal(spoken.at(-1), '2 项已交办，1 项已续接，1 项未确认');
+  homeResult = { ...homeResult, receipts: [], continuedTaskId: null };
   await coordinator.handleTranscript({ autoSend: true, text: '直接问', target: { kind: 'home' } } as never);
   assert.equal(spoken.at(-1), '直接回答');
 
@@ -100,7 +105,7 @@ test('Wave4-05：热键唤起只记目标，停麦提交时装配自动看屏并
         homeInputs.push(input as never);
         return {
           detail: { home: { id: 'home' }, messages: [], events: [], runs: [{ id: 'run' }], taskRefs: [], messageCursor: 0 },
-          dispatchedTaskIds: [], continuedTaskId: null,
+          receipts: [], reply: '', runId: 'run', dispatchedTaskIds: [], continuedTaskId: null,
         } as never;
       },
       reassignContinuedTask: async () => { throw new Error('unused'); },
@@ -156,7 +161,7 @@ test('S05-5：全局快捷键与取消会清空上次待发图片和来源窗口
         sent.push(input);
         return {
           detail: { home: { id: 'home' }, messages: [], events: [], runs: [{ id: 'run' }], taskRefs: [], messageCursor: 0 },
-          dispatchedTaskIds: [], continuedTaskId: null,
+          receipts: [], reply: '', runId: 'run', dispatchedTaskIds: [], continuedTaskId: null,
         } as never;
       },
       reassignContinuedTask: async () => { throw new Error('unused'); },
@@ -223,7 +228,7 @@ test('R3 主工作台发起的语音按 workbench 表面提交', async () => {
       getHomeDetail: () => { throw new Error('unused'); },
       sendHomeMessage: async () => ({
         detail: { home: { id: 'home' }, messages: [], events: [], runs: [{ id: 'run' }], taskRefs: [], messageCursor: 0 },
-        dispatchedTaskIds: [], continuedTaskId: null,
+        receipts: [], reply: '', runId: 'run', dispatchedTaskIds: [], continuedTaskId: null,
       }) as never,
       reassignContinuedTask: async () => { throw new Error('unused'); },
     },

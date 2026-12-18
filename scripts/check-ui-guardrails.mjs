@@ -851,7 +851,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
       }
     }
   }
-  for (const relSkillDir of ['.claude/skills', '.cursor/skills']) {
+  for (const relSkillDir of ['.claude/skills', '.cursor/skills', '.pi/skills']) {
     const absSkillDir = join(rootDir, relSkillDir);
     if (!(await pathExists(absSkillDir))) continue;
     const entries = await readdir(absSkillDir, { withFileTypes: true });

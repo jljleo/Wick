@@ -781,8 +781,6 @@ try {
         })))}`);
       };
 
-      await saveIslandShot('island-idle');
-
       // 桌面操控急停条：横幅来自 WICK_DESKTOP_SMOKE_MOCK=1 的一次启动注入；
       // 急停后无法再次注入，只在首个主题截屏并验证收起，浅色主题不重复伪造该状态。
       if (theme === themes[0]) {
@@ -1256,6 +1254,8 @@ try {
         const island = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('window=companion'));
         return island?.isVisible() ?? false;
       }), true, '主窗聚焦时灵动岛必须保持可见');
+      await companion.locator('[data-surface="idle"]').waitFor({ state: 'visible' });
+      await saveIslandShot('island-idle');
       await saveIslandShot('island-main-coexistence');
       // 岛窗口截图只含胶囊本身；再存一张同一时刻的主窗截图，成对证明两窗共存。
       const coexistenceMainShot = join(opts.outDir, `island-main-coexistence-main-${theme}.png`);
@@ -1618,8 +1618,9 @@ try {
           const skillsShot = join(opts.outDir, `${slug}-skills-${theme}.png`);
           await main.screenshot({ path: skillsShot });
           shots.push(skillsShot);
-          await main.getByRole('heading', { name: 'MCP Server', exact: true }).scrollIntoViewIfNeeded();
+          await main.getByRole('checkbox', { name: '启用 本地工具示例' }).scrollIntoViewIfNeeded();
           await main.waitForTimeout(120);
+          await assertVisibleInViewport(main, '[aria-label="启用 本地工具示例"]', 'MCP 示例服务开关');
           const mcpShot = join(opts.outDir, `${slug}-mcp-${theme}.png`);
           await main.screenshot({ path: mcpShot });
           shots.push(mcpShot);

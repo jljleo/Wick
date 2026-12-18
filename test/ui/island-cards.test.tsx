@@ -460,6 +460,47 @@ describe('IslandApprovalCard', () => {
     ]));
   });
 
+  test('跨会话同一请求 ID 的输入草稿各自保留', async () => {
+    const fake = new FakeWickBridge();
+    const requestId = crypto.randomUUID();
+    fake.seedTask({ pending: [0, 1].map(i => ({
+      sessionId: crypto.randomUUID(), agentName: 'Wick', plan: null,
+      request: { kind: 'input', requestId, prompt: '问题' + i, options: [] },
+    })) });
+    await mount(fake, <IslandApprovalCard />);
+    await userEvent.type(screen.getByLabelText('快速回复'), '甲');
+    await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+    expect(screen.getByLabelText('快速回复')).toHaveValue('');
+    await userEvent.type(screen.getByLabelText('快速回复'), '乙');
+    await userEvent.click(screen.getByRole('button', { name: '上一条待处理' }));
+    expect(screen.getByLabelText('快速回复')).toHaveValue('甲');
+  });
+
+  test('同任务跨会话复用审批 ID 时可翻页，长期授权不沿用，缺详情不回退到其他项', async () => {
+    const fake = new FakeWickBridge();
+    const approvalId = crypto.randomUUID();
+    const sessions = [crypto.randomUUID(), crypto.randomUUID()];
+    const task = fake.seedTask({ title: '并行审批', pending: sessions.map((sessionId, i) => ({
+      sessionId, agentName: 'Wick', request: null, plan: null,
+      approval: { approvalId, phase: 'requested', capability: 'folder_grant', actionSummary: '文件夹' + i,
+        targetApp: 'Finder', riskReason: '写入', grantScopeOptions: ['task', 'persistent'] },
+    })) });
+    await mount(fake, <IslandApprovalCard />);
+    await userEvent.click(screen.getByRole('button', { name: '长期授权' }));
+    expect(screen.getByRole('button', { name: '确认长期授权' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+    expect(screen.getByText('文件夹1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '批准本次' })).toBeInTheDocument();
+    const card = { kind: 'approval' as const, title: task.title, taskId: task.id, summary: '待同步', interventionKey: 'opaque' };
+    act(() => {
+      const state = useAppStore.getState().companionState!;
+      useAppStore.setState({ companionState: { ...state, projection: { ...state.projection,
+        focusCard: card, groupedQueue: { approvals: [card], offers: [], deliveries: [] } } } });
+    });
+    expect(screen.queryByRole('button', { name: '批准本次' })).not.toBeInTheDocument();
+    expect(fake.recordCalls('respondToTaskApproval')).toHaveLength(0);
+  });
+
   test('Folder Grant 审批默认仅本次任务，切长期授权后带 grantScope 提交', async () => {
     const fake = new FakeWickBridge();
     const sessionId = crypto.randomUUID();
@@ -516,7 +557,7 @@ describe('IslandApprovalCard', () => {
 
     await mount(fake, <IslandApprovalCard />);
     await userEvent.click(screen.getByRole('button', { name: '确认结果' }));
-    await waitFor(() => expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id }]));
+    await waitFor(() => expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id, runId: task.latestRun!.id }]));
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认结果' })).not.toBeInTheDocument());
     expect(screen.getAllByTestId('island-approval-card')).toHaveLength(1);
   });

@@ -475,7 +475,7 @@ test('browserAction 触发并解除未知结果核对门禁（只读和执行前
     assert.equal(uncertainDetail.home.browserOutcomeUncertain, true);
     await assert.rejects(() => lead.sendHomeMessage({ text: '未核对继续' }), /浏览器动作结果待核对/);
 
-    const reviewed = lead.reviewBrowserOutcome(home.id);
+    const reviewed = lead.reviewBrowserOutcome(home.id, uncertainDetail.home.latestRun!.id);
     assert.equal(reviewed.browserOutcomeReviewedRunId, uncertainDetail.home.latestRun!.id);
 
     mode = 'readonly';

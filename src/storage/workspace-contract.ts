@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ApprovalEvent, PlanEvent, UserRequest } from './domain.ts';
+import type { ApprovalEvent, DispatchReceipt, PlanEvent, UserRequest } from './domain.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 import type { PiModelSelection } from '../pi/pi-contract.ts';
 import { LOCAL_FILE_READ_TOOL_IDS, LOCAL_FILE_WRITE_TOOL_IDS } from '../local/local-contract.ts';
@@ -101,7 +101,7 @@ export type ParticipantView = {
   sessionId: string; name: string; model: PiModelSelection; skillIds: SkillId[]; toolIds: ToolId[];
   status: AgentRecord['status']; action: string; error: string | null;
 };
-export type PendingAction = { sessionId: string; agentName: string; request: UserRequest | null; plan: PlanEvent | null;
+export type PendingAction = { sessionId: string; interventionKey?: string; runId?: string | null; agentName: string; request: UserRequest | null; plan: PlanEvent | null;
   /** Original event timestamp used to order recovered interventions; absent only in legacy host fixtures. */
   occurredAt?: string;
   approval?: ApprovalEvent | null };
@@ -112,11 +112,12 @@ export const taskStatusSchema = z.enum([
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type TaskSummary = TaskRecord & {
   status: TaskStatus; action: string; error: string | null; failure: ModelFailure | null;
-  latestRun: AgentTurn | null; browserOutcomeUncertain: boolean;
+  latestRun: AgentTurn | null; reviewInterventionKey?: string; browserOutcomeUncertain: boolean;
   participants: ParticipantView[]; pending: PendingAction[]; usage: UsageTotals | null;
 };
 /** One delivered file, screenshot or report reference; `relativePath` stays task-relative when managed. */
 export const taskArtifactRefSchema = z.object({
+  sessionId: z.uuid(), runId: z.uuid().nullable(),
   kind: z.enum(['file', 'screenshot', 'report']),
   name: z.string().min(1).max(200),
   relativePath: z.string().min(1).max(1000).nullable(),
@@ -125,6 +126,11 @@ export const taskArtifactRefSchema = z.object({
 export type TaskArtifactRef = z.infer<typeof taskArtifactRefSchema>;
 export const TASK_OUTCOME_SUMMARY_MAX_CHARS = 400;
 export const TASK_OUTCOME_MAX_ARTIFACTS = 12;
+const artifactSummarySchema = z.object({
+  artifactCount: z.number().int().nonnegative(),
+  artifacts: z.array(taskArtifactRefSchema).max(TASK_OUTCOME_MAX_ARTIFACTS),
+}).strict();
+const runStatusSchema = z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
 /** Read-only answer to "what happened in this Task?"; shared by Home and ProactivityModule. */
 export const taskOutcomeSnapshotSchema = z.object({
   taskId: z.uuid(),
@@ -133,13 +139,15 @@ export const taskOutcomeSnapshotSchema = z.object({
   archived: z.boolean(),
   updatedAt: z.string().min(1).max(100),
   latestRunId: z.uuid().nullable(),
-  latestRunStatus: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']).nullable(),
+  latestRunStatus: runStatusSchema.nullable(),
   outcomeSummary: z.string().max(TASK_OUTCOME_SUMMARY_MAX_CHARS),
   pendingReason: z.string().max(TASK_OUTCOME_SUMMARY_MAX_CHARS).nullable(),
   browserOutcomeUncertain: z.boolean(),
-  /** Distinct delivered Artifacts; `artifacts` below only carries the latest 12 references. */
-  artifactCount: z.number().int().nonnegative(),
-  artifacts: z.array(taskArtifactRefSchema).max(TASK_OUTCOME_MAX_ARTIFACTS),
+  /** Recent session history, independent of the selected Run. */
+  ...artifactSummarySchema.shape,
+  runEvidence: artifactSummarySchema.extend({
+    sessionId: z.uuid(), runId: z.uuid(), status: runStatusSchema, hasFileWrites: z.boolean(),
+  }).strict().nullable(),
 }).strict();
 export type TaskOutcomeSnapshot = z.infer<typeof taskOutcomeSnapshotSchema>;
 export type TaskDetail = {
@@ -154,7 +162,7 @@ export type TaskDetail = {
 };
 export type HomeTaskRef = {
   dispatchId: string; eventId: number; at: string; kind: 'spawned' | 'continued' | 'reassigned';
-  tasks: Array<{ taskId: string; title: string; status: TaskStatus | 'deleted'; archived: boolean }>;
+  tasks: Array<{ taskId: string; title: string; status: TaskStatus | 'deleted'; archived: boolean; outcome?: DispatchReceipt['outcome'] | 'unknown' }>;
   canReassign: boolean; targetTaskId?: string; targetRunId?: string; supersededByTaskId?: string;
 };
 export type HomeDetail = {

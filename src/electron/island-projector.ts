@@ -1,3 +1,4 @@
+import { interventionKey as makeKey } from '../storage/intervention-key.ts';
 import type { OfferRecord, OfferSourceKind } from '../core/proactivity-contract.ts';
 import type { CommitmentRecord } from '../core/proactivity-contract.ts';
 import type { PendingAction, TaskStatus, TaskSummary } from '../storage/workspace-contract.ts';
@@ -39,7 +40,7 @@ export type IslandSurfaceInputs = {
 export type IslandTaskSnapshot = Pick<
   TaskSummary,
   'id' | 'title' | 'archivedAt' | 'status' | 'pending' | 'browserOutcomeUncertain'
-  | 'latestRun' | 'browserOutcomeReviewedRunId' | 'updatedAt' | 'action' | 'error'
+  | 'latestRun' | 'reviewInterventionKey' | 'browserOutcomeReviewedRunId' | 'updatedAt' | 'action' | 'error'
 >;
 
 export type IslandPendingIntervention = {
@@ -146,22 +147,24 @@ function reviewRequired(item: IslandTaskSnapshot): boolean {
     && item.latestRun.id !== item.browserOutcomeReviewedRunId;
 }
 
+function pendingKey(entry: PendingAction) {
+  const subject = entry.plan ?? entry.request ?? entry.approval;
+  return subject && (entry.interventionKey ?? makeKey(entry.sessionId, subject));
+}
+
+function reviewKey(item: IslandTaskSnapshot) {
+  if (!reviewRequired(item) || !item.latestRun) return null;
+  return item.reviewInterventionKey ?? makeKey(item.latestRun.agentId, { reviewRunId: item.latestRun.id });
+}
+
 export function deliveryKeys(item: IslandTaskSnapshot): DeliveryKeys {
-  const review = reviewRequired(item);
-  const pendingKeys = item.pending.flatMap(entry => [
-    entry.plan && `plan:${entry.plan.planId}:${entry.plan.revision}`,
-    entry.request && `request:${entry.request.requestId}`,
-    entry.approval && `approval:${entry.approval.approvalId}`,
-  ].filter((key): key is string => Boolean(key)));
-  return { review, pendingKeys };
+  const pendingKeys = item.pending.flatMap(entry => pendingKey(entry) ?? []);
+  return { review: reviewRequired(item), pendingKeys };
 }
 
 export function interventionKeys(item: IslandTaskSnapshot): string[] {
-  const keys = deliveryKeys(item);
-  return [
-    ...(keys.review && item.latestRun ? [`review:${item.latestRun.id}`] : []),
-    ...keys.pendingKeys,
-  ].map(key => `${item.id}:${key}`);
+  const review = reviewKey(item);
+  return [...(review ? [review] : []), ...deliveryKeys(item).pendingKeys];
 }
 
 export function collectUnreadDeliveryIds(
@@ -174,16 +177,14 @@ export function collectUnreadDeliveryIds(
   for (const task of current) {
     if (task.archivedAt || task.id === homeTaskId) continue;
     const old = before.get(task.id);
-    const nowKeys = deliveryKeys(task);
+    const nowKeys = interventionKeys(task);
     if (!old) {
-      if (nowKeys.review || nowKeys.pendingKeys.length > 0) ids.push(task.id);
+      if (nowKeys.length > 0) ids.push(task.id);
       continue;
     }
-    const oldKeys = deliveryKeys(old);
-    const prevPending = new Set(oldKeys.pendingKeys);
+    const prevPending = new Set(interventionKeys(old));
     if ((old.status === 'running' && ['succeeded', 'failed', 'waiting'].includes(task.status))
-      || (!oldKeys.review && nowKeys.review)
-      || nowKeys.pendingKeys.some(key => !prevPending.has(key))) {
+      || nowKeys.some(key => !prevPending.has(key))) {
       ids.push(task.id);
     }
   }
@@ -269,14 +270,8 @@ export function mergeIslandPendingInterventions(input: {
   for (const task of input.tasks) {
     if (task.archivedAt) continue;
     for (const entry of task.pending) {
-      if (!entry.approval && !entry.request && !entry.plan) continue;
-      const keyTail = entry.approval
-        ? `approval:${entry.approval.approvalId}`
-        : entry.request
-          ? `request:${entry.request.requestId}`
-          : `plan:${entry.plan!.planId}:${entry.plan!.revision}`;
-      const interventionKey = `${task.id}:${keyTail}`;
-      if (seenKeys.has(interventionKey)) continue;
+      const interventionKey = pendingKey(entry);
+      if (!interventionKey || seenKeys.has(interventionKey)) continue;
       seenKeys.add(interventionKey);
       pending.push({
         taskId: task.id,
@@ -287,7 +282,7 @@ export function mergeIslandPendingInterventions(input: {
       });
     }
     if (reviewRequired(task) && task.latestRun) {
-      const interventionKey = `${task.id}:review:${task.latestRun.id}`;
+      const interventionKey = reviewKey(task)!;
       if (seenKeys.has(interventionKey)) continue;
       seenKeys.add(interventionKey);
       pending.push({
@@ -300,47 +295,6 @@ export function mergeIslandPendingInterventions(input: {
     }
   }
   return pending;
-}
-
-function derivedApprovals(workTasks: readonly IslandTaskSnapshot[]): IslandApprovalCard[] {
-  const sorted = [...workTasks].sort((left, right) =>
-    left.updatedAt.localeCompare(right.updatedAt) || left.id.localeCompare(right.id));
-  const cards: IslandApprovalCard[] = [];
-  const seen = new Set<string>();
-  for (const task of sorted) {
-    for (const entry of task.pending) {
-      if (!entry.approval && !entry.request && !entry.plan) continue;
-      const keyTail = entry.approval
-        ? `approval:${entry.approval.approvalId}`
-        : entry.request
-          ? `request:${entry.request.requestId}`
-          : `plan:${entry.plan!.planId}:${entry.plan!.revision}`;
-      const interventionKey = `${task.id}:${keyTail}`;
-      if (seen.has(interventionKey)) continue;
-      seen.add(interventionKey);
-      cards.push({
-        kind: 'approval',
-        taskId: task.id,
-        title: task.title,
-        summary: approvalSummary(entry),
-        interventionKey,
-      });
-    }
-    if (reviewRequired(task) && task.latestRun) {
-      const interventionKey = `${task.id}:review:${task.latestRun.id}`;
-      if (!seen.has(interventionKey)) {
-        seen.add(interventionKey);
-        cards.push({
-          kind: 'approval',
-          taskId: task.id,
-          title: task.title,
-          summary: '浏览器执行结果需要核对。',
-          interventionKey,
-        });
-      }
-    }
-  }
-  return cards;
 }
 
 function deliverySummary(task: IslandTaskSnapshot | undefined, review: boolean): string {
@@ -430,17 +384,11 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     });
   }
 
-  const approvals: IslandApprovalCard[] = input.pendingInterventions?.length
-    ? [...input.pendingInterventions]
-      .sort(comparePendingInterventions)
-      .map(item => ({
-        kind: 'approval' as const,
-        taskId: item.taskId,
-        title: item.title,
-        summary: item.summary,
-        interventionKey: item.interventionKey,
-      }))
-    : derivedApprovals(workTasks);
+  const pending = input.pendingInterventions?.length
+    ? input.pendingInterventions
+    : mergeIslandPendingInterventions({ tasks: workTasks, liveInterventions: [] });
+  const approvals: IslandApprovalCard[] = [...pending].sort(comparePendingInterventions)
+    .map(({ taskId, title, summary, interventionKey }) => ({ kind: 'approval', taskId, title, summary, interventionKey }));
 
   const mergedOfferIds = new Set(deliveries.flatMap(card => card.mergedOffer ? [card.mergedOffer.offerId] : []));
   const unmergedOffers = projectedOffers.filter(offer => !mergedOfferIds.has(offer.offerId));

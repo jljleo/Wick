@@ -41,26 +41,22 @@ export class HomeCoordinator {
     text: string; requestId?: string; target?: HomeBrowserTargetInput;
     stagedImageIds?: string[]; stagedFileContextIds?: string[];
     surface?: AutoContextEntrySurface;
-  }): Promise<{
-    detail: HomeDetail;
-    dispatchedTaskIds: string[];
-    continuedTaskId: string | null;
-  }> {
+  }) {
     this.ensureMigrated();
-    const auto = await this.#autoContext?.apply({
-      surface: input.surface ?? 'island_text',
-      stagedImageIds: input.stagedImageIds,
-    });
+    const auto = this.#autoContext;
     const result = await this.#lead.sendHomeMessage({
       text: input.text,
       requestId: input.requestId,
       target: input.target,
-      stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,
+      stagedImageIds: input.stagedImageIds,
       stagedFileContextIds: input.stagedFileContextIds,
-      autoRuntimeContext: auto?.runtimeContextBlock ?? undefined,
+      resolveAutoContext: auto && (() => auto.apply({
+        surface: input.surface ?? 'island_text', stagedImageIds: input.stagedImageIds,
+      })),
     });
     return {
       detail: this.getHomeDetail(),
+      receipts: result.receipts, reply: result.run.result ?? '', runId: result.run.id,
       dispatchedTaskIds: result.dispatchedTaskIds,
       continuedTaskId: result.continuedTaskId,
     };
@@ -76,14 +72,6 @@ export class HomeCoordinator {
 export interface HomeCoordinatorPort {
   ensureMigrated(): TaskSummary;
   getHomeDetail(): HomeDetail;
-  sendHomeMessage(input: {
-    text: string; requestId?: string; target?: HomeBrowserTargetInput;
-    stagedImageIds?: string[]; stagedFileContextIds?: string[];
-    surface?: AutoContextEntrySurface;
-  }): Promise<{
-    detail: HomeDetail;
-    dispatchedTaskIds: string[];
-    continuedTaskId: string | null;
-  }>;
+  sendHomeMessage: HomeCoordinator['sendHomeMessage'];
   reassignContinuedTask(input: { dispatchId: string }): Promise<{ task: TaskSummary; home: HomeDetail }>;
 }

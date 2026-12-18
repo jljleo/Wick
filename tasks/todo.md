@@ -2,7 +2,7 @@
 
 ## 实施路线（2026-12-17 确认）
 
-**完整场景优先，渐进式改造。** 复用已有能力，先验证用户交办后能继续手头的事，回来能判断结果。当前处于 M1 规格准备阶段，尚未开始正式接入。产品边界见 [PRODUCT](../PRODUCT.md)，目标分工见[架构](../docs/architecture.md)，交互目标见 [DESIGN](../DESIGN.md)，技术依据见[独立验证记录](../docs/design/2026-12-17-wick-validation.md)。
+**完整场景优先，渐进式改造。** 复用已有能力，先验证用户交办后能继续手头的事，回来能判断结果。M1 尚未启动。下表记录路线，正式规格、拆分和依赖按[工单约定](../docs/agents/issue-tracker.md)维护。产品边界见 [PRODUCT](../PRODUCT.md)，目标分工见[架构](../docs/architecture.md)，交互目标见 [DESIGN](../DESIGN.md)，技术依据见[独立验证记录](../docs/design/2026-12-17-wick-validation.md)。
 
 | 里程碑 | 建设重点 | 完成时用户能做到什么 |
 | --- | --- | --- |
@@ -39,11 +39,14 @@ M1 聚焦 Wick 发起的单次外部委托。并发会话用于检验隔离，�
 - 暂缓向量检索、独立简报中心、周期简报、连接器市场和复杂角色动画。外部应用事件与自定义连接器的接入技术在具体实施时再调研。现有能力继续保留。
 - 交互迁移时处理[灵动岛](../src/renderer/companion/IslandDrawer.tsx)与[侧栏](../src/renderer/workbench/TaskSidebar.tsx)的手动新建入口，保留宿主建任务与旧会话续接。现有 [Workbench](../src/core/workbench.ts) 按[全部任务记录](../src/storage/workspace-store.ts)检查 100 项上限，归档也计入。自动建任务扩大使用前需明确历史保留策略，不能静默删记录。
 
-## 当前基线
+## 当前基线（2026-12-18）
 
-内置任务、审批、结果提醒和一次性守约可用。空闲整理已停止生成提醒，外部只读轮询改为直接开关。实现与兼容策略见[架构与数据](../docs/architecture.md)。
+- 主会话已有「工作简报」，可进入内置任务的待办和未读交付。审批、结果提醒和一次性守约可用。空闲整理只维护个人认知，外部只读轮询有独立开关。
+- **会话一致性专项**　当前工作区已有逐项交办回执与重放、按目标轮次核对证据、双窗统一待办身份的实现和隔离验证记录。覆盖内置执行路径。见[运行契约](../docs/architecture.md)和[持久化字段](../docs/data-dictionary.md)。本地证据位于 `work/verify-evidence/session-20261218/verification.md`，未随仓库分发。
+- **与 M1 的关系**　可以沿用交办回执、证据归属及待办匹配的判断规则。内置调度接收无法证明外部执行已经开始，内置审批也不能代表外部授权。外部连接、原生跳转和真实语音联动仍未验收。
+- **看屏边界**　当前自动看屏可能回退整屏。交接前需明确适用范围与授权，不能默认把 Wick 获得的画面传给外部 Agent。
 
-权限引导、跨平台适配、多架构分发和通用定时任务暂未排期。旧阶段验收见 Git 历史，上一轮全界面烟测留在 `work/verify-evidence/workspace-review-20261215/`。
+权限引导、跨平台适配、多架构分发和通用定时任务暂未排期。旧阶段验收见 Git 历史，历史全界面烟测留在 `work/verify-evidence/workspace-review-20261215/`。
 
 - **仍待人工真机抽查清单**：
   1. 真实供应商多模态视觉、桌面操控 `AXUIElement` 容错、长对话 `Compaction` / 503 重试与 OAuth 重连「测试连接」；
@@ -54,6 +57,8 @@ M1 聚焦 Wick 发起的单次外部委托。并发会话用于检验隔离，�
   6. 日常 Chrome 扩展配对/冷却联调、`Wick` 标签组观感与登录墙站点 `web_fetch` 联调；正式签名与 macOS 公证分发（当前仅验证 `identity: null` 免签名 `package:dir`）。
 
 ## 延后工程债务池（按触发时机认领核销）
+
+- **形式验证同步**　[认知整理](../.agents/skills/cognition-dreamer/SKILL.md)和[主动提醒](../.agents/skills/proactivity-lifecycle/SKILL.md)的覆盖代码在各自同步提交后均有变化。下次以模型检查作为验收依据前，先核对覆盖路径和原子步骤，必要时更新模型并复跑。旧提交的结果不代表当前实现已验证。
 
 - **`[S01-8]`**（`src/pi/{pi-agent,pi-auth}.ts`）：单供应商刷新仍强拉 OpenAI OAuth、`probePiModel` 丢 `error.cause`、`pi-auth` 漏 Anthropic/`EADDRINUSE` 映射 — **触发**：Pi 供应商认证/探测改动时。
 - **`[S02-7 / S06-15]`**（`src/core/process.ts`、`src/screen/`）：Windows/非 POSIX 下的 `recoverAgentProcess` 进程探测与 `ScreenCapability` 路径归一化 — **触发**：跨平台支持启动时。

@@ -1,3 +1,4 @@
+import { interventionKey } from '../storage/intervention-key.ts';
 import { UserError, userAnswerSchema } from '../storage/domain.ts';
 import type { ApprovalEvent, GrantScope, PlanEvent, UserAnswer, UserRequest } from '../storage/domain.ts';
 import type { AgentRecords } from '../storage/agent-store.ts';
@@ -92,16 +93,16 @@ export class InterventionCoordinator {
       });
       return Promise.resolve({ kind: 'plan', planId: accepted.planId, revision: accepted.revision, accepted: true });
     }
-    return this.#wait<PeerResult>(`${ctx.sessionId}:${plan.planId}:${plan.revision}`, { ...ctx, kind: 'plan', plan, request: null, approval: null });
+    return this.#wait<PeerResult>({ ...ctx, kind: 'plan', plan, request: null, approval: null });
   }
 
   awaitUserInput(ctx: InterventionContext, request: UserRequest): Promise<PeerResult> {
-    return this.#wait<PeerResult>(`${ctx.sessionId}:${request.requestId}`, { ...ctx, kind: 'user_input', plan: null, request, approval: null });
+    return this.#wait<PeerResult>({ ...ctx, kind: 'user_input', plan: null, request, approval: null });
   }
 
   /** Blocks the current action on a human decision; rejection returns to the model instead of killing the Task. */
   awaitApproval(ctx: InterventionContext, approval: Omit<ApprovalEvent, 'phase'>): Promise<ApprovalDecision> {
-    return this.#wait<ApprovalDecision>(`${ctx.sessionId}:approval:${approval.approvalId}`, {
+    return this.#wait<ApprovalDecision>({
       ...ctx, kind: 'approval', plan: null, request: null, approval: { ...approval, phase: 'requested' },
     });
   }
@@ -116,7 +117,8 @@ export class InterventionCoordinator {
   answerPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }) {
     this.#deps.taskTarget(input.taskId, input.sessionId);
     this.#deps.assertWritable(input.taskId);
-    const live = this.#waiting.get(`${input.sessionId}:${input.planId}:${input.revision}`);
+    const key = interventionKey(input.sessionId, input);
+    const live = this.#waiting.get(key);
     const persisted = live ? undefined : this.#resumePoint(input.sessionId,
       event => event.plan?.planId === input.planId && event.plan.revision === input.revision,
       '找不到等待处理的方案或版本已失效。', event => event.plan !== undefined);
@@ -136,7 +138,7 @@ export class InterventionCoordinator {
     });
     this.#kick(schedule);
     if (live) {
-      this.#waiting.delete(`${input.sessionId}:${input.planId}:${input.revision}`);
+      this.#waiting.delete(key);
       live.resolve({ kind: 'plan', planId: plan.planId, revision: plan.revision, accepted: input.accepted });
     }
   }
@@ -145,7 +147,7 @@ export class InterventionCoordinator {
   answerApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean; grantScope?: GrantScope }) {
     this.#deps.taskTarget(input.taskId, input.sessionId);
     this.#deps.assertWritable(input.taskId);
-    const key = `${input.sessionId}:approval:${input.approvalId}`;
+    const key = interventionKey(input.sessionId, input);
     const live = this.#waiting.get(key);
     if (!live?.approval) {
       const persisted = this.#deps.agents.pending([input.sessionId])
@@ -171,7 +173,8 @@ export class InterventionCoordinator {
   answerRequest(input: { taskId: string; sessionId: string; requestId: string; answer: UserAnswer }) {
     this.#deps.taskTarget(input.taskId, input.sessionId);
     this.#deps.assertWritable(input.taskId);
-    const live = this.#waiting.get(`${input.sessionId}:${input.requestId}`);
+    const key = interventionKey(input.sessionId, input);
+    const live = this.#waiting.get(key);
     const persisted = live ? undefined : this.#resumePoint(input.sessionId,
       event => event.interaction?.requestId === input.requestId,
       '找不到等待处理的人工请求或请求已失效。', event => event.interaction !== undefined);
@@ -203,7 +206,7 @@ export class InterventionCoordinator {
     });
     this.#kick(schedule);
     if (live) {
-      this.#waiting.delete(`${input.sessionId}:${input.requestId}`);
+      this.#waiting.delete(key);
       live.resolve({ kind: 'user_input', requestId: request.requestId, answer });
     }
   }
@@ -317,23 +320,23 @@ export class InterventionCoordinator {
   }
 
   #wait<T>(
-    key: string,
     waiter: Omit<Waiter, 'resolve' | 'reject' | 'arrivalSeq' | 'occurredAt' | 'interventionKey' | 'summary'>,
   ): Promise<T> {
+    const key = interventionKey(waiter.sessionId, waiter.plan ?? waiter.request ?? waiter.approval!);
     if (this.#waiting.has(key)) throw new UserError('相同人工请求已经存在。', 409);
     const active = this.#deps.active(waiter.sessionId);
     if (!active) throw new UserError('当前任务已结束，不能创建人工请求。', 409);
     this.#deps.markAction(waiter.sessionId, waiter.plan ? '等待你确认方案'
       : waiter.approval ? '等待你批准高危操作' : '等待你处理请求');
     const pending = this.#deps.agents.pending([waiter.sessionId]);
-    if (waiter.plan && !pending.some(event => event.runId === waiter.runId && event.plan?.planId === waiter.plan!.planId
-      && event.plan.revision === waiter.plan!.revision)) {
+    const recorded = pending.some(event => event.runId === waiter.runId
+      && interventionKey(event.agentId, event.interaction ?? event.plan ?? event.approval!) === key);
+    if (waiter.plan && !recorded) {
       this.#deps.agents.event(waiter.sessionId, waiter.runId, {
         kind: 'change', text: `方案 ${waiter.plan.revision} 待确认`, exitCode: null, plan: waiter.plan,
       });
     }
-    if (waiter.request && !pending.some(event => event.runId === waiter.runId
-      && event.interaction?.requestId === waiter.request!.requestId)) {
+    if (waiter.request && !recorded) {
       this.#deps.agents.event(waiter.sessionId, waiter.runId, {
         kind: 'status', text: 'Agent 请求人工处理', exitCode: null,
         interaction: {
@@ -341,19 +344,13 @@ export class InterventionCoordinator {
         },
       });
     }
-    if (waiter.approval && !pending.some(event => event.runId === waiter.runId
-      && event.approval?.approvalId === waiter.approval!.approvalId)) {
+    if (waiter.approval && !recorded) {
       this.#deps.agents.event(waiter.sessionId, waiter.runId, {
         kind: 'status', text: '高危操作待批准', exitCode: null, approval: waiter.approval,
       });
     }
     const arrivalSeq = ++this.#nextArrivalSeq;
     const occurredAt = new Date().toISOString();
-    const interventionKey = waiter.approval
-      ? `${waiter.taskId}:approval:${waiter.approval.approvalId}`
-      : waiter.request
-        ? `${waiter.taskId}:request:${waiter.request.requestId}`
-        : `${waiter.taskId}:plan:${waiter.plan!.planId}:${waiter.plan!.revision}`;
     const summary = waiter.approval?.actionSummary?.trim()
       || waiter.request?.prompt?.trim()
       || waiter.plan?.summary?.trim()
@@ -364,7 +361,7 @@ export class InterventionCoordinator {
         ...waiter,
         arrivalSeq,
         occurredAt,
-        interventionKey,
+        interventionKey: key,
         summary,
         resolve: resolve as unknown as (result: WaiterResult) => void,
         reject,

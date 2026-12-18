@@ -5,6 +5,7 @@ The workbench opens on the permanent Home conversation (`Wick · 专属对话`),
 ## Sub-features
 
 - `home-open` opens the permanent Home conversation from the workbench navigation.
+- `home-brief` opens a pending decision from 工作简报 in the correct task.
 - `home-dispatch-cards` renders continued and newly spawned dispatch reference cards with their `改为新任务` action.
 - `home-file-context` shows the read-only `文件`/`文件夹` picker and removable Context chips above the Home composer; sending forwards `stagedFileContextIds` (live chip/send is RTL-covered, not smoke-driven).
 - `home-browser-target` selects the disposable `Chrome · Smoke 示例页` through `选择浏览器标签页` and captures the selected target in the Home composer.
@@ -24,6 +25,7 @@ Preconditions:
 
 - **Open Home.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-workbench]` then the `Wick · 专属对话` button.
 - **Dispatch cards render.** Both seeded dispatch cards (`[data-dispatch-id]` for the continued and spawned dispatches) become visible, and the `改为新任务` button appears on the continued card.
+- **Work brief (workbench/all only).** In `工作简报`, check that the `工作台方案确认` row shows `整理并输出报告` (`workbench-brief-<theme>.png`). Open the row and check that `批准执行` appears in the target task. The fixture verifies navigation, not an external Agent result.
 - **Browser target selection.** The harness pairs a disposable browser through the real loopback protocol, sends a `Smoke 示例页` tab snapshot, then selects `Chrome · Smoke 示例页` in `选择浏览器标签页`; `workbench-home-refs-dark.png` captures the selected target in the Home composer.
 - **No clipping.** Every `[data-dispatch-id]` card's bounding rect lies within the viewport and `scrollWidth <= clientWidth + 1`; `workbench-home-refs-dark.png` captures the state. Run the same preset with `--theme light` (or `--theme both`) for the light proof.
 - **File Context picker + chip.** The Home composer renders `文件`/`文件夹`; the harness stubs only `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, asserts the chip label/`只读` and the remove button fully inside the viewport, then removes it. Send/20-limit/handoff remain RTL/product-covered (see the File Context feature file). No Home screenshot is taken after the mocked picker because Playwright's main-window screenshot can hang there.

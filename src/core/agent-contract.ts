@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
+import { dispatchOutcomeSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
 import { piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
 import { commitmentRecordSchema } from '../storage/proactivity-contract.ts';
@@ -74,9 +74,10 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
   z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
+    outcome: dispatchOutcomeSchema,
   }).strict()).min(1).max(8) }).strict(),
   z.object({ kind: z.literal('continue_task'), taskId: z.uuid(), title: z.string().min(1).max(160),
-    runId: z.uuid(), status: z.string().min(1).max(40) }).strict(),
+    runId: z.uuid(), status: z.string().min(1).max(40), outcome: dispatchOutcomeSchema }).strict(),
   z.object({ kind: z.literal('list_tasks'), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
     updatedAt: z.string(), outcomeSummary: z.string().max(400), artifactCount: z.number().int().nonnegative(),

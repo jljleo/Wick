@@ -147,7 +147,8 @@ describe('Wick shared renderer store', () => {
     expect(selectPendingInterventions([task]).map(item => item.kind)).toContain('needs_review');
     await expect(fake.sendTaskMessage({ taskId: task.id, text: '继续', requestId: crypto.randomUUID() })).rejects.toMatchObject({ code: 'WICK_409' });
     await expect(fake.interveneTask({ taskId: task.id, text: '调整', requestId: crypto.randomUUID() })).rejects.toMatchObject({ code: 'WICK_409' });
-    const reviewed = await fake.reviewBrowserOutcome({ taskId: task.id });
+    const reviewed = await fake.reviewBrowserOutcome({ taskId: task.id, runId: run.id });
+    await expect(fake.reviewBrowserOutcome({ taskId: task.id, runId: run.id })).rejects.toMatchObject({ code: 'WICK_409' });
     expect(reviewed.browserOutcomeUncertain).toBe(true);
     expect(reviewed.browserOutcomeReviewedRunId).toBe(run.id);
     expect(needsBrowserOutcomeReview(reviewed)).toBe(false);
@@ -156,8 +157,8 @@ describe('Wick shared renderer store', () => {
     await expect(fake.interveneTask({ taskId: task.id, text: '调整', requestId: crypto.randomUUID() })).resolves.toHaveProperty('runId');
     const noRun = fake.seedTask({ browserOutcomeUncertain: true, latestRun: null });
     const clear = fake.seedTask({ browserOutcomeUncertain: false });
-    await expect(fake.reviewBrowserOutcome({ taskId: noRun.id })).rejects.toMatchObject({ code: 'WICK_409' });
-    await expect(fake.reviewBrowserOutcome({ taskId: clear.id })).rejects.toMatchObject({ code: 'WICK_409' });
+    await expect(fake.reviewBrowserOutcome({ taskId: noRun.id, runId: run.id })).rejects.toMatchObject({ code: 'WICK_409' });
+    await expect(fake.reviewBrowserOutcome({ taskId: clear.id, runId: run.id })).rejects.toMatchObject({ code: 'WICK_409' });
   });
 
   test('latestRun 变化后仍从历史 Run 对账并清理已提交图片', async () => {

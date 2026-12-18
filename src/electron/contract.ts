@@ -101,7 +101,7 @@ export interface WickApi {
     stagedImageIds?: string[]; stagedFileContextIds?: string[];
   }): Promise<{ runId: string }>;
   getTaskSubmission(input: TaskSubmissionCheck): Promise<TaskSubmission>;
-  reviewBrowserOutcome(input: { taskId: string }): Promise<TaskSummary>;
+  reviewBrowserOutcome(input: { taskId: string; runId: string }): Promise<TaskSummary>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;
   cancelTask(input: { taskId: string }): Promise<TaskSummary>;
   exitTask(input: { taskId: string }): Promise<void>;

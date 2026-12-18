@@ -1,6 +1,6 @@
 # Wick 协作入口
 
-- 职责单一、不重复建账：产品边界看 [PRODUCT](PRODUCT.md)，视觉交互基线看 [DESIGN](DESIGN.md)，实现架构与数据字典看 [docs/architecture.md](docs/architecture.md)，进度路线与延后债务看 [tasks/todo.md](tasks/todo.md)。
+按下表查阅对应文档。先区分产品目标、当前实现和验证结果。
 
 ## 核心文档
 
@@ -9,7 +9,9 @@
 | [README](README.md) | 安装、命令、环境变量与沙箱测试 |
 | [PRODUCT](PRODUCT.md) | 产品定位、能力边界与出界项 |
 | [DESIGN](DESIGN.md) | 双主题令牌、布局、交互与响应式基线 |
-| [架构与数据](docs/architecture.md) | 模块分层、SQLite 表结构、持久化契约与安全边界 |
+| [术语表](GLOSSARY.md) · [使用约定](docs/agents/domain.md) | 会话、交办、待办与现有工程实体的关系 |
+| [架构](docs/architecture.md) | 模块分层、运行机制与安全边界 |
+| [数据字典](docs/data-dictionary.md) | SQLite 表列、持久化 JSON、所有权与保留策略 |
 | [任务与债务](tasks/todo.md) | 当前基线、后续路线与延后工程债务 |
 | [验证与截图](.agents/skills/verify/) | UI/灵动岛/工作台行为变更、发版前的隔离 smoke 与证据 |
 
@@ -27,5 +29,5 @@
 
 ## 协作约定
 
-- **特性草稿与工单**：未开工特性的规格与拆分票放在 `.scratch/<feature>/`（`spec.md` + `issues/<NN>-<slug>.md`），合并完成后随手清理。
+- **规格与工单**　通过 `gh` 在 `jljleo/GoalLead` 的 GitHub Issues 统一维护规格、拆分票、依赖与状态。见[工单流程](docs/agents/issue-tracker.md)和[分流标签](docs/agents/triage-labels.md)。
 - **并行 worktree**：新 worktree 复用依赖用 `cp -Rc node_modules <worktree>/node_modules`（APFS 克隆）；锁定文件变化时才重装。

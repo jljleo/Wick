@@ -25,6 +25,7 @@ const clearedError = { lastError: null, lastErrorScope: null } as const;
 export const HOME_TITLE = 'Wick · 专属对话';
 
 export interface PendingInterventionItem {
+  interventionKey: string;
   taskId: string;
   taskTitle: string;
   sessionId: string;
@@ -65,11 +66,13 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
       const base = { taskId: task.id, taskTitle: task.title, updatedAt: task.updatedAt };
       const items: PendingInterventionItem[] = [];
       for (const pending of task.pending) {
-        if (pending.plan) items.push({ ...base, sessionId: pending.sessionId, kind: 'plan', summary: pending.plan.summary,
+        const { interventionKey } = pending;
+        if (!interventionKey) continue;
+        if (pending.plan) items.push({ ...base, interventionKey, sessionId: pending.sessionId, kind: 'plan', summary: pending.plan.summary,
           planId: pending.plan.planId, revision: pending.plan.revision });
-        if (pending.request) items.push({ ...base, sessionId: pending.sessionId, kind: 'input', summary: pending.request.prompt,
+        if (pending.request) items.push({ ...base, interventionKey, sessionId: pending.sessionId, kind: 'input', summary: pending.request.prompt,
           requestId: pending.request.requestId });
-        if (pending.approval) items.push({ ...base, sessionId: pending.sessionId, kind: 'approval',
+        if (pending.approval) items.push({ ...base, interventionKey, sessionId: pending.sessionId, kind: 'approval',
           summary: pending.approval.actionSummary, approvalId: pending.approval.approvalId,
           capability: pending.approval.capability,
           targetApp: pending.approval.targetApp, targetElement: pending.approval.targetElement,
@@ -79,7 +82,10 @@ export function selectPendingInterventions(tasks: TaskSummary[], homeTaskId: str
           ...(pending.approval.grantScopeOptions ? { grantScopeOptions: [...pending.approval.grantScopeOptions] } : {}),
           ...(pending.approval.grantedScope ? { grantedScope: pending.approval.grantedScope } : {}) });
       }
-      if (needsOutcomeReview(task)) items.push({ ...base, sessionId: task.primarySessionId, kind: 'needs_review', summary: '请核对外部执行结果' });
+      if (needsOutcomeReview(task) && task.latestRun && task.reviewInterventionKey) {
+        items.push({ ...base, interventionKey: task.reviewInterventionKey, sessionId: task.latestRun.agentId,
+          kind: 'needs_review', summary: '请核对外部执行结果' });
+      }
       return items;
     });
 }

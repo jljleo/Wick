@@ -17,7 +17,8 @@ export const residentInputSchema = z.discriminatedUnion('kind', [
 ]);
 export const residentOutputSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent_ready'), sessionFile: z.string().min(1) }).strict(),
-  z.object({ kind: z.literal('agent_event'), runId: z.uuid(), event: eventSchema }).strict(),
+  z.object({ kind: z.literal('agent_event'), runId: z.uuid(), event: eventSchema
+    .refine(event => !event.taskDispatch && !event.dispatchReceipt, '交办事件仅限宿主写入。') }).strict(),
   z.object({ kind: z.literal('agent_result'), runId: z.uuid(), text: z.string().min(1).max(100000) }).strict(),
   z.object({
     kind: z.literal('agent_error'), runId: z.uuid().nullable(), error: z.string().max(1000),

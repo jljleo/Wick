@@ -1,3 +1,4 @@
+import { interventionKey } from './intervention-key.ts';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
@@ -27,10 +28,18 @@ CREATE INDEX IF NOT EXISTS agent_events_agent ON agent_events(agent_id,id);
 // Historical rows may still carry the retired `browser` key; read them without failing `.strict()`.
 function parseStoredEvent(row: Record<string, unknown>): AgentStoredEvent {
   const { data, ...identity } = row;
-  const { browser: _retired, ...event } = JSON.parse(z.string().parse(data)) as Record<string, unknown>;
+  const { browser: _retired, ...event } = JSON.parse(z.string().parse(data)) ?? {};
   // 旧版本事件可能超过当前写入上限，读取侧截断而不是让整条历史不可读。
   if (typeof event.text === 'string') event.text = event.text.slice(0, EVENT_TEXT_MAX_CHARS);
   return agentStoredEventSchema.loose().parse({ ...identity, ...event });
+}
+
+function validStoredEvent(row: Record<string, unknown>): AgentStoredEvent[] {
+  try { return [parseStoredEvent(row)]; }
+  catch (error) {
+    if (error instanceof SyntaxError || error instanceof z.ZodError) return [];
+    throw error;
+  }
 }
 
 export class AgentRecords {
@@ -163,10 +172,11 @@ export class AgentRecords {
     this.get(id);
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id=? AND run_id=? ORDER BY id`).all(id, runId)
-      .map(row => parseStoredEvent(row));
+      .flatMap(validStoredEvent);
   }
 
-  eventsForRuns(pairs: Array<{ agentId: string; runId: string }>): Map<string, AgentStoredEvent[]> {
+  eventsForRuns(pairs: Array<{ agentId: string; runId: string }>) {
+    const incompleteRuns = new Set<string>();
     const result = new Map<string, AgentStoredEvent[]>();
     const uniquePairs: Array<{ agentId: string; runId: string; key: string }> = [];
     for (const pair of pairs) {
@@ -185,12 +195,15 @@ export class AgentRecords {
         FROM agent_events WHERE agent_id IN (${agentPlaceholders}) AND run_id IN (${runPlaceholders})
         ORDER BY id`).all(...agentIds, ...runIds);
       for (const row of rows) {
-        const event = parseStoredEvent(row);
-        if (!event.runId) continue;
+        const [event] = validStoredEvent(row);
+        if (!event) {
+          incompleteRuns.add(String(row.runId));
+          continue;
+        }
         result.get(`${event.agentId}\u0000${event.runId}`)?.push(event);
       }
     }
-    return result;
+    return { eventsByRun: result, incompleteRuns };
   }
 
   messageCursor(sessionIds: string[]): number {
@@ -287,24 +300,26 @@ export class AgentRecords {
       .run(id, runId, nowIso(), JSON.stringify(value));
   }
 
-  pending(sessionIds?: string[]): AgentStoredEvent[] {
+  pending(sessionIds?: string[], mode: 'execution' | 'display' = 'execution'): AgentStoredEvent[] {
     const ids = sessionIds ? [...new Set(sessionIds)] : null;
     if (ids && !ids.length) return [];
     const placeholders = ids?.map(() => '?').join(',');
     const rows = this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events
       WHERE ${ids ? `agent_id IN (${placeholders}) AND ` : ''}
-      (json_type(data,'$.interaction') IS NOT NULL OR json_type(data,'$.plan') IS NOT NULL
+      json_valid(data) AND (json_type(data,'$.interaction') IS NOT NULL OR json_type(data,'$.plan') IS NOT NULL
        OR json_type(data,'$.approval') IS NOT NULL)
       ORDER BY id DESC`).all(...(ids ?? []));
     const seen = new Set<string>();
     const pending: AgentStoredEvent[] = [];
     for (const row of rows) {
-      const event = parseStoredEvent(row);
-      const key = event.interaction
-        ? `request:${event.agentId}:${event.interaction.requestId}`
-        : event.plan ? `plan:${event.agentId}:${event.plan.planId}:${event.plan.revision}`
-        : event.approval ? `approval:${event.agentId}:${event.approval.approvalId}` : null;
+      const [event] = validStoredEvent(row);
+      if (!event) {
+        if (mode === 'display') continue;
+        throw new UserError('待办记录损坏，无法确认当前授权状态。', 409);
+      }
+      const subject = event.interaction ?? event.plan ?? event.approval;
+      const key = subject && interventionKey(event.agentId, subject);
       if (!key || seen.has(key)) continue;
       seen.add(key);
       if (event.interaction?.phase === 'requested' || event.plan?.phase === 'proposed'
@@ -324,8 +339,15 @@ export class AgentRecords {
   taskDispatchEvents(agentId: string, limit = 1000): AgentStoredEvent[] {
     this.get(agentId);
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
-      FROM agent_events WHERE agent_id=? AND json_extract(data,'$.taskDispatch') IS NOT NULL
-      ORDER BY id DESC LIMIT ?`).all(agentId, limit).map(row => parseStoredEvent(row)).reverse();
+      FROM agent_events WHERE agent_id=? AND json_valid(data) AND json_extract(data,'$.taskDispatch') IS NOT NULL
+      ORDER BY id DESC LIMIT ?`).all(agentId, limit).flatMap(validStoredEvent).reverse();
+  }
+
+  dispatchReceipts(agentId: string, dispatchIds: string[]): AgentStoredEvent[] {
+    if (!dispatchIds.length) return [];
+    return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
+      WHERE agent_id=? AND json_valid(data) AND json_extract(data,'$.dispatchReceipt.dispatchId') IN (SELECT value FROM json_each(?))
+      ORDER BY id`).all(agentId, JSON.stringify(dispatchIds)).flatMap(validStoredEvent);
   }
 
   events(sessionIds: string[], after = 0): AgentStoredEvent[] {
@@ -334,7 +356,7 @@ export class AgentRecords {
     const placeholders = ids.map(() => '?').join(',');
     return this.#db.prepare(`SELECT id,agent_id AS agentId,run_id AS runId,at,data
       FROM agent_events WHERE agent_id IN (${placeholders}) AND id>? ORDER BY id LIMIT 500`).all(...ids, after)
-      .map(row => parseStoredEvent(row));
+      .flatMap(validStoredEvent);
   }
 
   recentEvents(sessionIds: string[], limit = 500): AgentStoredEvent[] {
@@ -344,7 +366,7 @@ export class AgentRecords {
     return this.#db.prepare(
       `SELECT id,agent_id AS agentId,run_id AS runId,at,data FROM agent_events
        WHERE agent_id IN (${placeholders}) ORDER BY id DESC LIMIT ?`,
-    ).all(...ids, limit).map(row => parseStoredEvent(row)).reverse();
+    ).all(...ids, limit).flatMap(validStoredEvent).reverse();
   }
 
   participantHistory(sessionIds: string[]) {

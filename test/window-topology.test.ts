@@ -490,7 +490,9 @@ test('host arbitrates every surface and click-through cannot be unlocked by the 
     f.controller.setEnvironment({ hasActiveTasks: true, hasPendingIntervention: false });
     assert.equal(f.controller.getState().surface, 'live_tasks');
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
-    f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true, pendingInterventionKey: 'task:request' });
+    const state = f.controller.setEnvironment({ hasActiveTasks: false, hasPendingIntervention: true,
+      pendingInterventionKey: 'task:request', pendingTaskId: 'actual-owner' });
+    assert.equal(state.projection.groupedQueue.approvals[0]?.taskId, 'actual-owner');
     assert.equal(f.controller.getState().surface, 'approval');
     assert.equal(f.ignoreCalls.at(-1)?.ignore, true, 'approval cards stay click-through until the pointer is over them');
     f.controller.setMousePassthrough({ ignore: false });
@@ -1374,12 +1376,12 @@ test('island environment counts review and pending work but excludes home and ar
   const environment = summarizeIslandEnvironment([running, pending, review, home, archived], 'home');
   assert.equal(environment.hasActiveTasks, true);
   assert.equal(environment.hasPendingIntervention, true);
-  assert.match(environment.pendingInterventionKey ?? '', /pending:request:request/);
+  assert.match(environment.pendingInterventionKey ?? '', /session:request:request/);
   const approvalEnvironment = summarizeIslandEnvironment([{ ...pending, id: 'approval', pending: [{ sessionId: 'session',
     agentName: 'Wick', request: null, plan: null, approval: { approvalId: 'approval-1', phase: 'requested',
       capability: 'desktop_click', actionSummary: '点击「发送」', targetApp: 'Safari', riskReason: '会提交表单' } }] }], null);
   assert.equal(approvalEnvironment.hasPendingIntervention, true);
-  assert.equal(approvalEnvironment.pendingInterventionKey, 'approval:approval:approval-1');
+  assert.equal(approvalEnvironment.pendingInterventionKey, 'session:approval:approval-1');
   assert.match(environment.pendingInterventionKey ?? '', /review:run/);
   assert.equal(environment.pendingInterventionKey?.includes('home'), false);
   assert.deepEqual(summarizeIslandEnvironment([home, archived], 'home'), {

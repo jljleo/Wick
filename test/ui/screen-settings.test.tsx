@@ -28,9 +28,11 @@ test('看屏与桌面操控读取三开关与双权限状态，不再显示即�
   fake.desktopPermissions = { screenRecording: 'granted', accessibility: 'restricted' };
   mountScreenSettings(fake);
 
-  expect(await screen.findByRole('checkbox', { name: '发送时自动附带当前窗口画面' })).toBeChecked();
+  expect(await screen.findByRole('checkbox', { name: '发送时自动附带画面' })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' })).toBeChecked();
-  expect(screen.getByRole('checkbox', { name: '允许后台任务在你看得见的前提下操控桌面' })).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '允许专属对话操控桌面' })).not.toBeChecked();
+  expect(screen.getByText(/可能截取光标所在的整块屏幕/)).toBeInTheDocument();
+  expect(screen.getByText(/后台任务无权操控桌面/)).toBeInTheDocument();
   for (const title of ['自动看屏', '手动看屏', '桌面操控', '系统权限']) expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
   expect(screen.getByText('屏幕录制：未授权')).toBeInTheDocument();
   expect(screen.getByText('辅助功能：受系统限制')).toBeInTheDocument();
@@ -45,9 +47,9 @@ test('看屏与桌面操控三开关各自保存，且发送自动看屏与桌�
   const fake = new FakeWickBridge();
   mountScreenSettings(fake);
 
-  await userEvent.click(await screen.findByRole('checkbox', { name: '发送时自动附带当前窗口画面' }));
+  await userEvent.click(await screen.findByRole('checkbox', { name: '发送时自动附带画面' }));
   await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([[{ autoContextEnabled: false }]]));
-  const desktop = screen.getByRole('checkbox', { name: '允许后台任务在你看得见的前提下操控桌面' });
+  const desktop = screen.getByRole('checkbox', { name: '允许专属对话操控桌面' });
   await userEvent.click(desktop);
   await waitFor(() => expect(fake.recordCalls('setScreenSettings')).toEqual([
     [{ autoContextEnabled: false }], [{ desktopControlEnabled: false }],

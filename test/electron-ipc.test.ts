@@ -785,7 +785,11 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const opensBeforeIntervention = harness.opens.length;
     harness.hold = false;
     await rejected('tasks:intervene', { taskId: task.id, text: '核对前介入', requestId: randomUUID() }, 'WICK_409');
-    await value('tasks:review-browser-outcome', { taskId: task.id });
+    const firstReview = { taskId: task.id, runId: paused.task.latestRun!.id };
+    await rejected('tasks:review-browser-outcome', { taskId: task.id }, 'INVALID_INPUT');
+    await rejected('tasks:review-browser-outcome', { ...firstReview, extra: true }, 'INVALID_INPUT');
+    await value('tasks:review-browser-outcome', firstReview);
+    await rejected('tasks:review-browser-outcome', firstReview, 'WICK_409');
     await value('tasks:intervene', { taskId: task.id, text: '简单修正后再继续', requestId: randomUUID() });
     await settled(task.id);
     assert.equal(harness.opens.length, opensBeforeIntervention, '暂停后的介入应复用常驻会话');
@@ -803,7 +807,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     harness.hold = false;
 
     await rejected('tasks:send', { taskId: task.id, text: '核对前发送', requestId: randomUUID() }, 'WICK_409');
-    await value('tasks:review-browser-outcome', { taskId: task.id });
+    await rejected('tasks:review-browser-outcome', firstReview, 'WICK_409');
+    const current = (await detail(task.id)).task;
+    assert.notEqual(current.browserOutcomeReviewedRunId, current.latestRun!.id);
+    await value('tasks:review-browser-outcome', { taskId: task.id, runId: current.latestRun!.id });
     const beforeInputSync = harness.pushed.length;
     await value('tasks:send', { taskId: task.id, text: '触发人工请求', requestId: randomUUID() });
     await until(async () => (await detail(task.id)).task.pending.some(item =>

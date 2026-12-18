@@ -411,8 +411,15 @@ test('inspect_task 是 Home-only 只读工具：TypeBox 参数与 Zod 动作/结
     taskId, title: '资料核对', status: 'succeeded', archived: false,
     updatedAt: '2026-12-14T08:00:00.000Z', latestRunId: crypto.randomUUID(),
     latestRunStatus: 'succeeded', outcomeSummary: '已完成核对。', pendingReason: null,
-    browserOutcomeUncertain: false, artifactCount: 0, artifacts: [],
+    browserOutcomeUncertain: false, artifactCount: 0, artifacts: [], runEvidence: null,
   };
+  const sessionId = crypto.randomUUID();
+  const artifact = { sessionId, runId: task.latestRunId!, kind: 'file' as const, name: 'report.md',
+    relativePath: 'report.md', at: task.updatedAt };
+  task.runEvidence = { sessionId, runId: task.latestRunId!, status: 'succeeded',
+    hasFileWrites: true, artifactCount: 1, artifacts: [artifact] };
+  task.artifacts = [artifact];
+  task.artifactCount = 1;
   const requested: Array<{ taskId: string }> = [];
   const tools = createHomeOrchestrationTools(async action => {
     if (action.kind !== 'inspect_task') throw new Error('unexpected peer action');
@@ -427,7 +434,14 @@ test('inspect_task 是 Home-only 只读工具：TypeBox 参数与 Zod 动作/结
 
   const run = (params: Record<string, unknown>) =>
     tool.execute('call', params as never, undefined, undefined, undefined as never);
-  await run({ taskId });
+  const reply = await run({ taskId });
+  assert.doesNotMatch(JSON.stringify(reply.content), /sessionId/);
+  assert.ok(!JSON.stringify(reply.content).includes(sessionId));
+  assert.match(JSON.stringify(reply.content), /report\.md/);
+  for (const extra of [{ sessionId }, { runId: task.latestRunId }]) {
+    await assert.rejects(run({ taskId, ...extra }));
+    assert.equal(peerActionSchema.safeParse({ kind: 'inspect_task', taskId, ...extra }).success, false);
+  }
   assert.deepEqual(requested, [{ taskId }]);
   await assert.rejects(run({ taskId: 'not-a-uuid' }), '非法 UUID 必须被拒绝');
   await assert.rejects(run({ taskId, extra: true }), '多余字段必须被拒绝');
@@ -540,4 +554,34 @@ test('前后台工具边界：Home 独占浏览器与桌面工具，Task 彻底�
   }
   assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('load_skill'), false, 'Home 不装配 load_skill');
   assert.equal((HOME_AGENT_TOOL_IDS as readonly string[]).includes('run_command'), false, 'Home 不装配 run_command');
+});
+
+test('交办与续接仅允许模型传业务参数，逐项回执必须由宿主返回合法 outcome', async () => {
+  const taskId = crypto.randomUUID(), runId = crypto.randomUUID();
+  const item = { taskId, title: '核对', status: 'running' };
+  const tools = createHomeOrchestrationTools(async action => {
+    if (action.kind === 'dispatch_tasks') return { kind: action.kind, tasks: [{ ...item, outcome: 'accepted' }] };
+    if (action.kind === 'continue_task') return { kind: action.kind, ...item, runId, outcome: 'unknown' };
+    throw Error('unexpected');
+  });
+  for (const kind of ['dispatch_tasks', 'continue_task'] as const) {
+    const tool = tools.find(entry => entry.name === kind)!;
+    const dispatch = kind === 'dispatch_tasks';
+    const schema = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
+    assert.deepEqual(Object.keys(schema.properties), dispatch ? ['tasks'] : ['taskId', 'prompt', 'summary']);
+    assert.equal(schema.additionalProperties, false);
+    const params = dispatch ? { tasks: [{ title: '核对', prompt: '看报告' }] } : { taskId, prompt: '继续' };
+    const invoke = (input: unknown) => tool.execute('call', input as never, undefined, undefined, undefined as never);
+    assert.ok(peerActionSchema.safeParse({ kind, ...params }).success);
+    assert.match(JSON.stringify((await invoke(params)).content), dispatch ? /accepted/ : /unknown/);
+    for (const extra of [{ sessionId: crypto.randomUUID() }, { runId }, { outcome: 'accepted' }]) {
+      const bad = dispatch ? { tasks: [{ ...params.tasks![0], ...extra }] } : { ...params, ...extra };
+      await assert.rejects(invoke(bad));
+      assert.equal(peerActionSchema.safeParse({ kind, ...bad }).success, false);
+    }
+    for (const outcome of ['accepted', 'failed', 'unknown', 'started', undefined]) {
+      const value = dispatch ? { kind, tasks: [{ ...item, outcome }] } : { kind, ...item, runId, outcome };
+      assert.equal(peerResultSchema.safeParse(value).success, ['accepted', 'failed', 'unknown'].includes(outcome ?? ''));
+    }
+  }
 });

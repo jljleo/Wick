@@ -50,7 +50,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - name: Build renderer, worker and native helper
-        run: GOALLEAD_FORCE_HELPER_BUILD=1 npm run build
+        run: WICK_FORCE_HELPER_BUILD=1 npm run build
       - run: npm run check:ui
       - name: macOS-only regression tests
         run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts test/seatbelt-sandbox.test.ts

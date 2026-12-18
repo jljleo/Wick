@@ -485,13 +485,41 @@ test('C03-2 到期守约只读取材：仅 Folder Grant / 任务产物可读，�
     await writeFile(join(artifactDir, 'report.md'), '两份材料仍然不一致\n', 'utf8');
     const run = store.agents.startTurn(created.session.id, '核对', null);
     store.agents.finishTurn(created.session.id, run.id, 'succeeded', '两份材料仍然不一致', null);
+    store.agents.event(created.session.id, run.id, {
+      kind: 'change', text: '旧产物', exitCode: null,
+      localFileAction: { action: 'write', outcome: 'completed', path: 'old.md', summary: '上轮' },
+    });
+    const next = store.agents.startTurn(created.session.id, '重新核对', null);
+    store.agents.event(created.session.id, next.id, { kind: 'change', text: '截图', exitCode: null,
+      screenAttachments: [{ id: randomUUID(), source: 'screen', label: '本轮截图', mimeType: 'image/png',
+        path: 'screens/check.png', ephemeral: false }] });
+    store.agents.finishTurn(created.session.id, next.id, 'succeeded', '仅文字', null);
     const taskEvidence = await collectCommitmentEvidence(
       { taskId: created.task.id, entityRefs: ['report.md'], condition: '不一致' }, signal,
       { store, guard, assertReadablePath: boundary },
     );
     assert.equal(taskEvidence.readable, true);
+    assert.match(taskEvidence.summary ?? '', /最新轮.*仅文字/);
+    assert.match(taskEvidence.summary ?? '', /本轮截图/);
+    assert.match(taskEvidence.summary ?? '', /未找到本轮写入记录/);
+    assert.doesNotMatch(taskEvidence.summary ?? '', /old\.md/);
     assert.match(taskEvidence.summary ?? '', /两份材料仍然不一致/);
     assert.match(taskEvidence.summary ?? '', /report\.md/);
+
+    const failed = store.agents.startTurn(created.session.id, '提交', null);
+    store.agents.event(created.session.id, failed.id, { kind: 'change', text: '提交', exitCode: null,
+      browserAction: { name: 'click', browserId: 'b1', tabId: 1, outcome: 'completed', summary: '已点击' } });
+    store.agents.finishTurn(created.session.id, failed.id, 'failed', null, '失败原因'.repeat(110));
+    const uncertain = await collectCommitmentEvidence(
+      { taskId: created.task.id, entityRefs: [], condition: '核对结果' }, signal,
+      { store, guard, assertReadablePath: boundary },
+    );
+    assert.match(uncertain.summary ?? '', /浏览器结果未经确认/);
+    const { readTaskListOutcomes } = await import('../src/storage/workspace-view.ts');
+    const { browserOutcomeUncertain } = await import('../src/browser/browser-capability.ts');
+    const summary = readTaskListOutcomes(store, [created.task], browserOutcomeUncertain)[0]!.outcomeSummary;
+    assert.ok(summary.length <= 400);
+    assert.match(summary, /浏览器结果未经确认/);
   } finally {
     capability.shutdown();
     store.close();

@@ -406,7 +406,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       target: undefined,
     });
   });
-  register('reviewBrowserOutcome', taskInput, input => lead.reviewBrowserOutcome(input.taskId));
+  register('reviewBrowserOutcome', taskInput.extend({ runId: z.uuid() }).strict(),
+    input => lead.reviewBrowserOutcome(input.taskId, input.runId));
   register('getTaskSubmission', participantInput.extend({
     requestId: z.uuid(),
     kind: z.enum(['message', 'intervention']),

@@ -8,7 +8,7 @@ import test from 'node:test';
 import { BROWSER_AGENT_INSTRUCTIONS, BROWSER_AGENT_SKILL_IDS, BROWSER_AGENT_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_INSTRUCTIONS, TASK_AGENT_TOOL_IDS, TASK_SKILL_IDS, WALLA_AGENT_NAME, WICK_AGENT_NAME, type UsageOwnerSnapshot } from '../src/storage/workspace-contract.ts';
 import { Store } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
-import { homeDetail, taskDetail, taskSummaries, taskSummary } from '../src/storage/workspace-view.ts';
+import { homeDetail, readTaskOutcome, taskDetail, taskSummaries, taskSummary } from '../src/storage/workspace-view.ts';
 
 const model = { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' as const };
 
@@ -586,4 +586,81 @@ test('taskSummaries / homeDetail / taskDetail 批量查询与单任务查询等�
   } finally {
     await f.close();
   }
+});
+
+test('旧任务多参与会话的执行证据和同名待办遵循实际会话归属', async () => {
+  const f = await fixture();
+  try {
+    const { workspace, agents } = f.store;
+    const a = workspace.createTask({ title: '主会话', model });
+    const b = workspace.createTask({ title: '参与会话', model });
+    const db = new DatabaseSync(f.path);
+    try {
+      db.prepare("UPDATE task_participants SET task_id=?, data=json_set(data,'$.taskId',?) WHERE session_id=?")
+        .run(a.task.id, a.task.id, b.session.id);
+      db.prepare('DELETE FROM workspace_tasks WHERE id=?').run(b.task.id);
+    } finally { db.close(); }
+    const run = agents.startTurn(b.session.id, '核对', null);
+    agents.event(b.session.id, run.id, { kind: 'change', text: '写入', exitCode: null,
+      localFileAction: { action: 'write', outcome: 'completed', path: 'b.md', summary: '写入' } });
+    agents.finishTurn(b.session.id, run.id, 'succeeded', '已核对', null);
+    for (const id of [a.session.id, b.session.id]) agents.event(id, null, {
+      kind: 'status', text: '待确认', exitCode: null,
+      approval: { approvalId: 'shared', phase: 'requested', capability: 'desktop_click',
+        actionSummary: '等待确认', targetApp: 'Finder', riskReason: '写入' },
+    });
+    const summary = taskSummary(f.store, a.task.id, () => false);
+    assert.equal(new Set(summary.pending.map(item => item.interventionKey)).size, 2);
+    const outcome = readTaskOutcome(f.store, a.task.id, () => false);
+    assert.equal(outcome.runEvidence?.sessionId, b.session.id);
+    assert.equal(outcome.runEvidence?.artifacts[0]?.sessionId, b.session.id);
+    assert.equal(outcome.pendingReason, null);
+    const invalid = readTaskOutcome(f.store, a.task.id, () => false,
+      { target: { sessionId: a.session.id, runId: run.id } });
+    assert.equal(invalid.runEvidence, null);
+  } finally { await f.close(); }
+});
+
+test('Home 历史和当轮重放隔离损坏回执，保留其他目标的有效回执', async () => {
+  const f = await fixture();
+  try {
+    const { workspace, agents } = f.store;
+    const { task, session } = workspace.createTask({ title: 'Home', model });
+    const run = agents.startTurn(session.id, '同时交办', null);
+    const dispatchId = randomUUID(), first = randomUUID(), second = randomUUID();
+    const base = { kind: 'status' as const, text: '交办', exitCode: null };
+    agents.event(session.id, run.id, { ...base, taskDispatch: { kind: 'spawned', dispatchId, taskIds: [first, second] } });
+    const receipt = { dispatchId, taskId: first, sessionId: randomUUID(), runId: randomUUID(), outcome: 'accepted' as const };
+    agents.event(session.id, run.id, { ...base, dispatchReceipt: receipt });
+    const broken = { ...base, dispatchReceipt: { ...receipt, taskId: second, runId: null } };
+    assert.throws(() => agents.event(session.id, run.id, broken));
+    const db = new DatabaseSync(f.path);
+    try {
+      for (const data of ['{', JSON.stringify(broken)]) db.prepare(
+        'INSERT INTO agent_events(agent_id,run_id,at,data) VALUES (?,?,?,?)',
+      ).run(session.id, run.id, new Date().toISOString(), data);
+    } finally { db.close(); }
+    const refs = homeDetail(f.store, task.id, () => false).taskRefs;
+    assert.deepEqual(refs[0]!.tasks.map(item => item.outcome), ['accepted', 'unknown']);
+    assert.deepEqual(agents.eventsForRun(session.id, run.id).flatMap(event => event.dispatchReceipt ?? []), [receipt]);
+  } finally { await f.close(); }
+});
+
+test('损坏事件不拖垮列表，失败轮次仍需核对，损坏审批不能放行执行', async () => {
+  const f = await fixture();
+  try {
+    const { workspace, agents } = f.store;
+    const { task, session } = workspace.createTask({ title: '待核对', model });
+    const run = agents.startTurn(session.id, '执行', null);
+    agents.finishTurn(session.id, run.id, 'failed', null, '连接中断');
+    const db = new DatabaseSync(f.path);
+    try {
+      const insert = db.prepare('INSERT INTO agent_events(agent_id,run_id,at,data) VALUES (?,?,?,?)');
+      insert.run(session.id, run.id, new Date().toISOString(), '{');
+      assert.ok(taskSummary(f.store, task.id, () => false).reviewInterventionKey);
+      insert.run(session.id, run.id, new Date().toISOString(), '{"approval":{}}');
+      assert.deepEqual(taskSummary(f.store, task.id, () => false).pending, []);
+      assert.throws(() => agents.pending([session.id]), /待办记录损坏/);
+    } finally { db.close(); }
+  } finally { await f.close(); }
 });

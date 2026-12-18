@@ -207,6 +207,13 @@ test('Stage B 跨能力全链路：Home 文档 Context → Task 技能/授权/�
     assert.ok(taskId, 'Home 必须派发一个后台 Task');
     const taskSessionId = f.store.workspace.task(taskId).primarySessionId;
     await f.lead.wait(taskSessionId);
+    const receipt = sent.receipts[0]!;
+    assert.equal(receipt.outcome, 'accepted');
+    assert.equal(receipt.sessionId, taskSessionId);
+    assert.ok(receipt.runId);
+    const evidence = f.lead.readTaskOutcome(taskId, { sessionId: taskSessionId, runId: receipt.runId }).runEvidence;
+    assert.equal(evidence?.runId, receipt.runId);
+    assert.ok(evidence?.artifacts.some(item => item.kind === 'file'));
 
     assert.match(homeReads[0] ?? '', /第二行：本周结论/);
     assert.match(homeContexts[0] ?? '', new RegExp(canonicalDoc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

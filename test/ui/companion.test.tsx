@@ -397,7 +397,7 @@ describe('Wick companion', () => {
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: task.id, sessionId, requestId, answer: { text: '补充内容' } }]));
     const confirm = await screen.findByRole('button', { name: '确认结果' });
     await userEvent.click(confirm);
-    await waitFor(() => expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id }]));
+    await waitFor(() => expect(fake.recordCalls('reviewBrowserOutcome').at(-1)).toEqual([{ taskId: task.id, runId: task.latestRun!.id }]));
     await waitFor(() => expect(screen.queryByRole('button', { name: '确认结果' })).not.toBeInTheDocument());
     const reviewed = (await fake.getTask({ taskId: task.id })).task;
     expect(reviewed.browserOutcomeUncertain).toBe(true);

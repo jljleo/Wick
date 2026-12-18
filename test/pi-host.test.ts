@@ -812,3 +812,25 @@ test('S01-2 & S01-7 & S01-12：空白 text 提示允许跳过，cancelling 不�
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('常驻通道拒绝宿主专属交办和回执，结束当前轮并丢弃晚到的成功消息', async () => {
+  const dispatchId = randomUUID(), taskId = randomUUID();
+  for (const fields of [
+    { taskDispatch: { kind: 'spawned' as const, dispatchId, taskIds: [taskId] } },
+    { dispatchReceipt: { dispatchId, taskId, sessionId: randomUUID(), runId: randomUUID(), outcome: 'accepted' as const } },
+  ]) {
+    const h = await harness((input, emit) => {
+      if (input.kind !== 'agent_turn') return;
+      emit({ kind: 'agent_event', runId: input.runId, event: { kind: 'change', text: '已交办', exitCode: null, ...fields } });
+      emit({ kind: 'agent_result', runId: input.runId, text: '成功' });
+    });
+    try {
+      const agent = h.host.openAgent(h.input, () => {});
+      const events: unknown[] = [];
+      await assert.rejects(agent.run({ ...turn('继续'), onEvent: event => events.push(event) }), /无效协议/);
+      assert.deepEqual(events, []);
+      assert.deepEqual(h.escaped, []);
+      assert.ok(h.exited());
+    } finally { await h.close(); }
+  }
+});

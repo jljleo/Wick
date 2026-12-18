@@ -215,6 +215,7 @@ test('S05-2：Home 续接后台任务并可在记录上改派生成独立任务'
   let target: ReturnType<Workbench['createTask']> | undefined;
   const runtime = new FakeRuntime(async (turn, agent) => agent.role === 'home'
     ? (async () => {
+      if (turn.text === '另一个问题') return { text: '直答' };
       await turn.onPeerAction({ kind: 'continue_task', taskId: target!.id, prompt: '补充要求' });
       return { text: '已续接' };
     })()
@@ -223,7 +224,9 @@ test('S05-2：Home 续接后台任务并可在记录上改派生成独立任务'
   target = lead.createTask({ title: '原任务' });
   try {
     lead.ensureHome();
-    await lead.sendHomeMessage({ text: '继续原任务' });
+    const input = { text: '继续原任务', requestId: crypto.randomUUID() };
+    const original = await lead.sendHomeMessage(input);
+    await lead.sendHomeMessage({ text: '另一个问题' });
     const continued = lead.getHome()!.taskRefs.find(ref => ref.kind === 'continued');
     assert.equal(continued?.targetTaskId, target.id);
     assert.equal(continued?.canReassign, true);
@@ -233,6 +236,9 @@ test('S05-2：Home 续接后台任务并可在记录上改派生成独立任务'
       /正在改派/,
     );
     const reassigned = await pendingReassign;
+    const event = lead.getHome()!.events.find(event => event.taskDispatch?.kind === 'reassigned')!;
+    assert.equal(event.runId, original.run.id);
+    assert.deepEqual((await lead.sendHomeMessage(input)).receipts, original.receipts);
     assert.notEqual(reassigned.task.id, target.id);
     assert.equal(reassigned.task.title, '原任务（改派）');
     const refs = lead.getHome()!.taskRefs;
@@ -643,6 +649,11 @@ test('Issue 05：Task A、Task B 与 Home 依次触发 Intervention 获严格递
     }
 
     const live = lead.liveInterventions();
+    for (const item of live) {
+      const pending = lead.getTask(item.taskId).task.pending[0]!;
+      assert.equal(pending.interventionKey, item.interventionKey);
+      assert.ok(item.interventionKey.startsWith(item.sessionId + ':'));
+    }
     assert.deepEqual(live.map(item => item.taskId), [taskA.id, taskB.id, home.id]);
     assert.ok(live[0]!.arrivalSeq < live[1]!.arrivalSeq && live[1]!.arrivalSeq < live[2]!.arrivalSeq);
 
@@ -754,4 +765,237 @@ test('仅 Home 注入当前 Chrome 前台标签页，后台 Task 不读取也不
     store.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('同一 Home 请求跨重启和历史窗口重放当轮各批回执，不受执行失败影响', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wick-receipt-'));
+  const path = join(directory, 'tasks.sqlite');
+  let store = new Store(path);
+  let calls = 0;
+  const agent = new FakeRuntime(async (turn, actor) => {
+    calls++;
+    if (actor.role !== 'home') throw Error('执行中失败');
+    for (const title of ['甲', '乙']) await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title, prompt: title }] });
+    return { text: '原回复' };
+  });
+  let lead = new Workbench({ directory, store, agent, settings });
+  const input = { text: '请处理', requestId: crypto.randomUUID() };
+  try {
+    const first = await lead.sendHomeMessage(input);
+    for (const task of lead.workspace().tasks) await lead.wait(task.primarySessionId);
+    await lead.shutdown();
+    store.close();
+    store = new Store(path);
+    lead = new Workbench({ directory, store, agent, settings });
+    const replay = await lead.sendHomeMessage(input);
+    assert.deepEqual(replay.dispatchedTaskIds, first.dispatchedTaskIds);
+    assert.equal(replay.run.id, first.run.id);
+    assert.deepEqual(replay.receipts, first.receipts);
+    assert.deepEqual(replay.receipts.map(item => item.outcome), ['accepted', 'accepted']);
+    assert.equal(lead.getHome()!.taskRefs[0]!.tasks[0]!.status, 'failed');
+    const id = first.home.primarySessionId;
+    store.workspace.transaction(() => {
+      for (let i = 0; i < 100; i++) {
+        const turn = store.agents.startTurn(id, '后来', null);
+        for (let j = 0; j < 10; j++) store.agents.event(id, turn.id, {
+          kind: 'change', text: '旧记录', exitCode: null,
+          taskDispatch: { kind: 'spawned', dispatchId: crypto.randomUUID(), taskIds: [crypto.randomUUID()] },
+        });
+        store.agents.finishTurn(id, turn.id, 'succeeded', '新回复', null);
+      }
+    });
+    const old = await lead.sendHomeMessage(input);
+    assert.deepEqual(old.receipts, first.receipts);
+    assert.equal(old.run.result, '原回复');
+    assert.equal(lead.getHome()!.taskRefs[0]!.tasks[0]!.outcome, 'unknown');
+    assert.equal(lead.workspace().tasks.length, 2);
+    assert.equal(calls, 3);
+    await assert.rejects(lead.sendHomeMessage({ ...input, text: '不同' }), { status: 409 });
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('交办回执写入失败只标未确认，Worker 不能代写交办和回执', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wick-receipt-'));
+  const store = new Store(join(directory, 'tasks.sqlite'));
+  const agent = new FakeRuntime(async (turn, actor) => {
+    if (actor.role === 'home') {
+      for (const field of ['taskDispatch', 'dispatchReceipt']) {
+        assert.throws(() => turn.onEvent({ kind: 'change', text: '伪造', exitCode: null, [field]: {} }), /宿主/);
+      }
+      await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '报告', prompt: '请生成' }] });
+    }
+    return { text: 'OK' };
+  });
+  const lead = new Workbench({ directory, store, agent, settings });
+  const write = store.agents.event.bind(store.agents);
+  store.agents.event = (...args) => {
+    if (args[2].dispatchReceipt) throw Error('写入失败');
+    return write(...args);
+  };
+  try {
+    const input = { text: '开始', requestId: crypto.randomUUID() };
+    const result = await lead.sendHomeMessage(input);
+    const task = lead.workspace().tasks[0]!;
+    await lead.wait(task.primarySessionId);
+    assert.equal(result.receipts[0]?.outcome, 'unknown');
+    assert.deepEqual((await lead.sendHomeMessage(input)).receipts, result.receipts);
+    assert.equal(lead.workspace().tasks.length, 1);
+    assert.equal(lead.getTask(task.id).runs.length, 1);
+    assert.equal(lead.getTask(task.id).task.status, 'succeeded');
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('Home 语音只统计已接收的项，部分失败和全部失败分别播报', async () => {
+  const { HomeCoordinator } = await import('../src/electron/home-coordinator.ts');
+  const { VoiceCoordinator } = await import('../src/electron/voice-coordinator.ts');
+  const directory = await mkdtemp(join(tmpdir(), 'wick-voice-'));
+  const store = new Store(join(directory, 'tasks.sqlite'));
+  let sends = 0;
+  const agent = new FakeRuntime(async (turn, actor) => {
+    if (actor.role === 'home') await turn.onPeerAction({ kind: 'dispatch_tasks',
+      tasks: ['甲', '乙'].map(title => ({ title, prompt: title })) });
+    return { text: '已全部完成' };
+  });
+  const lead = new Workbench({ directory, store, agent, settings, onUserSend() {
+    if ([3, 5, 6].includes(++sends)) throw Error('secret');
+  } });
+  const spoken: string[] = [];
+  const home = new HomeCoordinator({ lead, legacyHomeTaskId: () => null, onMigrated() {} });
+  const voice = new VoiceCoordinator({ lead, home, voice: () => ({
+    speakReply: async (text: string) => { spoken.push(text); },
+  }) as never, wake() {}, draft() {}, submitted() {} });
+  try {
+    for (const text of ['部分', '全部']) await voice.handleTranscript({ autoSend: true, text, target: { kind: 'home' } } as never);
+    assert.deepEqual(spoken, ['1 项已交办，1 项未能启动', '2 项未能启动']);
+    assert.deepEqual(lead.getHome()!.taskRefs.flatMap(ref => ref.tasks.map(task => task.outcome)), ['accepted', 'failed', 'failed', 'failed']);
+    assert.equal(lead.workspace().tasks.filter(task => lead.getTask(task.id).runs.length).length, 1);
+    assert.ok(!JSON.stringify(lead.getHome()!.events).includes('secret'));
+  } finally {
+    voice.dispose();
+    await lead.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('无目标轮次的旧续接仍可显式改派一次，不能误停后来的执行', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wick-legacy-'));
+  const store = new Store(join(directory, 'tasks.sqlite'));
+  const lead = new Workbench({ store, directory, settings, agent: new FakeRuntime(async () => ({ text: '完成' })) });
+  try {
+    const home = lead.ensureHome();
+    const task = lead.createTask({ title: '旧任务' });
+    const dispatchId = crypto.randomUUID();
+    store.agents.event(home.primarySessionId, null, {
+      kind: 'change', text: '旧续接', exitCode: null,
+      taskDispatch: { dispatchId, kind: 'continued', taskIds: [task.id], targetTaskId: task.id, sourceText: '继续' },
+    });
+    lead.sendTaskMessage({ taskId: task.id, text: '新执行' });
+    const reassigned = await lead.reassignContinuedTask({ dispatchId });
+    await lead.wait(task.primarySessionId);
+    assert.equal(lead.getTask(task.id).task.status, 'succeeded');
+    assert.equal(reassigned.home.taskRefs[0]?.tasks[0]?.outcome, 'unknown');
+    assert.equal(reassigned.home.taskRefs[1]?.tasks[0]?.outcome, 'accepted');
+    await assert.rejects(lead.reassignContinuedTask({ dispatchId }), { status: 409 });
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('续接调度被拒保留失败 Run 和回执，重放不重复调度', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wick-schedule-'));
+  const store = new Store(join(directory, 'tasks.sqlite'));
+  const target = store.workspace.createTask({ title: '续接', model: { provider: 'fixture', model: 'browser', thinkingLevel: 'medium' } });
+  const agent = new FakeRuntime(async turn => {
+    await turn.onPeerAction({ kind: 'continue_task', taskId: target.task.id, prompt: '补充' });
+    return { text: '已处理' };
+  });
+  const lead = new Workbench({ store, directory, agent, settings: () => {
+    if (store.agents.latestRun(target.session.id)?.status === 'running') throw Error('调度被拒');
+    return settings();
+  } });
+  try {
+    const input = { text: '继续', requestId: crypto.randomUUID() };
+    const result = await lead.sendHomeMessage(input);
+    const run = store.agents.latestRun(target.session.id);
+    assert.equal(run?.status, 'failed');
+    assert.equal(result.receipts[0]?.runId, run?.id);
+    assert.equal(result.receipts[0]?.outcome, 'failed');
+    assert.deepEqual((await lead.sendHomeMessage(input)).receipts, result.receipts);
+    assert.equal(lead.getTask(target.task.id).runs.length, 1);
+    assert.equal(store.agents.runningRuns().length, 0);
+  } finally {
+    await lead.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('改派只取消原续接轮次，保留同任务其他参与会话的待办', async () => {
+  const { fixture } = await import('./agent-fixture.ts');
+  const { DatabaseSync } = await import('node:sqlite');
+  const runtime = new FakeRuntime();
+  const f = await fixture(runtime);
+  try {
+    const other = f.lead.createTask({ title: '历史参与者' });
+    const db = new DatabaseSync(f.db);
+    try {
+      db.prepare("UPDATE task_participants SET task_id=?, data=json_set(data,'$.taskId',?) WHERE session_id=?")
+        .run(f.task.id, f.task.id, other.primarySessionId);
+      db.prepare('DELETE FROM workspace_tasks WHERE id=?').run(other.id);
+    } finally { db.close(); }
+    runtime.onRun = async (turn, agent) => {
+      if (agent.role === 'home') await turn.onPeerAction({ kind: 'continue_task', taskId: f.task.id, prompt: '继续' });
+      if (agent.agentId === f.sessionId) await new Promise((_, reject) => {
+        turn.signal.throwIfAborted();
+        turn.signal.addEventListener('abort', () => reject(Error('取消')), { once: true });
+      });
+      return { text: '完成' };
+    };
+    const result = await f.lead.sendHomeMessage({ text: '续接' });
+    f.store.agents.event(other.primarySessionId, null, { kind: 'status', text: '待处理', exitCode: null,
+      approval: { approvalId: 'other', phase: 'requested', capability: 'desktop_click',
+        actionSummary: '等待确认', targetApp: 'Finder', riskReason: '写入' } });
+    const next = await f.lead.reassignContinuedTask({ dispatchId: result.receipts[0]!.dispatchId });
+    await f.lead.wait(next.task.primarySessionId);
+    const detail = f.lead.getTask(f.task.id);
+    assert.equal(detail.runs.find(run => run.id === result.receipts[0]!.runId)?.status, 'cancelled');
+    assert.deepEqual(detail.task.pending.map(item => item.sessionId), [other.primarySessionId]);
+  } finally { await f.close(); }
+});
+
+test('同轮新建成功后续接暂停会话被拒，重放仍保留两项结果', async () => {
+  const { fixture } = await import('./agent-fixture.ts');
+  const runtime = new FakeRuntime();
+  const f = await fixture(runtime);
+  try {
+    f.store.workspace.setPaused(f.task.id, true);
+    runtime.onRun = async (turn, actor) => {
+      if (actor.role === 'home') {
+        await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '甲', prompt: '整理' }] });
+        await assert.rejects(async () => turn.onPeerAction({
+          kind: 'continue_task', taskId: f.task.id, prompt: '继续',
+        }), /暂停/);
+      }
+      return { text: '已处理' };
+    };
+    const input = { text: '同时处理', requestId: crypto.randomUUID() };
+    const result = await f.lead.sendHomeMessage(input);
+    assert.deepEqual(result.receipts.map(item => item.outcome), ['accepted', 'failed']);
+    assert.equal(result.receipts[1]?.runId, null);
+    assert.equal(result.receipts[1]?.taskId, f.task.id);
+    assert.deepEqual((await f.lead.sendHomeMessage(input)).receipts, result.receipts);
+    assert.equal(f.lead.getHome()!.taskRefs.at(-1)?.tasks[0]?.outcome, 'failed');
+    assert.equal(f.lead.getTask(f.task.id).runs.length, 0);
+  } finally { await f.close(); }
 });

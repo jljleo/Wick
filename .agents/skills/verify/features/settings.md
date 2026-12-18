@@ -5,6 +5,7 @@ All eight settings groups are reachable from the workbench settings navigation, 
 ## Sub-features
 
 - `settings-nav` reaches every group: `模型与用量`, `通用`, `日常浏览器`, `看屏与桌面操控`, `语音交互`, `本地文件与授权`, `灵动岛与快捷键`, `命令、技能与 MCP`.
+- `settings-screen` explains the possible full-display fallback and the desktop-control restriction to 专属对话.
 - `settings-local-files` shows the managed artifact root, `长期文件夹授权` (seeded `granted-folder`), and the `安全边界` copy.
 - `settings-commands` shows `受控命令` (master switch + Seatbelt/degraded badge + tier copy), `技能` (builtin/local/external sources, toggles, conflicts), and `MCP Server` (status/connection/tool badges, 40-tool counter, import/test/trust controls).
 - `settings-voice-sections` shows the voice group's three sections: `权限状态`, `离线语音模型`, `识别与播报行为`.
@@ -23,8 +24,9 @@ Preconditions:
 - Preset is `settings` or `all`.
 
 - **Walk all groups.** Run `npm run --silent smoke:ui -- --preset settings --theme both --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness clicks `[data-testid=nav-settings]`, then each `.settings-nav button` by its Chinese label; each group's `heading` becomes visible within 5s.
+- **Screen and desktop.** Inspect `settings-screen-<theme>.png` for the full-display fallback, current-model disclosure, Home-only control and emergency stop actions. Verify switch changes separately in `test/ui/screen-settings.test.tsx`.
 - **Local files page.** On `本地文件与授权` the headings `受管产物目录`, `长期文件夹授权`, and `安全边界` are visible, and the seeded grant path containing `granted-folder` is rendered; `settings-local-files-<theme>.png` is captured.
-- **Commands/skills/MCP page.** On `命令、技能与 MCP` the headings `受控命令`, `技能`, and `MCP Server` are visible; seeded `周报整理` and `本地工具示例` rows render; the harness scrolls to `技能`/`MCP Server` and captures `settings-commands-skills-<theme>.png` and `settings-commands-mcp-<theme>.png`, then `settings-commands-<theme>.png`.
+- **Commands/skills/MCP page.** On `命令、技能与 MCP` the headings `受控命令`, `技能`, and `MCP Server` are visible; seeded `周报整理` and `本地工具示例` rows render; the harness scrolls to the fixture rows, checks that the `启用 本地工具示例` switch fits inside the viewport, and captures `settings-commands-skills-<theme>.png` and `settings-commands-mcp-<theme>.png`, then `settings-commands-<theme>.png`.
 - **Voice sections.** On `语音交互`, the headings `权限状态`, `离线语音模型`, and `识别与播报行为` are all visible; the harness scrolls the panel to the bottom and stores `settings-voice-permissions-<theme>.png` as evidence for `权限状态`.
 - **No overflow.** For every group, both the document (`scrollWidth <= clientWidth`) and every `.settings-content` panel (`scrollWidth <= clientWidth + 1`) pass; a screenshot `settings-<slug>-<theme>.png` is captured per group (slugs: `settings-models`, `settings-general`, `settings-browser`, `settings-screen`, `settings-voice`, `settings-local-files`, `settings-hotkey`, `settings-commands`).
 - **Proof.** Exit code 0, stdout JSON `ok: true` with all eight `settings-*-<theme>.png` files in `shots`, empty `consoleErrors`/`pageErrors`. Repeat or use `--theme both` for the light set. `npm run smoke:desktop` reuses this preset at `--theme dark` after its helper handshake.

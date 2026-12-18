@@ -320,6 +320,7 @@ export class DualWindowController {
   private dragInWakeZone = false;
   private hasActiveTasks = false;
   private hasPendingIntervention = false;
+  private pendingTaskId: string | null = null;
   private pendingInterventionKey: string | null = null;
   private dismissedPendingKey: string | null = null;
   private focusedInterventionKey: string | null = null;
@@ -379,6 +380,7 @@ export class DualWindowController {
     this.hasActiveTasks = false;
     this.hasPendingIntervention = false;
     this.pendingInterventionKey = null;
+    this.pendingTaskId = null;
     this.dismissedPendingKey = null;
     this.focusedInterventionKey = null;
     this.focusedTaskId = null;
@@ -467,7 +469,7 @@ export class DualWindowController {
       ...base,
       pendingInterventions: this.hasPendingIntervention && this.pendingInterventionKey
         ? [{
-          taskId: this.pendingInterventionKey.split(':')[0] ?? this.pendingInterventionKey,
+          taskId: this.pendingTaskId ?? 'pending',
           title: '待处理',
           summary: this.pendingInterventionKey,
           interventionKey: this.pendingInterventionKey,
@@ -821,20 +823,23 @@ export class DualWindowController {
     hasActiveTasks: boolean;
     hasPendingIntervention: boolean;
     pendingInterventionKey?: string | null;
+    pendingTaskId?: string | null;
   }): CompanionWindowState {
     const pendingInterventionKey = input.hasPendingIntervention ? input.pendingInterventionKey ?? 'pending' : null;
-    if (this.hasActiveTasks === input.hasActiveTasks
+    const pendingTaskId = input.hasPendingIntervention ? input.pendingTaskId ?? null : null;
+    if (this.pendingTaskId === pendingTaskId && this.hasActiveTasks === input.hasActiveTasks
       && this.hasPendingIntervention === input.hasPendingIntervention
       && this.pendingInterventionKey === pendingInterventionKey) {
       return this.getState();
     }
-    if (pendingInterventionKey !== this.pendingInterventionKey || pendingInterventionKey === null) {
+    if (pendingTaskId !== this.pendingTaskId || pendingInterventionKey !== this.pendingInterventionKey || pendingInterventionKey === null) {
       this.dismissedPendingKey = null;
       this.focusedInterventionKey = null;
     }
     this.hasActiveTasks = input.hasActiveTasks;
     this.hasPendingIntervention = input.hasPendingIntervention;
     this.pendingInterventionKey = pendingInterventionKey;
+    this.pendingTaskId = pendingTaskId;
     this.syncFocusedInterventionKey();
     this.applyMousePassthrough();
     return this.notify();

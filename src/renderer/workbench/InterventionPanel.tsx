@@ -226,6 +226,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
   const [error, setError] = useState('');
   const [approvalScopes, setApprovalScopes] = useState<Record<string, 'task' | 'persistent'>>({});
   const reviewNeeded = needsBrowserOutcomeReview(task);
+  const reviewRunId = task.latestRun?.id;
   const paused = task.paused === true || task.status === 'paused';
   const pendingBlocked = reviewNeeded || Boolean(task.archivedAt) || paused;
   const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
@@ -272,7 +273,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
         </div>
       )}
 
-      {reviewNeeded && (
+      {reviewNeeded && reviewRunId && (
         <div className="intervention-card review-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/35 bg-[var(--accent-soft)]/50 p-4">
           <div className="flex items-center gap-2">
             <ShieldCheck size={16} className="text-[var(--status-amber)]" aria-hidden="true" />
@@ -284,7 +285,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
             variant={unconfigured ? 'secondary' : 'primary'}
             size="sm"
             disabled={busy}
-            onClick={() => void run(() => getDesktopApi().reviewBrowserOutcome({ taskId: task.id }))}
+            onClick={() => void run(() => getDesktopApi().reviewBrowserOutcome({ taskId: task.id, runId: reviewRunId }))}
           >
             <Check size={13} aria-hidden="true" />
             <span>我已核对并确认</span>
@@ -293,12 +294,14 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
       )}
 
       {task.pending.map((item, index) => {
+        const key = item.interventionKey;
+        if (!key) return null;
         const approvalScopesOffered = item.approval?.grantScopeOptions ?? [];
         const showGrantScope = approvalScopesOffered.includes('task') && approvalScopesOffered.includes('persistent');
-        const chosenScope = item.approval ? approvalScopes[item.approval.approvalId] ?? 'task' : 'task';
+        const chosenScope = item.approval ? approvalScopes[key] ?? 'task' : 'task';
         const selectedGrantScope = approvalScopesOffered.includes(chosenScope) ? chosenScope : approvalScopesOffered[0];
         return (
-        <div key={`${item.sessionId}-${item.plan?.planId ?? item.request?.requestId ?? item.approval?.approvalId ?? index}`}>
+        <div key={key}>
           {item.plan && (
             <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--accent-solid)]/30 bg-[var(--bg-card)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -391,7 +394,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                     aria-pressed={chosenScope === 'task'}
                     className={cn(chosenScope === 'task' &&
                       'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
-                    onClick={() => setApprovalScopes(current => ({ ...current, [item.approval!.approvalId]: 'task' }))}
+                    onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'task' }))}
                   >
                     仅本次任务
                   </Button>
@@ -403,7 +406,7 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                     aria-pressed={chosenScope === 'persistent'}
                     className={cn(chosenScope === 'persistent' &&
                       'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
-                    onClick={() => setApprovalScopes(current => ({ ...current, [item.approval!.approvalId]: 'persistent' }))}
+                    onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'persistent' }))}
                   >
                     长期授权
                   </Button>
@@ -454,7 +457,6 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
 
           {item.request && (
             <RequestCard
-              key={item.request.requestId}
               request={item.request}
               busy={busy || pendingBlocked}
               primary={!pendingBlocked && !unconfigured && index === 0}

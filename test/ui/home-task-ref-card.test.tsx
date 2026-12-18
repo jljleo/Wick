@@ -11,7 +11,7 @@ describe('HomeTaskRefCard', () => {
       <HomeTaskRefCard
         item={{
           dispatchId: 'dispatch-1', eventId: 1, at: '2026-01-01T00:00:00.000Z', kind: 'continued',
-          tasks: [{ taskId: 'task-1', title: '运行任务', status: 'running', archived: false }],
+          tasks: [{ taskId: 'task-1', title: '运行任务', status: 'running', archived: false, outcome: 'failed' }],
           canReassign: true, targetTaskId: 'task-1', targetRunId: 'run-1',
         }}
         onOpenTask={() => {}}
@@ -20,6 +20,7 @@ describe('HomeTaskRefCard', () => {
         onReassignTask={onReassign}
       />,
     );
+    expect(screen.getByText('当时未能启动')).toBeTruthy();
     expect(screen.getByText('执行中')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '暂停' }));
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
@@ -43,6 +44,7 @@ describe('HomeTaskRefCard', () => {
         onReassignTask={() => {}}
       />,
     );
+    expect(screen.getByText('交办未确认')).toBeTruthy();
     expect(screen.getByText('已删除')).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开任务 已清理任务' })).toBeDisabled();
   });

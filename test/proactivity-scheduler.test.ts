@@ -62,9 +62,12 @@ const result = (outcome: EvaluateTriggerResult['outcome'] = 'swept'): EvaluateTr
 function outcomeSnapshot(taskId: string): TaskOutcomeSnapshot {
   return {
     taskId, title: '夜间核对', status: 'succeeded', archived: false, updatedAt: nowIso,
-    latestRunId: '11111111-1111-4111-8111-111111111111', latestRunStatus: 'succeeded',
+    latestRunId: '22222222-2222-4222-8222-222222222222', latestRunStatus: 'succeeded',
     outcomeSummary: '两份材料仍然不一致', pendingReason: null, browserOutcomeUncertain: false,
-    artifactCount: 0, artifacts: [],
+    artifactCount: 0, artifacts: [], runEvidence: {
+      sessionId: randomUUID(), runId: '22222222-2222-4222-8222-222222222222', status: 'succeeded',
+      artifactCount: 0, artifacts: [], hasFileWrites: false,
+    },
   };
 }
 
@@ -80,7 +83,7 @@ function dueCommitment(store: Store, id = randomUUID(), checkAt = '2026-12-14T09
 function spyScheduler(store: Store, overrides: {
   onEvaluate?: (trigger: unknown, signal: AbortSignal) => Promise<EvaluateTriggerResult>;
   readEvidence?: (signal: AbortSignal) => Promise<CommitmentEvidence>;
-  readTaskOutcome?: (taskId: string) => TaskOutcomeSnapshot;
+  readTaskOutcome?: (taskId: string, target: { sessionId: string; runId: string }) => TaskOutcomeSnapshot;
   settingsEnabled?: boolean;
   settings?: ProactivitySettings;
   externalSource?: ProactiveSourceAdapter;
@@ -109,7 +112,11 @@ function spyScheduler(store: Store, overrides: {
     readEvidence: (_commitment, signal) => overrides.readEvidence
       ? overrides.readEvidence(signal)
       : Promise.resolve({ readable: true, summary: '仍不一致', fingerprint: 'evidence-1' }),
-    readTaskOutcome: overrides.readTaskOutcome ?? (taskId => outcomeSnapshot(taskId)),
+    readTaskOutcome: overrides.readTaskOutcome ?? ((taskId, target) => {
+      const outcome = outcomeSnapshot(taskId);
+      outcome.runEvidence!.sessionId = target.sessionId;
+      return outcome;
+    }),
     intervalMs: overrides.intervalMs ?? 10,
     onEvaluated: overrides.onEvaluated,
     onError: () => {},
@@ -272,14 +279,17 @@ test('TaskSettled 复用只读任务结论生成触发，不启动任何 Run', a
     });
     const before = store.agents.all().length;
     const f = spyScheduler(store);
-    f.scheduler.notifyTaskSettled(task.task.id, '22222222-2222-4222-8222-222222222222');
+    f.scheduler.notifyTaskSettled(task.task.id, '11111111-1111-4111-8111-111111111111', task.session.id);
+    await flush();
+    assert.deepEqual(f.triggers, [], '已过期的完成通知不能搭配更新一轮的结论');
+    f.scheduler.notifyTaskSettled(task.task.id, '22222222-2222-4222-8222-222222222222', task.session.id);
     await flush();
     assert.equal(f.triggers.length, 1);
     assert.deepEqual(f.triggers[0], {
       kind: 'TaskSettled', taskId: task.task.id,
       runId: '22222222-2222-4222-8222-222222222222', title: '夜间核对', status: 'succeeded',
       outcomeSummary: '两份材料仍然不一致', pendingReason: null,
-      evidenceFingerprint: `task:${task.task.id}:22222222-2222-4222-8222-222222222222:11111111-1111-4111-8111-111111111111`,
+      evidenceFingerprint: `task:${task.task.id}:22222222-2222-4222-8222-222222222222:22222222-2222-4222-8222-222222222222`,
     });
     assert.equal(store.agents.all().length, before, 'TaskSettled 不得创建新代理/Run');
   } finally {
@@ -312,7 +322,7 @@ test('任务和到期守约只评估一次，关闭后不读证据也不影响�
   try {
     dueCommitment(store);
     const f = spyScheduler(store);
-    f.scheduler.notifyTaskSettled('33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444');
+    f.scheduler.notifyTaskSettled('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', randomUUID());
     await f.scheduler.tick();
     assert.equal(f.triggers.length, 2);
     assert.deepEqual(f.triggers.map(t => (t as { kind: string }).kind), ['TaskSettled', 'CommitmentDue']);
@@ -325,7 +335,7 @@ test('任务和到期守约只评估一次，关闭后不读证据也不影响�
       readEvidence: async () => { reads++; return { readable: true }; },
     });
     await off.scheduler.tick();
-    off.scheduler.notifyTaskSettled('55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666');
+    off.scheduler.notifyTaskSettled('55555555-5555-4555-8555-555555555555', '66666666-6666-4666-8666-666666666666', randomUUID());
     await flush();
     assert.equal(reads, 0);
     assert.equal(off.triggers.length, 0);
@@ -413,4 +423,45 @@ test('CognitionIdleScheduler 只返回整理报告，手动整理只触发一次
   assert.equal('proactiveCandidates' in settled, false);
   assert.equal(settled.status, 'committed');
   await scheduler.stop();
+});
+
+test('TaskSettled 排队期间开始新轮次，出队时丢弃已过期的通知', async () => {
+  const store = new Store(':memory:');
+  try {
+    const taskId = randomUUID();
+    const outcome = outcomeSnapshot(taskId);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const f = spyScheduler(store, {
+      readTaskOutcome: () => ({ ...outcome }),
+      onEvaluate: async () => { await gate; return result(); },
+    });
+    const draining = f.scheduler.notifyUnlock();
+    f.scheduler.notifyTaskSettled(taskId, outcome.latestRunId!, outcome.runEvidence!.sessionId);
+    outcome.latestRunId = randomUUID();
+    release();
+    await draining;
+    assert.deepEqual(f.triggers, [{ kind: 'SystemUnlocked' }]);
+  } finally { store.close(); }
+});
+
+test('TaskSettled 按完成事件的会话和执行轮次取证，归属不匹配时不生成提醒', async () => {
+  const store = new Store(':memory:');
+  try {
+    const { task, session } = store.workspace.createTask({
+      title: '文档', model: { provider: 'fixture', model: 'model', thinkingLevel: 'medium' },
+    });
+    const run = store.agents.startTurn(session.id, '核对', null);
+    store.agents.finishTurn(session.id, run.id, 'succeeded', '完成', null);
+    const { readTaskOutcome } = await import('../src/storage/workspace-view.ts');
+    const f = spyScheduler(store, {
+      readTaskOutcome: (taskId, target) => readTaskOutcome(store, taskId, () => false, { target }),
+    });
+    f.scheduler.notifyTaskSettled(task.id, run.id, randomUUID());
+    await flush();
+    assert.deepEqual(f.triggers, []);
+    f.scheduler.notifyTaskSettled(task.id, run.id, session.id);
+    await flush();
+    assert.equal(f.triggers.length, 1);
+  } finally { store.close(); }
 });

@@ -32,6 +32,11 @@ export function HomeTaskRefCard({ item, onOpenTask, onPauseTask, onCancelTask, o
               >
                 {task.title}
               </button>
+              {task.outcome !== 'accepted' && (
+                <span className="text-[12px] text-[var(--text-secondary)]">
+                  {task.outcome === 'failed' ? '当时未能启动' : '交办未确认'}
+                </span>
+              )}
               <span className="shrink-0 text-[12px] text-[var(--text-secondary)]">{status.label}</span>
               {active && (
                 <>

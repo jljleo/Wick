@@ -250,3 +250,34 @@ test('R3 晚到的唤起响应不得复活已清除的目标', async () => {
   const resolved = await instance.resolveForSubmit({ surface: 'island_text', hasExplicitImages: false });
   assert.equal(resolved.skippedReason, 'no_external_target');
 });
+
+test('Home 自动看屏只用于首次执行，原请求重放不再捕获，显式附件变化仍拒绝', async () => {
+  const { fixture, FakeRuntime } = await import('./agent-fixture.ts');
+  const { HomeCoordinator } = await import('../src/electron/home-coordinator.ts');
+  const { instance, calls } = coordinator({ desktop: desktopPort().port });
+  const f = await fixture(new FakeRuntime(async turn => {
+    assert.equal(turn.images?.length, 1);
+    assert.equal(turn.ephemeralImages, true);
+    return { text: '已查看' };
+  }), 600000, { supportsImage: () => true, screenPort: {
+    getPermissionStatus: () => 'granted', async openPermissionSettings() {}, async listWindows() { return []; },
+    async captureCursorDisplay() { throw Error(); }, async captureWindow() { throw Error(); },
+  } });
+  try {
+    const home = new HomeCoordinator({ lead: f.lead, legacyHomeTaskId: () => null, onMigrated() {},
+      autoContext: createAutoContextSubmitter({ coordinator: instance, stageFrame: image => f.screen!.stageEphemeralAutoFrame(image) }) });
+    const input = { requestId: randomUUID(), text: '看看这里' };
+    await instance.noteSummonTarget();
+    const result = await home.sendHomeMessage(input);
+    assert.equal(result.reply, '已查看');
+    assert.equal((await home.sendHomeMessage(input)).runId, result.runId);
+    await instance.noteSummonTarget();
+    assert.equal((await home.sendHomeMessage(input)).runId, result.runId);
+    assert.equal(calls.captureFrame, 1);
+    await assert.rejects(home.sendHomeMessage({ ...input, stagedImageIds: [randomUUID()] }), { status: 409 });
+    f.runtime.onRun = async () => { throw Error('模型失败'); };
+    await instance.noteSummonTarget();
+    await assert.rejects(home.sendHomeMessage({ ...input, requestId: randomUUID() }), /模型失败/);
+    assert.deepEqual(f.screen!.listStaged(), [], '执行失败不得把自动看屏帧退回用户附件');
+  } finally { await f.close(); }
+});

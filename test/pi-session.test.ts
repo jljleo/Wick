@@ -148,8 +148,8 @@ test('Home 角色装配前台浏览器/桌面、只读网页与编排工具，�
   try {
     const session = await openPiSession({ ...f.input, role: 'home' }, async action => {
       requested.push(action);
-      if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', tasks: [{ taskId, title: '资料核对', status: 'running' }] };
-      if (action.kind === 'continue_task') return { kind: 'continue_task', taskId, title: '资料核对', runId: randomUUID(), status: 'running' };
+      if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', tasks: [{ taskId, title: '资料核对', outcome: 'accepted', status: 'running' }] };
+      if (action.kind === 'continue_task') return { kind: 'continue_task', taskId, title: '资料核对', outcome: 'accepted', runId: randomUUID(), status: 'running' };
       if (action.kind === 'list_tasks') return { kind: 'list_tasks', tasks: [{ taskId, title: '资料核对', status: 'running', updatedAt: new Date().toISOString(), outcomeSummary: '正在核对三个来源。', artifactCount: 0 }] };
       throw new Error('unexpected peer request');
     }, f.runtime);
