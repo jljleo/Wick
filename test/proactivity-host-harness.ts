@@ -85,9 +85,9 @@ class MockWindow extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('closed'); }
 }
 
-export async function createProactivityHostHarness(createCodexPort?: import('../src/electron/host-app.ts').HostAppOptions['createCodexPort']) {
+export async function createProactivityHostHarness(createCodexPort?: import('../src/electron/host-app.ts').HostAppOptions['createCodexPort'], existingProfile?: string) {
   const root = await mkdtemp(join(tmpdir(), 'walla-proactivity-host-'));
-  const profile = join(root, 'profile');
+  const profile = existingProfile ?? join(root, 'profile');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
   // Commitment evidence is local-file evidence: it only reads inside an effective Folder Grant.
   const evidenceDirectory = join(root, 'evidence');

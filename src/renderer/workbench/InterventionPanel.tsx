@@ -1,3 +1,5 @@
+import type { IslandApprovalCard } from '../../electron/island-projector.ts';
+import { useCopyFeedback } from '../hooks/use-copy-feedback.ts';
 import { useEffect, useState } from 'react';
 import { AlertCircle, Check, ShieldCheck, X } from 'reicon-react';
 import type { UserAnswer, UserRequest } from '../../storage/domain.ts';
@@ -477,6 +479,56 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
       })}
         </section>
       </div>
+    </div>
+  );
+}
+
+export function ExternalIntervention({ card, island = false }: {
+  card: IslandApprovalCard;
+  island?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [command, setCommand] = useState('');
+  const feedback = useCopyFeedback();
+  async function act(approved?: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (approved === undefined) {
+        const result = await getDesktopApi().externalSessionsOpenNative({ externalSessionId: card.taskId });
+        if (result.target === 'manual_command') {
+          setCommand(result.command);
+          setError(result.message);
+        }
+      } else {
+        await getDesktopApi().externalSessionsRespondApproval({ interventionKey: card.interventionKey, approved });
+      }
+    } catch (caught) { setError(formatUiError(caught).message); }
+    finally { setBusy(false); }
+  }
+  const action = (label: string, approved?: boolean) => island ? (
+    <button type="button" disabled={busy} className={approved === false ? 'island-button' : 'island-button is-primary'}
+      onClick={() => void act(approved)}>{label}</button>
+  ) : (
+    <Button type="button" disabled={busy} size="xs" variant={approved === false ? 'ghost' : 'primary'}
+      onClick={() => void act(approved)}>{label}</Button>
+  );
+  return (
+    <div className={island ? 'space-y-2' : 'space-y-2 border-b border-[var(--border-subtle)] py-3 text-[14px]'}>
+      {!island && <strong>{card.title}</strong>}
+      <p className="whitespace-pre-wrap break-all">{card.summary}</p>
+      <div className={island ? 'island-card-actions' : 'flex gap-2'}>
+        {card.external === 'open' ? action('打开原会话') : <>{action('拒绝', false)}{action('批准本次', true)}</>}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {command && <>
+        <code className="block select-text break-all">{command}</code>
+        <button type="button" onClick={() => void feedback.copy(command)}>
+          {feedback.status === 'copied' ? '已复制' : feedback.status === 'failed' ? '复制失败' : '复制命令'}
+        </button>
+      </>}
     </div>
   );
 }

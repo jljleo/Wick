@@ -910,6 +910,7 @@ export class HostApp {
     }
     this.#browserBridge.onChange(() => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('browser'); });
     this.#ready = true;
+    void this.externalSessions.recover().catch(() => { /* Disabled or unavailable: keep the last confirmed facts. */ });
     await this.registerHandlers();
     await this.#shell.openCompanionWindow();
     await this.#shell.openMainWindowInstance();
@@ -1391,6 +1392,9 @@ export class HostApp {
     return bridge.getBridgeInfo();
   }
 
+  #arrival = 0;
+  #arrivals = new Map<string, number>();
+
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const snapshot = this.#lead.workspace();
@@ -1407,9 +1411,17 @@ export class HostApp {
     // Merge live monotonic FIFO interventions (covering Home and all background Tasks) with any
     // pre-restart persisted Plan/Input/review entries that have no live waiter.
     const persistedCandidates = [...tasks, ...(snapshot.home ? [snapshot.home] : [])];
+    // Assign both producers one host sequence, retaining live keys across refreshes.
+    const arrivals = new Map<string, number>();
+    const liveInterventions = [...this.#lead.liveInterventions(), ...this.externalSessions.pending()].map(item => {
+      const arrivalSeq = this.#arrivals.get(item.interventionKey) ?? ++this.#arrival;
+      arrivals.set(item.interventionKey, arrivalSeq);
+      return { ...item, arrivalSeq };
+    });
+    this.#arrivals = arrivals;
     const pendingInterventions = mergeIslandPendingInterventions({
       tasks: persistedCandidates,
-      liveInterventions: this.#lead.liveInterventions(),
+      liveInterventions,
     });
     // Single proactivity provider call site: live module state runs the deterministic sweep so a
     // settled run/commitment invalidates its offer before the next 30s scheduler tick. The store

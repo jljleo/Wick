@@ -780,6 +780,9 @@ export class FakeWickBridge implements WickApi {
     codex: { enabled: false, consentAcceptedAt: null }, developerToolOrder: ['wick', 'codex'], environment: null,
   };
 
+  async externalSessionsRespondApproval(input: Parameters<WickApi['externalSessionsRespondApproval']>[0]) {
+    return this.run('externalSessionsRespondApproval', [input], () => {});
+  }
   async externalSessionsList() {
     return this.run('externalSessionsList', [], () => []);
   }
