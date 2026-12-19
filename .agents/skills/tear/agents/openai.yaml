@@ -1,0 +1,6 @@
+interface:
+  display_name: "Wick TEAR"
+  short_description: "手动针对 Wick 变更、工单或完整规格探索状态转换、并发与数据一致性问题"
+  default_prompt: "使用 $tear 检查当前变更，运行相关模型测试并报告可复现的失败。"
+policy:
+  allow_implicit_invocation: false

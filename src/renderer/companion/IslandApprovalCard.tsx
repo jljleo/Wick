@@ -4,6 +4,7 @@ import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { selectPendingInterventions, useAppStore } from '../store/app-store.ts';
+import { ExternalIntervention } from '../workbench/InterventionPanel.tsx';
 import { IslandOverflowBadge } from './IslandOfferCard.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
@@ -29,6 +30,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
+  const [externalDrafts, setExternalDrafts] = useState<Record<string, string[]>>({});
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
@@ -56,6 +58,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const currentIndex = pinned >= 0 ? pinned : hostFocus?.kind === 'approval'
     ? allPending.findIndex(item => item.interventionKey === hostFocus.interventionKey) : 0;
   const card = allPending[currentIndex];
+  const external = card && 'external' in card && card.external ? card : undefined;
   const activeKey = card?.interventionKey ?? null;
   // Projection and workspace are delivered separately. Wait for the exact detail before enabling actions.
   const detail = card && byKey.get(card.interventionKey);
@@ -68,9 +71,16 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const requestKey = pending?.kind === 'input' ? pending.interventionKey : '';
   const answer = requestKey ? answerMap[requestKey] ?? '' : '';
   const answers = requestKey ? answersMap[requestKey] ?? {} : {};
-  const draftsDirty = Boolean(answer.trim())
+  const draftsDirty = Object.values(externalDrafts).some(values => values.some(value => value.trim()))
+    || Boolean(answer.trim())
     || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
   const pendingKey = activeKey ?? '';
+
+  useEffect(() => {
+    const keys = new Set(projectedApprovals.map(item => item.interventionKey));
+    setExternalDrafts(previous => Object.keys(previous).every(key => keys.has(key)) ? previous
+      : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
+  }, [projectedApprovals]);
 
   // Anti-hijack: lock focus onto the currently displayed card so newly arriving approvals never swap under the cursor.
   useEffect(() => {
@@ -191,7 +201,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
     <section className="island-card island-approval-card" data-testid="island-approval-card" aria-label="待处理事项">
       <header className="island-card-header">
         <div className="island-card-heading">
-          <strong className="island-card-title">{pending?.taskTitle ?? '待处理'}</strong>
+          <strong className="island-card-title">{external?.title ?? pending?.taskTitle ?? '待处理'}</strong>
           {pending && <span className="island-card-status">等你处理</span>}
         </div>
         <div className="island-queue-nav">
@@ -236,7 +246,9 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
       </header>
 
       <div className="island-card-body">
-        <p className="island-card-summary">{pending?.summary ?? (card ? '正在同步待处理事项…' : '当前没有待处理事项。')}</p>
+        {external ? <ExternalIntervention key={external.interventionKey} card={external} island
+          draft={externalDrafts[external.interventionKey]} saveDraft={setExternalDrafts} /> :
+          <p className="island-card-summary">{pending?.summary ?? (card ? '正在同步待处理事项…' : '当前没有待处理事项。')}</p>}
 
         {pending?.kind === 'plan' && pending.planId && pending.revision !== undefined && (
           <div className="island-card-actions">

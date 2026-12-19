@@ -1,5 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { withSwiftModuleMap } from './swift-module-map.mjs';
 import { dirname, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -37,25 +37,7 @@ if (!force && current && executable && current.mtimeMs >= sourceMtime
 const swiftcBin = process.env.SWIFTC?.trim() || 'swiftc';
 mkdirSync(dirname(target), { recursive: true });
 
-// Apple CLT can ship two SwiftBridging definitions; hide only the legacy copy.
-const legacyModuleMap = '/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap';
-const bridgingModuleMap = '/Library/Developer/CommandLineTools/usr/include/swift/bridging.modulemap';
-let moduleMapArgs = [];
-let overlayDir;
-if (existsSync(legacyModuleMap) && existsSync(bridgingModuleMap)) {
-  overlayDir = mkdtempSync(resolve(tmpdir(), 'wick-swift-modules-'));
-  const emptyModuleMap = resolve(overlayDir, 'empty.modulemap');
-  const overlay = resolve(overlayDir, 'overlay.json');
-  writeFileSync(emptyModuleMap, '');
-  writeFileSync(overlay, JSON.stringify({
-    version: 0,
-    'case-sensitive': false,
-    roots: [{ type: 'file', name: legacyModuleMap, 'external-contents': emptyModuleMap }],
-  }));
-  moduleMapArgs = ['-vfsoverlay', overlay, '-Xcc', '-ivfsoverlay', '-Xcc', overlay];
-}
-
-const result = spawnSync(swiftcBin, [
+const result = withSwiftModuleMap(moduleMapArgs => spawnSync(swiftcBin, [
   '-O',
   ...moduleMapArgs,
   '-framework', 'AppKit',
@@ -70,8 +52,7 @@ const result = spawnSync(swiftcBin, [
   '-Xlinker', infoPlist,
   ...sources,
   '-o', target,
-], { stdio: 'inherit' });
-if (overlayDir) rmSync(overlayDir, { recursive: true, force: true });
+], { stdio: 'inherit' }));
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 chmodSync(target, 0o755);

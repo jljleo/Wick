@@ -17,8 +17,9 @@ import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 import { ExecutionTimeline } from './ExecutionTimeline.tsx';
-import { HomeTaskRefCard } from './HomeTaskRefCard.tsx';
-import { InterventionPanel } from './InterventionPanel.tsx';
+import type { ExternalSession } from '../../storage/external-session-contract.ts';
+import { HomeTaskRefCard, ExternalReceiptCard, ExternalBrief } from './HomeTaskRefCard.tsx';
+import { ExternalIntervention, InterventionPanel } from './InterventionPanel.tsx';
 import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
 import { Button } from '../components/ui/button.tsx';
 
@@ -110,10 +111,25 @@ export function PermanentChatView({
   // A blocked task can also be unread. Keep each decision, suppress only its duplicate delivery.
   const blockedIds = new Set(queue?.approvals.map(item => item.taskId));
   const brief = queue ? [
-    ...queue.approvals.filter(item => activeIds.has(item.taskId)),
-    ...queue.deliveries.filter(item => activeIds.has(item.taskId) && !blockedIds.has(item.taskId)),
+    ...queue.approvals.filter(item => item.external || activeIds.has(item.taskId)),
+    ...queue.deliveries.filter(item => item.external || (activeIds.has(item.taskId) && !blockedIds.has(item.taskId))),
   ] : [];
+  const [external, setExternal] = useState<ExternalSession[]>([]);
+  useEffect(() => {
+    if (!workspace) return;
+    let current = true;
+    void getDesktopApi().externalSessionsList().then(sessions => {
+      if (current) setExternal(sessions);
+    }).catch(() => { if (current) setExternal([]); });
+    return () => { current = false; };
+  }, [workspace]);
   const stream = [
+    ...external.flatMap(session => session.dispatches.filter(d => d.kind !== 'evidence_followup').map(receipt => ({
+      at: receipt.createdAt,
+      key: receipt.dispatchId,
+      node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt}
+        superseded={receipt.superseded} />,
+    }))),
     ...(homeDetail?.messages ?? []).map(message => ({
       at: message.at,
       key: message.id,
@@ -237,7 +253,11 @@ export function PermanentChatView({
                 工作简报
                 <span className="text-[14px] font-normal text-[var(--text-muted)]">{brief.length} 项待看</span>
               </h2>
-              {brief.map(item => (
+              {brief.map(item => item.kind === 'delivery' && item.external ? (
+                <ExternalBrief key={item.taskId} title={item.title} external={item.external} />
+              ) : item.kind === 'approval' && item.external ? (
+                <ExternalIntervention key={item.interventionKey} card={item} />
+              ) : (
                 <button
                   key={item.kind === 'approval' ? item.interventionKey : item.taskId}
                   type="button"

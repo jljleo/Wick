@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { Expand, Eye, Message, X } from 'reicon-react';
+import { ExternalBrief } from '../workbench/HomeTaskRefCard.tsx';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { selectWorkTasks, useAppStore } from '../store/app-store.ts';
 import { Badge } from '../components/ui/badge.tsx';
@@ -102,11 +103,16 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: Isl
     void getDesktopApi().openMainWindow({ view: 'workbench', ...(task ? { taskId: task.id } : {}) }).catch(() => {});
   };
   const dismiss = useCallback(() => {
+    if (card?.external) {
+      const { externalSessionId, turnId } = card.external;
+      void getDesktopApi().externalSessionsAck({ externalSessionId, turnId }).catch(() => {});
+      return;
+    }
     void getDesktopApi().setCompanionSurface({
       action: 'dismiss_delivery',
       ...(unread && task?.id ? { clearUnreadTaskIds: [task.id] } : {}),
     }).catch(() => {});
-  }, [task?.id, unread]);
+  }, [task?.id, unread, card?.external]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -135,7 +141,8 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: Isl
       </header>
 
       <div className="island-card-body">
-        <p className="island-card-summary" data-testid="island-delivery-summary">{summary}</p>
+        {card?.external ? <ExternalBrief key={card.taskId} title={title} external={card.external} island /> :
+          <p className="island-card-summary" data-testid="island-delivery-summary">{summary}</p>}
         {thumbnail && (
           <button type="button" className="island-delivery-thumbnail" aria-label="预览交付物" onClick={preview}>
             <img src={thumbnail} alt="交付截图" />
@@ -156,7 +163,7 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: Isl
         )}
       </div>
 
-      <footer className="island-card-footer">
+      {!card?.external && <footer className="island-card-footer">
         <button type="button" className="island-button is-ghost" onClick={openWorkbench}>
           <Expand size={12} strokeWidth={1.6} aria-hidden="true" />
           <span>在工作台展开</span>
@@ -175,7 +182,7 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue }: Isl
             </button>
           )}
         </div>
-      </footer>
+      </footer>}
     </section>
   );
 }

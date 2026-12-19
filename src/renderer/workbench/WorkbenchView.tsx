@@ -448,7 +448,7 @@ export function WorkbenchView({
           >
             <div className="flex items-center gap-2 font-medium">
               <Sparkles size={15} aria-hidden="true" />
-              <span>配置模型后，Wick 就可以开始工作。</span>
+              <span>先完成模型配置，再连接开发工具，最后授权看屏和语音。</span>
             </div>
             <Button type="button" variant={localDraft || selected ? 'primary' : 'secondary'} size="sm" onClick={() => onOpenSettings('model-usage')}>
               配置模型

@@ -19,6 +19,7 @@ export default defineConfig({
           main: resolve('src/electron/main.ts'),
           'pi-control-worker': resolve('src/pi/pi-control-worker.ts'),
           'pi-session-worker': resolve('src/pi/pi-session-worker.ts'),
+          'codex-relay': resolve('src/codex/codex-relay.ts'),
           'voice-worker': resolve('src/voice/voice-worker.ts'),
         },
         output: { entryFileNames: '[name].mjs' },

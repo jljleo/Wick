@@ -29,5 +29,6 @@
 
 ## 协作约定
 
+- **手动探索测试**　仅在用户明确调用时执行 [TEAR](.agents/skills/tear/SKILL.md)。`implement` 和 `implement-spec` 不自动触发或等待探索测试，照常执行 TDD、工单必跑检查（含指定的 TEAR 命令）与审查。多票集成交付时记录父 Issue、基线和集成版本，供用户随后调用 `/tear spec #123`。
 - **规格与工单**　通过 `gh` 在 `jljleo/GoalLead` 的 GitHub Issues 统一维护规格、拆分票、依赖与状态。见[工单流程](docs/agents/issue-tracker.md)和[分流标签](docs/agents/triage-labels.md)。
 - **并行 worktree**：新 worktree 复用依赖用 `cp -Rc node_modules <worktree>/node_modules`（APFS 克隆）；锁定文件变化时才重装。

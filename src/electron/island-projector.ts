@@ -44,6 +44,11 @@ export type IslandTaskSnapshot = Pick<
 >;
 
 export type IslandPendingIntervention = {
+  external?: 'waiting' | 'approval' | 'input';
+  questions?: import('../codex/codex-requests.ts').CodexQuestion[];
+  canDecline?: boolean;
+  sessionGrant?: string;
+  persistentGrant?: string;
   taskId: string;
   title: string;
   summary: string;
@@ -77,6 +82,11 @@ export type ProjectedOfferCard = {
 
 export type IslandApprovalCard = {
   kind: 'approval';
+  external?: IslandPendingIntervention['external'];
+  questions?: IslandPendingIntervention['questions'];
+  canDecline?: boolean;
+  sessionGrant?: string;
+  persistentGrant?: string;
   taskId: string;
   title: string;
   summary: string;
@@ -84,6 +94,7 @@ export type IslandApprovalCard = {
 };
 
 export type IslandDeliveryCard = {
+  external?: { canOpenNative?: boolean; externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
   kind: 'delivery';
   taskId: string;
   title: string;
@@ -105,6 +116,8 @@ export type IslandGroupedQueue = {
 };
 
 export type IslandProjection = {
+  externalReceipts?: Array<Pick<import('../storage/external-session-contract.ts').ExternalDispatch,
+    'withContext' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & { executor: 'Codex'; projectPath: string }>;
   surface: IslandSurface;
   priority: number;
   focusCard: IslandFocusCard | null;
@@ -116,6 +129,8 @@ export type IslandProjection = {
 };
 
 export type IslandProjectorInput = {
+  externalReceipts?: IslandProjection['externalReceipts'];
+  externalDeliveries?: readonly IslandDeliveryCard[];
   tasks?: readonly IslandTaskSnapshot[];
   unreadTaskIds?: readonly string[];
   pendingInterventions?: readonly IslandPendingIntervention[];
@@ -356,7 +371,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     if (offer.taskId && !offerByTaskId.has(offer.taskId)) offerByTaskId.set(offer.taskId, offer);
   }
 
-  const deliveries: IslandDeliveryCard[] = [];
+  const deliveries: IslandDeliveryCard[] = [...input.externalDeliveries ?? []];
   const knownDeliveryTasks = workTasks
     .filter(task => unreadSet.has(task.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -388,7 +403,9 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     ? input.pendingInterventions
     : mergeIslandPendingInterventions({ tasks: workTasks, liveInterventions: [] });
   const approvals: IslandApprovalCard[] = [...pending].sort(comparePendingInterventions)
-    .map(({ taskId, title, summary, interventionKey }) => ({ kind: 'approval', taskId, title, summary, interventionKey }));
+    .map(({ taskId, title, summary, interventionKey, external, questions, canDecline, sessionGrant, persistentGrant }) => ({
+      kind: 'approval', taskId, title, summary, interventionKey, ...(external ? { external, questions, canDecline, sessionGrant, persistentGrant } : {}),
+    }));
 
   const mergedOfferIds = new Set(deliveries.flatMap(card => card.mergedOffer ? [card.mergedOffer.offerId] : []));
   const unmergedOffers = projectedOffers.filter(offer => !mergedOfferIds.has(offer.offerId));
@@ -429,6 +446,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;
   return {
     surface,
+    ...(input.externalReceipts?.length ? { externalReceipts: input.externalReceipts } : {}),
     priority: ISLAND_SURFACE_PRIORITY[surface],
     focusCard,
     pendingCount,

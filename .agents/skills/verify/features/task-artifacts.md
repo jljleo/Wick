@@ -26,7 +26,7 @@ Preconditions:
 - **Quick Look.** `workbench-quicklook-<theme>.png` captures the same task in the workbench preview; `island-quicklook-<theme>.png` captures the island path.
 - **Proof.** Exit code 0, stdout JSON `ok: true` with the artifact/Quick Look screenshots in `shots`, empty `consoleErrors`/`pageErrors`, artifacts retained after teardown. Repeat with `--theme light` for the light proof.
 - **Local files + restore (live).** The harness seeds a real backup (`data/backups/<taskId>/<id>.orig` + metadata) and a `localFileAction` grant event. In the Quick Look it scrolls `.quick-look-body` to `本地文件`, asserts `plan.md` plus `在访达中显示`/`快速预览`/`恢复改前版本`, clicks restore, waits for `已恢复 plan.md 的改前版本。`, asserts the file bytes returned to the original, and captures `workbench-artifact-files-<theme>.png` + `workbench-artifact-restored-<theme>.png`.
-- **Not clicked live.** `在访达中显示` and `快速预览` are asserted present but not clicked (Finder/default app side effects); their host paths are covered by `test/ui/artifact-gallery.test.tsx`. The restore click is live and byte-verified.
+- **Not clicked live.** `在访达中显示` and `快速预览` are asserted present but not clicked (Finder/default app side effects); their mocked bridge calls are covered by `test/ui/artifact-gallery.test.tsx`. The restore click is live and byte-verified.
 
 ## Gotchas
 

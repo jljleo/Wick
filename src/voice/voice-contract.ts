@@ -8,8 +8,20 @@ export const VOICE_HOTKEYS = [
   'Alt+Shift+V',
   'CommandOrControl+Shift+V',
   'disabled',
+  'Custom',
 ] as const;
 export type VoiceHotkey = (typeof VOICE_HOTKEYS)[number];
+export const recordedVoiceHotkeySchema = z.object({
+  accelerator: z.string().trim().min(1).max(80),
+  label: z.string().trim().min(1).max(80),
+  keyCode: z.number().int().min(0).max(255).optional(),
+  modifier: z.enum(['option', 'control', 'shift', 'command', 'function']).optional(),
+}).strict().superRefine((value, ctx) => {
+  if ((value.modifier === undefined) !== (value.keyCode === undefined)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'modifier and keyCode must be provided together' });
+  }
+});
+export type RecordedVoiceHotkey = z.infer<typeof recordedVoiceHotkeySchema>;
 
 export const VOICE_MODEL_IDS = [
   'vad-silero',
@@ -21,6 +33,7 @@ export type VoiceModelId = (typeof VOICE_MODEL_IDS)[number];
 export type VoiceTarget =
   | { kind: 'home' }
   | { kind: 'task'; taskId: string }
+  | { kind: 'codex_answer'; interventionKey: string; index: number }
   | { kind: 'new_task' };
 export type VoiceTriggerMode = 'push_to_talk' | 'hands_free';
 export type VoicePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'speaking' | 'error';
@@ -33,6 +46,7 @@ export type VoiceErrorAction = 'open_mic_settings' | 'open_speech_settings' | 'o
 export type VoiceSettings = {
   version: 1;
   voiceHotkey: VoiceHotkey;
+  recordedVoiceHotkey?: RecordedVoiceHotkey;
   sttEngine: VoiceEnginePreference;
   ttsEnabled: boolean;
   ttsEngine: VoiceEnginePreference;
@@ -110,6 +124,7 @@ export const voiceModelIdSchema = z.enum(VOICE_MODEL_IDS);
 export const voiceTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('home') }).strict(),
   z.object({ kind: z.literal('task'), taskId: z.string().trim().min(1).max(200) }).strict(),
+  z.object({ kind: z.literal('codex_answer'), interventionKey: z.uuid(), index: z.number().int().nonnegative() }).strict(),
   z.object({ kind: z.literal('new_task') }).strict(),
 ]);
 export const voiceTriggerModeSchema = z.enum(['push_to_talk', 'hands_free']);
@@ -120,6 +135,7 @@ export const voiceLanguageHintSchema = z.enum(['auto', 'zh', 'en']);
 export const voiceSettingsSchema = z.object({
   version: z.literal(1),
   voiceHotkey: voiceHotkeySchema,
+  recordedVoiceHotkey: recordedVoiceHotkeySchema.optional(),
   sttEngine: voiceEnginePreferenceSchema,
   ttsEnabled: z.boolean(),
   ttsEngine: voiceEnginePreferenceSchema,

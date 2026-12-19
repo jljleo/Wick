@@ -233,6 +233,7 @@ test('formatDoctorReport surfaces swiftc modulemap conflict, stale helper, and r
   assert.match(text, /Native helper: swiftc=FAILED \(Apple Swift version 6\.1\.2\), binary=stale/);
   assert.match(text, /redefinition of module 'SwiftBridging'/);
   assert.match(text, /CommandLineTools modulemap conflict/);
+  assert.doesNotMatch(text, /sudo rm/);
   assert.match(text, /dist\/native\/wick-helper is older than native\/macos-helper\/main\.swift/);
   assert.equal(text.includes('secret_tok'), false);
   assert.match(text, /Window state: \(not found\)/);

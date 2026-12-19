@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile, chmod } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -130,8 +130,9 @@ test('Seatbelt 策略文本按最后命中规则排序：写入拒绝→授权/�
     dataDirectory: '/tmp/walla-profile/data',
     homeDirectory: '/tmp/walla-profile/home',
   });
-  const allow = profile.indexOf('(allow file-write* (subpath "/private/tmp/walla-profile/artifact")');
-  const creds = profile.indexOf('(deny file-read* (subpath "/private/tmp/walla-profile/home/.ssh")');
+  const tmp = await realpath('/tmp');
+  const allow = profile.indexOf(`(allow file-write* (subpath "${tmp}/walla-profile/artifact")`);
+  const creds = profile.indexOf(`(deny file-read* (subpath "${tmp}/walla-profile/home/.ssh")`);
   const envRead = profile.indexOf(String.raw`(deny file-read* (regex #".*/\.env$"))`);
   const envVariant = profile.indexOf('(deny file-read* (require-all');
   const envWrite = profile.indexOf('(deny file-write* (require-all');
@@ -147,10 +148,10 @@ test('Seatbelt 策略文本按最后命中规则排序：写入拒绝→授权/�
   assert.match(profile, /require-not \(regex #"\.\*\/\\\.env\\\.\(example\|sample\)\$"\)/);
   assert.ok(profile.includes('(deny network*)'));
   assert.ok(profile.includes('(allow file-write* (literal "/dev/null")'));
-  assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/pi")'));
-  assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/backups")'));
-  assert.ok(profile.includes('(literal "/private/tmp/walla-profile/data/bridge.json")'), '桥接令牌必须与 PathBoundaryGuard 同步硬禁');
-  assert.ok(profile.includes('(subpath "/private/tmp/walla-profile/data/.delete-quarantine")'), '删除隔离区必须与 PathBoundaryGuard 同步硬禁');
+  assert.ok(profile.includes(`(subpath "${tmp}/walla-profile/data/pi")`));
+  assert.ok(profile.includes(`(subpath "${tmp}/walla-profile/data/backups")`));
+  assert.ok(profile.includes(`(literal "${tmp}/walla-profile/data/bridge.json")`), '桥接令牌必须与 PathBoundaryGuard 同步硬禁');
+  assert.ok(profile.includes(`(subpath "${tmp}/walla-profile/data/.delete-quarantine")`), '删除隔离区必须与 PathBoundaryGuard 同步硬禁');
   assert.equal(buildSeatbeltProfile({
     artifactDir: '/tmp/walla-profile/artifact', writableGrants: [], tempDir: '/tmp/walla-profile/temp',
     allowNetwork: true, dataDirectory: '/tmp/walla-profile/data', homeDirectory: '/tmp/walla-profile/home',

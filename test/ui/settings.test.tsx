@@ -352,14 +352,14 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
   expect(screen.queryAllByRole('switch')).toHaveLength(0);
 });
 
-test('设置导航八项全部为真实页面且不再渲染「即将推出」占位', async () => {
+test('设置导航九项全部为真实页面且不再渲染「即将推出」占位', async () => {
   const fake = new FakeWickBridge();
   await mount(fake, 'model-usage');
   const labels = [
     '模型与用量', '通用', '灵动岛与快捷键', '日常浏览器',
-    '看屏与桌面操控', '语音交互', '本地文件与授权', '命令、技能与 MCP',
+    '看屏与桌面操控', '语音交互', '本地文件与授权', '开发工具', '命令、技能与 MCP',
   ];
-  expect(document.querySelectorAll('.settings-nav button')).toHaveLength(8);
+  expect(document.querySelectorAll('.settings-nav button')).toHaveLength(9);
   for (const label of labels) {
     await userEvent.click(screen.getByRole('button', { name: label }));
     expect(screen.getByRole('heading', { level: 1, name: label })).toBeInTheDocument();

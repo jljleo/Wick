@@ -99,6 +99,8 @@ export function CompanionRoot(): JSX.Element {
   const refreshTask = useAppStore(state => state.refreshTask);
   const lastError = useAppStore(state => state.lastError);
   const voiceState = useAppStore(state => state.voiceState);
+  const voiceDrafts = useAppStore(state => state.voiceDrafts);
+  const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
   const [draft, setDraft] = useState('');
@@ -148,6 +150,15 @@ export function CompanionRoot(): JSX.Element {
 
   // 自动轻收只属于 `offer` 自动弹出层：悬停卡片或打开 `···` 菜单时暂停，离开后重新计时。
   // 轻收只调用 `companion:offer:collapse`，绝不写静音、也不把条目从 groupedQueue.offers 里移除。
+  useEffect(() => {
+    const draft = voiceDrafts.find(item => item.target.kind === 'home');
+    if (!draft) return;
+    const consumed = consumeVoiceDraft(item => item.draftId === draft.draftId);
+    if (!consumed) return;
+    setDraft(current => current ? `${current} ${consumed.text}` : consumed.text);
+    if (consumed.error) setDropNotice(consumed.error);
+  }, [consumeVoiceDraft, voiceDrafts]);
+
   useEffect(() => {
     setOfferHovered(false);
     setOfferMenuOpen(false);

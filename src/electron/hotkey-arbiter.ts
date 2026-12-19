@@ -1,4 +1,4 @@
-import type { VoiceHotkey } from '../voice/voice-contract.ts';
+import type { RecordedVoiceHotkey, VoiceHotkey } from '../voice/voice-contract.ts';
 import type { CompanionHotkey } from './window-topology.ts';
 
 export type EscapeLayerId = 'annotation_overlay' | 'voice_capture';
@@ -16,23 +16,23 @@ export type HotkeyArbiterPorts = {
     register(accelerator: string, callback: () => void): boolean;
     unregister(accelerator: string): void;
   };
-  setHelperVoiceHotkey(input: { key: 'right_option' | 'left_option' | 'fn' | 'none'; holdMs: number }): Promise<void>;
+  setHelperVoiceHotkey(input: { key: 'right_option' | 'left_option' | 'fn' | 'custom' | 'none'; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' }): Promise<void>;
 };
 
 export interface HotkeyArbiterApi {
   setCompanionHotkey(hotkey: CompanionHotkey, onTrigger: () => void): { registered: boolean; conflict: boolean };
   /** Adapter for `DualWindowController`, so companion summon registration goes through this single owner. */
   shortcutsPort(): { register(accelerator: string, callback: () => void): boolean; unregister(accelerator: string): void };
-  setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void): Promise<{ registered: boolean; conflict: boolean }>;
+  setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey): Promise<{ registered: boolean; conflict: boolean }>;
   setEscapeLayer(layer: EscapeLayerId, active: boolean, onEscape?: () => void): void;
   setDesktopControlActive(active: boolean, onEmergencyStop?: () => void): { activeAccelerator: string | null; label: string };
   dispose(): void;
 }
 
-function helperKeyFor(hotkey: VoiceHotkey): 'right_option' | 'left_option' | 'fn' | 'none' {
+function helperKeyFor(hotkey: VoiceHotkey, recorded?: RecordedVoiceHotkey): 'right_option' | 'left_option' | 'fn' | 'custom' | 'none' {
   return hotkey === 'RightOption' ? 'right_option'
     : hotkey === 'LeftOption' ? 'left_option'
-      : hotkey === 'Fn' ? 'fn' : 'none';
+      : hotkey === 'Fn' ? 'fn' : recorded?.modifier ? 'custom' : 'none';
 }
 
 /**
@@ -85,13 +85,20 @@ export class HotkeyArbiter implements HotkeyArbiterApi {
     };
   }
 
-  async setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void) {
+  async setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey) {
     this.#release(this.#voiceAccelerator);
     this.#voiceAccelerator = null;
-    const accelerator = VOICE_GLOBAL_KEYS.has(hotkey) ? hotkey : null;
+    const accelerator = VOICE_GLOBAL_KEYS.has(hotkey)
+      ? hotkey
+      : hotkey === 'Custom' && !recorded?.modifier ? recorded?.accelerator ?? null : null;
     const registered = accelerator ? this.#claim(accelerator, onTrigger) : true;
     if (registered) this.#voiceAccelerator = accelerator;
-    await this.#ports.setHelperVoiceHotkey({ key: helperKeyFor(hotkey), holdMs: 300 }).catch(() => {});
+    const helperKey = helperKeyFor(hotkey, recorded);
+    await this.#ports.setHelperVoiceHotkey({
+      key: helperKey,
+      holdMs: 300,
+      ...(helperKey === 'custom' && recorded?.keyCode !== undefined ? { keyCode: recorded.keyCode, modifier: recorded.modifier } : {}),
+    }).catch(() => {});
     return { registered, conflict: accelerator !== null && !registered };
   }
 

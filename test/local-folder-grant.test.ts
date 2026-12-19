@@ -75,9 +75,10 @@ function assertStatus(error: unknown, status: number) {
 }
 
 async function until(predicate: () => boolean, label = 'condition') {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     if (predicate()) return;
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 10));
   }
   throw new Error(`timed out waiting for ${label}`);
 }
@@ -600,7 +601,10 @@ test('运行期申请过宽目录（主目录 / 系统目录 / data）直接 400
         return true;
       }, `expected ${target} to be rejected as a grant root`);
     }
-    for (const [base, status] of [['/System/Library', 403], ['/Library', 403], ['/Applications', 400]] as const) {
+    const systemRoots = process.platform === 'darwin'
+      ? [['/System/Library', 403], ['/Library', 403], ['/Applications', 400]] as const
+      : [['/etc', 403], ['/etc/ssl', 403], ['/usr', 400]] as const;
+    for (const [base, status] of systemRoots) {
       const target = join(base, 'walla-test.txt');
       await assert.rejects(() => f.capability.execute(f.run(), {
         name: 'fs_write', path: target, content: 'x',

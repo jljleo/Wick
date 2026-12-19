@@ -1,3 +1,4 @@
+import { ExternalAgentsSection } from './ExternalAgentsSection.tsx';
 import { useEffect, useRef, useState, type JSX } from 'react';
 import { Box, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
 import type { SettingsSection } from '../../electron/contract.ts';
@@ -35,6 +36,7 @@ const groups = [
       { id: 'screen', label: '看屏与桌面操控', Icon: Monitor, colorClass: 'text-[var(--icon-blue)]' },
       { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'text-[var(--icon-slate)]' },
       { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'text-[var(--icon-slate)]' },
+      { id: 'external-agents', label: '开发工具', Icon: Box, colorClass: 'text-[var(--icon-blue)]' },
       { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'text-[var(--icon-slate)]' },
     ],
   },
@@ -133,6 +135,8 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
             <VoiceSettingsSection onOpenHotkeys={() => onSelectSection('hotkey-companion')} />
           ) : section === 'local-files' ? (
             <LocalFilesSettingsSection />
+          ) : section === 'external-agents' ? (
+            <ExternalAgentsSection />
           ) : section === 'commands-skills-mcp' ? (
             <CommandsSkillsMcpSection />
           ) : null}

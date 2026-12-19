@@ -41,7 +41,7 @@ import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
 import { FileContextBar } from '../components/FileContextBar.tsx';
 import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
-import { HomeTaskRefCard } from '../workbench/HomeTaskRefCard.tsx';
+import { HomeTaskRefCard, receiptLabel, RetryDispatch } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -117,7 +117,7 @@ function IslandGroupedQueue({
 }: {
   projection: IslandProjection | null;
   onOpenTask: (taskId: string | null) => void;
-  onOpenDelivery: (taskId: string) => void;
+  onOpenDelivery: (taskId: string | null) => void;
 }): JSX.Element | null {
   const [collapsed, setCollapsed] = useState(false);
   if (!projection) return null;
@@ -152,7 +152,7 @@ function IslandGroupedQueue({
                   type="button"
                   className="island-grouped-item"
                   aria-label={`${item.title}：在工作台打开`}
-                  onClick={() => onOpenTask(item.taskId)}
+                  onClick={() => item.external ? onOpenDelivery(null) : onOpenTask(item.taskId)}
                 >
                   <span className="island-grouped-item-title">{item.title}</span>
                   <span className="island-grouped-item-summary">{item.summary}</span>
@@ -173,7 +173,7 @@ function IslandGroupedQueue({
                   type="button"
                   className="island-grouped-item"
                   aria-label={`${item.title}：在工作台打开`}
-                  onClick={() => onOpenDelivery(item.taskId)}
+                  onClick={() => onOpenDelivery(item.external ? null : item.taskId)}
                 >
                   <span className="island-grouped-item-title">{item.title}</span>
                   <span className="island-grouped-item-summary">{item.summary}</span>
@@ -376,6 +376,7 @@ export function IslandDrawer({
     if (index < 0) return;
     const nextDraft = voiceDrafts[index]!;
     const draftTarget = nextDraft.target;
+    if (draftTarget.kind === 'codex_answer') return;
     if (draftTarget.kind === 'home') {
       setDestination(HOME_VALUE);
     } else if (draftTarget.kind === 'new_task') {
@@ -879,7 +880,8 @@ export function IslandDrawer({
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
-  const taskCountLabel = `任务 ${tasks.length}`;
+  const receipts = companionState?.projection.externalReceipts ?? [];
+  const taskCountLabel = `任务 ${tasks.length + new Set(receipts.map(item => item.externalSessionId)).size}`;
 
   return (
     <section
@@ -1031,17 +1033,31 @@ export function IslandDrawer({
               projection={companionState?.projection ?? null}
               onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
               onOpenDelivery={taskId => {
+                if (!taskId) {
+                  void getDesktopApi().openMainWindow({ view: 'workbench', resetTask: true })
+                    .catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
+                  return;
+                }
                 void ackDelivery(taskId).catch(() => {});
                 openInWorkbench(taskId);
               }}
             />
-            <IslandTaskList
+            {receipts.map(item => (
+              <article className="island-task-card" key={item.dispatchId}>
+                <strong className="break-all">{item.executor} · {item.projectPath}</strong>
+                <p className="whitespace-pre-wrap break-all">{item.userRawText}</p>
+                <span>{item.receiptState === 'failed' ? '投递失败' : receiptLabel(item)}</span>
+                {(item.receiptState === 'unknown' || item.receiptState === 'failed') &&
+                  <RetryDispatch key={item.dispatchId+String(item.withContext)} {...item} />}
+              </article>
+            ))}
+            {(!receipts.length || tasks.length > 0) && <IslandTaskList
               tasks={tasks}
               onIntervene={pauseOrCancel}
               onAsk={askTask}
               onPreview={openPreview}
               onOpenWorkbench={openInWorkbench}
-            />
+            />}
           </>
         )}
       </div>

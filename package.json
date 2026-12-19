@@ -19,6 +19,7 @@
     "check:pi-sdk": "node scripts/check-pi-sdk.mjs",
     "check:ui": "node scripts/check-ui-guardrails.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "acceptance:preflight": "node scripts/acceptance-preflight.mjs",
     "package:dir": "npm run build && electron-builder --dir",
     "package:mac": "npm run build && electron-builder --mac",
     "package:smoke": "node scripts/package-smoke.mjs",

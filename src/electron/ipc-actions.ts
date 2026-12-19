@@ -1,3 +1,5 @@
+import { externalUpdateSchema } from '../codex/codex-contract.ts';
+import type { ExternalAgents } from '../codex/codex-settings.ts';
 import { z } from 'zod';
 import { UserError, taskTitleSchema, userAnswerSchema } from '../storage/domain.ts';
 import { piModelSelectionSchema, piSettingsSchema, type PiModelSelection } from '../pi/pi-contract.ts';
@@ -184,6 +186,8 @@ export interface IpcActionDependencies {
   voice?: VoiceIpcPort;
   home?: HomeCoordinatorPort;
   cognition?: CognitionIpcPort;
+  externalSessions?: import('../codex/codex-coordinator.ts').CodexCoordinator;
+  externalAgents?: ExternalAgents;
   /** Host-built proactivity surface; absent only in minimal test compositions. */
   proactivity?: ProactivityIpcPort;
   /** Composite convergence hook: viewing/acking a task also withdraws offers bound to it. */
@@ -596,7 +600,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getVoiceState', empty, () => requireVoice().getState());
   register('setVoiceSettings', voiceSettingsSchema, input => {
     const companionHotkey: string = companion.getState().hotkey;
-    if (input.voiceHotkey !== 'disabled' && companionHotkey !== 'disabled' && input.voiceHotkey === companionHotkey) {
+    const requestedVoiceAccelerator = input.voiceHotkey === 'Custom' ? input.recordedVoiceHotkey?.accelerator : input.voiceHotkey;
+    if (requestedVoiceAccelerator !== 'disabled' && companionHotkey !== 'disabled' && requestedVoiceAccelerator === companionHotkey) {
       throw new UserError('语音快捷键与伴侣窗快捷键冲突，请更换其中一个。', 409);
     }
     return requireVoice().setSettings(input);
@@ -668,6 +673,26 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     }
     return { kind: 'none' };
   };
+  register('externalAgentsGetState', empty, () => dependencies.externalAgents!.state());
+  register('externalAgentsUpdateSettings', externalUpdateSchema, async input => {
+    const state = await dependencies.externalAgents!.update(input);
+    if (input.codex?.enabled === false) await dependencies.externalSessions!.disconnect();
+    return state;
+  });
+  const externalId = z.object({ externalSessionId: z.uuid() }).strict();
+  register('externalSessionsRespondApproval', z.union([
+    z.strictObject({ interventionKey: z.uuid(), grant: z.enum(['session','persistent']) }),
+    z.strictObject({ interventionKey: z.uuid(), approved: z.boolean() }),
+    z.strictObject({ interventionKey: z.uuid(), answers: z.array(z.string().min(1)).nonempty() }),
+  ]), input => dependencies.externalSessions!.respondApproval(input.interventionKey, 'answers' in input ? input.answers : 'grant' in input ? input.grant : input.approved));
+  register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
+    input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));
+  register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
+  register('externalSessionsRetry', externalId.extend({ dispatchId: z.uuid(), receiptState: z.enum(['unknown','failed']), withContext: z.literal(true).optional() }).strict(),
+    input => dependencies.externalSessions!.retry(input));
+  register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));
+  register('externalSessionsSetFollow', externalId.extend({ followState: z.enum(['following', 'stopped']) }).strict(),
+    input => dependencies.externalSessions!.setFollow(input.externalSessionId, input.followState));
   register('proactivityState', empty, () => requireProactivity().state());
   register('proactivityUpdateSettings', proactivitySettingsPatchSchema,
     input => requireProactivity().updateSettings(input));

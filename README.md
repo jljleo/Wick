@@ -22,6 +22,7 @@ npm start
 | `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
 | `npm run check:ui` | 运行 [check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs) 机械护栏（UI 令牌、分层隔离、媒体/HTML/`app.hide()` 边界、核心文档链接与打包门禁） |
 | `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
+| `npm run acceptance:preflight -- --profile <path> --app <Wick.app>` | 只读检查真实验收 profile、Wick 包和 Electron 子进程是否统一使用隔离目录，并输出当前 Git SHA |
 | `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1 VITEST_SKIP_INSTALL_CHECKS=1`，避免沙箱内向上探查父目录 `package.json` 误报退出码） |
 | `npm run test:headless` | 先执行 `npm run build`，再动态运行 `test/` 顶层无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
 | `npm run test:tear` | 运行 TEAR 模型测试（300 trials）与 PBT；通过 Bun preload 适配 `node:sqlite` |
@@ -35,6 +36,7 @@ npm start
 ### 本地构建与隔离测试
 
 - `WICK_USER_DATA_DIR` 指定隔离用户目录，`WICK_BRIDGE_PORT` 覆盖扩展回环端口（默认 `37219`）。
+- 真实验收启动后先运行 `npm run acceptance:preflight -- --profile <path> --app <Wick.app>`。命令只读，不会启动、停止或修改 Wick，也不会删除 profile。
 - `SWIFTC` 可指定 Swift 编译器路径。`WICK_FORCE_HELPER_BUILD=1 npm run build` 强制重编原生 Helper。
 - 启用本地提交/推送前护栏：`git config core.hooksPath .githooks`（pre-commit 跑 `npm run check`，pre-push 跑 `npm run test:ui`）。
 - 切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。

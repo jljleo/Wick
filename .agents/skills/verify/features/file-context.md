@@ -23,11 +23,11 @@ Users can attach non-image local files or folders as read-only Context in the is
 Preconditions:
 
 - `npm run build` has succeeded and `dist/electron/main.mjs` exists.
-- Preset is `workbench`/`all` for the island drawer; any non-onboarding preset (`workbench`, `settings`, `cognition`, `all`) for the Home chip; `onboarding` drives the new-task draft picker.
+- Preset is `workbench`/`all` for the island drawer; `workbench`/`all` for the Home chip; `onboarding` drives the new-task draft picker.
 - Run serially on macOS.
 
 - **Island picker + chip.** Run `npm run --silent smoke:ui -- --preset workbench --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID`. The harness stubs only the native `dialog.showOpenDialog` to return a real temp `file-context-demo.md`, clicks `文件`, and asserts the chip text, `只读`, and `移除文件 file-context-demo.md`; it removes the chip and captures `island-file-context-<theme>.png`.
-- **Home picker + chip.** Under `workbench` (or any non-onboarding preset) the same boundary stub drives the Home composer; the harness asserts the chip label/`只读` and the remove button fully inside the viewport, then removes it. It does not take a main-window screenshot after the mocked picker because Playwright's screenshot can hang after a native-dialog mock; the island shot covers the chip pixels.
+- **Home picker + chip.** Under `workbench` (or `all`) the same boundary stub drives the Home composer; the harness asserts the chip label/`只读` and the remove button fully inside the viewport, then removes it. It does not take a main-window screenshot after the mocked picker because Playwright's screenshot can hang after a native-dialog mock; the island shot covers the chip pixels.
 - **New-task picker + chip.** Under `onboarding` the harness opens the new-task draft, clicks `文件`, asserts the chip/`只读` and the remove button inside the viewport, then removes it; no main-window screenshot is taken after the mocked picker.
 - **Handoff.** The island keeps a real `file-context-demo.md` chip while six images are handed off; after ACK the main window shows both the image chips and the file chip, and the island chip count is zero (`island-handoff-<theme>.png`).
 - **Proof.** Exit code 0, stdout JSON `ok:true`, empty `consoleErrors`/`pageErrors`, screenshots retained after teardown.

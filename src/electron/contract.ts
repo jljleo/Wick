@@ -1,3 +1,5 @@
+import type { ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
+import type { ExternalState, ExternalUpdate } from '../codex/codex-contract.ts';
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi/pi-contract.ts';
 import type { UserAnswer } from '../storage/domain.ts';
 import type {
@@ -193,6 +195,14 @@ export interface WickApi {
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
   cognitionTriggerDream(): Promise<DreamRunReport>;
+  externalSessionsRespondApproval(input: { interventionKey: string; approved: boolean } | { interventionKey: string; grant: 'session' | 'persistent' } | { interventionKey: string; answers: string[] }): Promise<void>;
+  externalSessionsAck(input: { externalSessionId: string; turnId: string }): Promise<void>;
+  externalSessionsList(): Promise<Array<ExternalSession & { canOpenNative: boolean }>>;
+  externalSessionsRetry(input: { externalSessionId: string; dispatchId: string; receiptState: 'unknown' | 'failed'; withContext?: true }): Promise<ExternalSession['dispatches'][number]['receiptState']>;
+  externalSessionsOpenNative(input: { externalSessionId: string }): Promise<NativeResult>;
+  externalSessionsSetFollow(input: { externalSessionId: string; followState: ExternalSession['followState'] }): Promise<void>;
+  externalAgentsGetState(): Promise<ExternalState>;
+  externalAgentsUpdateSettings(input: ExternalUpdate): Promise<ExternalState>;
   proactivityState(): Promise<ProactivityActiveState>;
   proactivityUpdateSettings(input: ProactivitySettingsPatch): Promise<ProactivitySettings>;
   proactivityCancelCommitment(input: { commitmentId: string }): Promise<ProactivityActiveState>;

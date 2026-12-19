@@ -1,3 +1,6 @@
+import { CodexCoordinator } from '../codex/codex-coordinator.ts';
+import { createCodexPort, type CodexPort } from '../codex/codex-port.ts';
+import { ExternalAgents } from '../codex/codex-settings.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
@@ -242,6 +245,7 @@ export type HostAgentRuntime = AgentRuntime & IpcAgentRuntime & {
 };
 
 export type HostAppOptions = {
+  createCodexPort?: () => CodexPort;
   /** Overrides the Pi runtime factory; production uses the real `PiHost`. */
   createAgentRuntime?: (input: {
     directory: string;
@@ -405,6 +409,8 @@ export class HostApp {
   #voiceHotkeyApplied: string | null = null;
   #outsideClickGuardKey: string | null = null;
   #arbiter: HotkeyArbiter;
+  externalSessions!: CodexCoordinator;
+  #externalAgents!: ExternalAgents;
   #home: HomeCoordinator | null = null;
   #voiceCoordinator: VoiceCoordinator | null = null;
   #cognition: CognitionModule | null = null;
@@ -709,7 +715,13 @@ export class HostApp {
     this.#skills = new SkillRegistry({ dataDirectory, preferences: localPreferences });
     // Best-effort first scan: a corrupt config or unreadable directory must not block startup.
     await this.#skills.refresh();
+    const codexPort = this.#options.createCodexPort?.() ?? createCodexPort(this.#local);
+    this.#externalAgents = new ExternalAgents(dataDirectory, codexPort);
+    this.externalSessions = new CodexCoordinator(codexPort, this.#externalAgents, this.#store.externalSessions,
+      () => this.syncWorkspace(true));
     this.#lead = new Workbench({
+      external: codexPort.connect ? { sessions: this.externalSessions, settings: this.#externalAgents } : undefined,
+      routeDeveloper: request => this.#externalAgents.route(request),
       store: this.#store,
       agent: runtime,
       directory: dataDirectory,
@@ -899,6 +911,7 @@ export class HostApp {
     }
     this.#browserBridge.onChange(() => { if (!this.#closing && !this.#closed) this.#companion?.broadcastSync('browser'); });
     this.#ready = true;
+    void this.externalSessions.recover().catch(() => { /* Disabled or unavailable: keep the last confirmed facts. */ });
     await this.registerHandlers();
     await this.#shell.openCompanionWindow();
     await this.#shell.openMainWindowInstance();
@@ -997,6 +1010,7 @@ export class HostApp {
       this.#mcpPool?.stopIdleReaper();
       await this.#mcpPool?.closeAll();
     });
+    await attempt('codex', () => this.externalSessions?.disconnect());
     await attempt('workbench', () => this.#lead?.shutdown());
     await attempt('cognition_scheduler', async () => {
       this.#cognitionInterruptOff?.();
@@ -1118,7 +1132,11 @@ export class HostApp {
     this.#voice = voice;
     this.#voiceModels = voiceModels;
     // Helper permission probing waits for the native handshake; never block app startup on it.
-    void voice.load().catch(error => {
+    void voice.load().then(() => {
+      // Apply the persisted preset after the async preferences read, rather than leaving
+      // the helper on the startup default when the UI later shows a different key.
+      this.#syncVoiceHotkey();
+    }).catch(error => {
       this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
     });
     const helper = this.#helper;
@@ -1268,10 +1286,12 @@ export class HostApp {
   #syncVoiceHotkey(): void {
     const voice = this.#voice;
     if (!voice) return;
-    const key = voice.getState().settings.voiceHotkey;
-    if (this.#voiceHotkeyApplied === key) return;
-    this.#voiceHotkeyApplied = key;
-    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey()).catch(() => { this.#voiceHotkeyApplied = null; });
+    const settings = voice.getState().settings;
+    const key = settings.voiceHotkey;
+    const applied = JSON.stringify({ key, recorded: settings.recordedVoiceHotkey ?? null });
+    if (this.#voiceHotkeyApplied === applied) return;
+    this.#voiceHotkeyApplied = applied;
+    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey(), settings.recordedVoiceHotkey).catch(() => { this.#voiceHotkeyApplied = null; });
   }
 
   #broadcastProactivityChanged(state?: ProactivityActiveState): void {
@@ -1299,7 +1319,7 @@ export class HostApp {
       || snapshot.phase === 'listening'
       || snapshot.phase === 'transcribing';
     const islandActive = captureActive || (snapshot.phase === 'error' && Boolean(snapshot.error));
-    this.#companion?.setVoiceListeningActive(islandActive);
+    this.#companion?.setVoiceListeningActive(islandActive && snapshot.target?.kind !== 'codex_answer');
     this.#syncOutsideClickGuard(snapshot);
     this.#syncVoiceEscapeShortcut(captureActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
@@ -1350,7 +1370,7 @@ export class HostApp {
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
-    if (origin.window === 'companion') {
+    if (origin.window === 'companion' && draft.target.kind !== 'codex_answer') {
       this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     }
     const owner = origin.window === 'companion' ? this.#windows.companion : this.#windows.main;
@@ -1379,6 +1399,9 @@ export class HostApp {
     return bridge.getBridgeInfo();
   }
 
+  #arrival = 0;
+  #arrivals = new Map<string, number>();
+
   observeWorkspace() {
     if (!this.#lead || !this.#companion) return;
     const snapshot = this.#lead.workspace();
@@ -1395,9 +1418,17 @@ export class HostApp {
     // Merge live monotonic FIFO interventions (covering Home and all background Tasks) with any
     // pre-restart persisted Plan/Input/review entries that have no live waiter.
     const persistedCandidates = [...tasks, ...(snapshot.home ? [snapshot.home] : [])];
+    // Assign both producers one host sequence, retaining live keys across refreshes.
+    const arrivals = new Map<string, number>();
+    const liveInterventions = [...this.#lead.liveInterventions(), ...this.externalSessions.pending()].map(item => {
+      const arrivalSeq = this.#arrivals.get(item.interventionKey) ?? ++this.#arrival;
+      arrivals.set(item.interventionKey, arrivalSeq);
+      return { ...item, arrivalSeq };
+    });
+    this.#arrivals = arrivals;
     const pendingInterventions = mergeIslandPendingInterventions({
       tasks: persistedCandidates,
-      liveInterventions: this.#lead.liveInterventions(),
+      liveInterventions,
     });
     // Single proactivity provider call site: live module state runs the deterministic sweep so a
     // settled run/commitment invalidates its offer before the next 30s scheduler tick. The store
@@ -1409,6 +1440,8 @@ export class HostApp {
     });
     this.#companion.setIslandContent({
       tasks: tasks as IslandTaskSnapshot[],
+      externalReceipts: this.externalSessions.receipts(),
+      externalDeliveries: this.externalSessions.deliveries(),
       pendingInterventions,
       activeOffers,
       dueCommitments: [],
@@ -1494,6 +1527,8 @@ export class HostApp {
           },
           triggerDream: () => this.#cognitionScheduler!.triggerManual(),
         } : undefined,
+        externalAgents: this.#externalAgents,
+        externalSessions: this.externalSessions,
         proactivity: this.#proactivity && this.#proactivityPreferences ? {
           state: () => this.#proactivity!.listActiveState(),
           updateSettings: async patch => {
@@ -1620,6 +1655,9 @@ export class HostApp {
         return { ok: true, value };
       } catch (error) {
         const message = error instanceof z.ZodError ? formatZodError(error) : error instanceof Error ? error.message : '请求失败。';
+        if (method === 'externalAgentsUpdateSettings' && error instanceof z.ZodError) {
+          error = new UserError(message, 400);
+        }
         const code = error instanceof UserError ? `WICK_${error.status}` : error instanceof z.ZodError ? 'INVALID_INPUT' : 'INTERNAL_ERROR';
         this.#logger?.warn('ipc.end', {
           channel, requestId, durationMs: Date.now() - startedAt, ok: false, code,

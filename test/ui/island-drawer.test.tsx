@@ -1053,3 +1053,20 @@ describe('Wick island drawer', () => {
     expect(fake.proactivitySnapshot.activeOffers.some(item => item.id === offer.id)).toBe(true);
   });
 });
+
+test('外部审批打开主会话，不传内部任务 ID，抽屉保留交办限制', async () => {
+  const fake = new FakeWickBridge();
+  configure(fake);
+  await mountCompanion(fake);
+  await userEvent.click(screen.getByRole('button', { name: '任务 0' }));
+  const state = structuredClone(useAppStore.getState().companionState!);
+  state.projection.groupedQueue.approvals = [{ kind: 'approval', title: 'Codex · 检查', taskId: 'session',
+    external: 'approval', interventionKey: 'key', summary: 'ls' }];
+  state.projection.externalReceipts = [{ executor: 'Codex', projectPath: '/shop', userRawText: '别改 API',
+    externalSessionId: 'session', dispatchId: 'dispatch', receiptState: 'running', deliveryMode: 'started' }];
+  act(() => useAppStore.setState({ companionState: state }));
+  await userEvent.click(screen.getByRole('button', { name: 'Codex · 检查：在工作台打开' }));
+  expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', resetTask: true }]);
+  expect(screen.getByText(/Codex.*shop/)).toBeVisible();
+  expect(screen.getByText('别改 API')).toBeVisible();
+});

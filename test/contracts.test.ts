@@ -568,10 +568,19 @@ test('交办与续接仅允许模型传业务参数，逐项回执必须由宿�
     const tool = tools.find(entry => entry.name === kind)!;
     const dispatch = kind === 'dispatch_tasks';
     const schema = tool.parameters as { properties: Record<string, unknown>; additionalProperties?: boolean };
-    assert.deepEqual(Object.keys(schema.properties), dispatch ? ['tasks'] : ['taskId', 'prompt', 'summary']);
+    assert.deepEqual(Object.keys(schema.properties), dispatch ? ['taskKind', 'tasks'] : ['taskId', 'prompt', 'summary']);
     assert.equal(schema.additionalProperties, false);
-    const params = dispatch ? { tasks: [{ title: '核对', prompt: '看报告' }] } : { taskId, prompt: '继续' };
+    const params = dispatch ? { taskKind: 'general', tasks: [{ title: '核对', prompt: '看报告' }] } : { taskId, prompt: '继续' };
     const invoke = (input: unknown) => tool.execute('call', input as never, undefined, undefined, undefined as never);
+    if (dispatch) {
+      const { Value } = await import('typebox/value');
+      for (const raw of [{ tasks: params.tasks }, { ...params, taskKind: 'codex' },
+        ...['auto', 'codex', 'wick'].map(developerTool => ({ ...params, developerTool }))]) {
+        assert.equal(Value.Check(tool.parameters, raw), false);
+        assert.equal(peerActionSchema.safeParse({ kind, ...raw }).success, false);
+        await assert.rejects(invoke(raw));
+      }
+    }
     assert.ok(peerActionSchema.safeParse({ kind, ...params }).success);
     assert.match(JSON.stringify((await invoke(params)).content), dispatch ? /accepted/ : /unknown/);
     for (const extra of [{ sessionId: crypto.randomUUID() }, { runId }, { outcome: 'accepted' }]) {
@@ -583,5 +592,18 @@ test('交办与续接仅允许模型传业务参数，逐项回执必须由宿�
       const value = dispatch ? { kind, tasks: [{ ...item, outcome }] } : { kind, ...item, runId, outcome };
       assert.equal(peerResultSchema.safeParse(value).success, ['accepted', 'failed', 'unknown'].includes(outcome ?? ''));
     }
+  }
+});
+
+test('list_tasks 内外参数互斥且拒绝宿主字段', async () => {
+  const { Value } = await import('typebox/value');
+  const tool = createHomeOrchestrationTools(async () => { throw new Error('unexpected'); }).find(t => t.name === 'list_tasks')!;
+  const externalSessionId = crypto.randomUUID();
+  for (const raw of [{}, { limit: 20 }, { externalAction: 'open', externalSessionId },
+    { externalSessionId }, { externalAction: 'status', limit: 1 }, { externalAction: 'supplement', includeArchived: true },
+    { externalAction: 'open', sessionId: externalSessionId }, { homeRunId: externalSessionId }, { limit: 21 }]) {
+    const valid = peerActionSchema.safeParse({ kind: 'externalAction' in raw ? 'external_session' : 'list_tasks', ...raw }).success;
+    assert.equal(Value.Check(tool.parameters, raw), valid, JSON.stringify(raw));
+    if (!valid) await assert.rejects(tool.execute('call', raw as never, undefined, undefined, undefined as never));
   }
 });

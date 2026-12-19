@@ -2604,7 +2604,10 @@ test('Stage B local IPC：stage/discard/pick 经 strict 校验，硬禁路径进
 
     const addGrant = handlers.get('addFolderGrant');
     assert.ok(addGrant);
-    for (const overbroad of ['/', '/Users', '/System', '/Library', '/Applications', data]) {
+    const systemRoots = process.platform === 'darwin'
+      ? ['/Users', '/System', '/Library', '/Applications']
+      : ['/usr', '/bin', '/etc', '/sbin'];
+    for (const overbroad of ['/', ...systemRoots, data]) {
       await assert.rejects(addGrant({ path: overbroad }), (error: unknown) => {
         assert.match(String(error), /范围过大|系统目录|安全边界/);
         return true;

@@ -56,6 +56,7 @@ export class HomeCoordinator {
     });
     return {
       detail: this.getHomeDetail(),
+      ...(result.externalReceipts.length ? { externalReceipts: result.externalReceipts } : {}),
       receipts: result.receipts, reply: result.run.result ?? '', runId: result.run.id,
       dispatchedTaskIds: result.dispatchedTaskIds,
       continuedTaskId: result.continuedTaskId,

@@ -393,3 +393,16 @@ test('P1-B：新任务语音发送失败后重试投递到已创建任务，不�
   assert.equal(attempts[1]?.text, '整理今天的会议');
   coordinator.dispose();
 });
+
+test('Codex 语音回答只回到指定问题，开启自动发送也不投递聊天', async () => {
+  const drafts: unknown[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({ isCapturing: () => false, startCapture: async () => {}, getState: () => ({}) }) as never,
+    home: {} as never, lead: {} as never, wake: () => {},
+    draft: draft => drafts.push(draft), submitted: () => assert.fail('不得自动发送'),
+  });
+  const target = { kind:'codex_answer' as const, interventionKey:crypto.randomUUID(), index:1 };
+  await coordinator.startCapture({ target, source:'workbench' }, { senderIsMain:true });
+  await coordinator.handleTranscript({target,text:'在输入框下方',autoSend:true});
+  assert.partialDeepStrictEqual(drafts,[{target,text:'在输入框下方',reason:'review'}]);
+});

@@ -85,8 +85,10 @@ Unreadable ==
   /\ settings = "enabled"
   /\ power = "awake"
   /\ gate = "idle"
+  /\ ~muted
   /\ \E c \in queued :
        /\ Status(c) = "pending"
+       /\ c \notin overdue
        /\ SetStatus(c, "unverifiable")
        /\ queued' = queued \ {c}
        /\ aborted' = aborted \ {c}

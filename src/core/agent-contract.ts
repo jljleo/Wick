@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verificationSchema } from '../storage/external-session-contract.ts';
 import { dispatchOutcomeSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
 import { piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
@@ -29,12 +30,17 @@ export const promptImageSchema = z.object({
 });
 export type PromptImage = z.infer<typeof promptImageSchema>;
 
+export const dispatchKindSchema = z.enum(['general', 'development']);
+export const externalActionInput = z.object({
+  externalAction: z.enum(['status', 'open', 'supplement']), externalSessionId: z.uuid().optional(),
+}).strict();
 export const peerActionSchema = z.discriminatedUnion('kind', [
+  externalActionInput.extend({ kind: z.literal('external_session') }),
   z.object({ kind: z.literal('plan'), plan: planSchema }).strict(),
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
   // Capability payloads are validated by their own adapter at the host boundary.
   z.object({ kind: z.literal('capability'), capability: z.string().min(1).max(80), action: z.unknown() }).strict(),
-  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+  z.object({ kind: z.literal('dispatch_tasks'), taskKind: dispatchKindSchema, tasks: z.array(z.object({
     title: z.string().trim().min(1).max(160), prompt: z.string().trim().min(1).max(20000),
   }).strict()).min(1).max(8) }).strict(),
   z.object({ kind: z.literal('continue_task'), taskId: z.uuid(),
@@ -72,7 +78,22 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('capability'), ok: z.boolean(), data: z.unknown().optional(),
     error: z.object({ code: z.string().max(100), message: z.string().max(1000) }).strict().optional() }).strict()
     .refine(value => value.ok ? !value.error : !!value.error && value.data === undefined),
-  z.object({ kind: z.literal('dispatch_tasks'), tasks: z.array(z.object({
+  z.object({ kind: z.literal('external_status'), notice: z.string(), sessions: z.array(z.object({
+    externalSessionId: z.uuid(), title: z.string(), projectPath: z.string(),
+    lastVerifiedTurnId: z.string().nullable(), verification: verificationSchema.optional(),
+    lastKnownStatus: z.enum(['idle','running','waiting_external','completed','failed','interrupted','unreachable']),
+  }).strict()) }).strict(),
+  z.object({ kind: z.literal('external_open'), result: z.union([
+    z.object({ target: z.enum(['desktop','terminal']) }).strict(),
+    z.object({ target: z.literal('manual_command'), command: z.string(), message: z.string(),
+      projectPath: z.string(), externalThreadId: z.string() }).strict(),
+  ]) }).strict(),
+  z.object({ kind: z.literal('external_dispatch'), executor: z.literal('Codex'), projectPath: z.string(),
+    userRawText: z.string(), dispatchId: z.uuid(), externalSessionId: z.uuid(),
+    receiptState: z.enum(['queued','accepted','running','completed','failed','unknown']),
+    deliveryMode: z.enum(['started','appended_current_turn','queued_next_turn']), notice: z.string() }).strict(),
+  z.object({ kind: z.literal('developer_route'), selected: z.literal('codex').nullable(), notice: z.string().min(1) }).strict(),
+  z.object({ kind: z.literal('dispatch_tasks'), notice: z.string().optional(), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
     outcome: dispatchOutcomeSchema,
   }).strict()).min(1).max(8) }).strict(),

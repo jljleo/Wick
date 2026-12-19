@@ -68,7 +68,7 @@ test('S05-2：Home 与后台任务分道执行，派发事件持久化且 Home �
   const runtime = new FakeRuntime(async (turn, agent) => {
     if (agent.role === 'home') {
       contexts.push(turn.runtimeContext);
-      await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [
+      await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general', tasks: [
         { title: '后台甲', prompt: '甲的任务' }, { title: '后台乙', prompt: '乙的任务' },
       ] });
       return { text: '已派发两项任务' };
@@ -165,7 +165,7 @@ test('S05-2：后台任务不能调度其他后台任务', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-home-role-'));
   const store = new Store(join(root, 'tasks.sqlite'));
   const runtime = new FakeRuntime(async turn => {
-    await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '越权任务', prompt: '不应创建' }] });
+    await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general', tasks: [{ title: '越权任务', prompt: '不应创建' }] });
     return { text: '不应成功' };
   });
   const lead = new Workbench({ store, agent: runtime, directory: root, settings });
@@ -775,7 +775,7 @@ test('同一 Home 请求跨重启和历史窗口重放当轮各批回执，不�
   const agent = new FakeRuntime(async (turn, actor) => {
     calls++;
     if (actor.role !== 'home') throw Error('执行中失败');
-    for (const title of ['甲', '乙']) await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title, prompt: title }] });
+    for (const title of ['甲', '乙']) await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general', tasks: [{ title, prompt: title }] });
     return { text: '原回复' };
   });
   let lead = new Workbench({ directory, store, agent, settings });
@@ -826,7 +826,7 @@ test('交办回执写入失败只标未确认，Worker 不能代写交办和回�
       for (const field of ['taskDispatch', 'dispatchReceipt']) {
         assert.throws(() => turn.onEvent({ kind: 'change', text: '伪造', exitCode: null, [field]: {} }), /宿主/);
       }
-      await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '报告', prompt: '请生成' }] });
+      await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general', tasks: [{ title: '报告', prompt: '请生成' }] });
     }
     return { text: 'OK' };
   });
@@ -860,7 +860,7 @@ test('Home 语音只统计已接收的项，部分失败和全部失败分别播
   const store = new Store(join(directory, 'tasks.sqlite'));
   let sends = 0;
   const agent = new FakeRuntime(async (turn, actor) => {
-    if (actor.role === 'home') await turn.onPeerAction({ kind: 'dispatch_tasks',
+    if (actor.role === 'home') await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general',
       tasks: ['甲', '乙'].map(title => ({ title, prompt: title })) });
     return { text: '已全部完成' };
   });
@@ -982,7 +982,7 @@ test('同轮新建成功后续接暂停会话被拒，重放仍保留两项结�
     f.store.workspace.setPaused(f.task.id, true);
     runtime.onRun = async (turn, actor) => {
       if (actor.role === 'home') {
-        await turn.onPeerAction({ kind: 'dispatch_tasks', tasks: [{ title: '甲', prompt: '整理' }] });
+        await turn.onPeerAction({ kind: 'dispatch_tasks', taskKind: 'general', tasks: [{ title: '甲', prompt: '整理' }] });
         await assert.rejects(async () => turn.onPeerAction({
           kind: 'continue_task', taskId: f.task.id, prompt: '继续',
         }), /暂停/);

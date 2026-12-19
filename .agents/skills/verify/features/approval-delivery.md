@@ -54,3 +54,5 @@ Preconditions:
 - Stage C offers are seeded after the idle proof; seeding them before launch would change the initial island surface and invalidate `island-idle`. The merged-offer proof needs the bound `invalidation.boundRunId` to equal the task's latest run, otherwise the module sweep withdraws the offer before projection.
 - The `+N` badge can exist on the standalone offer card and on the delivery card, but only one surface renders at a time. Assert the surface before clicking.
 - Ignoring (`ignore`) never mutes; `dismissOnce` suppresses only the same `dedup_key + evidence_fingerprint`; `muteCategory` filters proactive offers only and must never hide a blocking Approval. Those invariants are proven in `test/stage-c-integration.test.ts`, not by the smoke.
+
+See [Codex](codex.md) for external receipts, retry confirmation and shared unread briefs in a separate profile.

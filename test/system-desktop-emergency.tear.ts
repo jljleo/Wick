@@ -76,12 +76,23 @@ class CoupledDesktopSystem {
   activeControllers = new Map<string, Set<AbortController>>();
   allControllers: AbortController[] = [];
   waitingApproval = new Set<string>();
-  queuedSessions = new Set<string>();
+  busySessions = new Set<string>();
   inFlightPromises: Promise<unknown>[] = [];
   stopHotkeyLabel: string | null = null;
   private runSeq = 0;
 
+  private onQueued = new Map<string, () => void>();
+
   constructor() {
+    // A concurrent release can transfer ownership during the async preflight.
+    const acquire = this.mutex.acquire.bind(this.mutex);
+    this.mutex.acquire = (holder, signal) => {
+      const acquired = acquire(holder, signal);
+      if (!signal.aborted && this.mutex.current()?.sessionId !== holder.sessionId) {
+        this.onQueued.get(holder.runId)?.();
+      }
+      return acquired;
+    };
     let seq = 0;
     const agents = {
       event: (agentId: string, runId: string | null, event: AgentEvent) => {
@@ -298,68 +309,43 @@ class CoupledDesktopSystem {
     for (let i = 0; i < 8; i += 1) await Promise.resolve();
   }
 
-  private mutatingClaimedBy: string | null = null;
+
 
   async apply(action: Act): Promise<Reply> {
     if (action.op === 'observe') {
-      if (this.waitingApproval.has(action.session) || this.queuedSessions.has(action.session)) return { ok: false, op: action.op, info: 'session_busy' };
+      if (this.busySessions.has(action.session)) return { ok: false, op: action.op, info: 'session_busy' };
       const run = this.makeRun(action.session);
       const out = await this.desktop.execute(run, { tool: 'desktop_observe', includeScreenshot: true });
       await this.flush();
       return { ok: !out.error, op: action.op, info: out.error?.code ?? 'ok' };
     }
-    if (action.op === 'click') {
-      if (this.waitingApproval.has(action.session) || this.queuedSessions.has(action.session)) return { ok: false, op: action.op, info: 'session_busy' };
+    if (action.op === 'click' || action.op === 'type') {
+      if (this.busySessions.has(action.session)) return { ok: false, op: action.op, info: 'session_busy' };
       const run = this.makeRun(action.session);
-      if (action.requiresApproval) {
-        this.waitingApproval.add(action.session);
+      // Reserve before async preflight so a second act cannot race this session into approval.
+      this.busySessions.add(action.session);
+      if (action.op === 'click' && action.requiresApproval) {
         const p = this.desktop.execute(run, { tool: 'desktop_click', x: 100, y: 100, requiresApproval: true })
           .catch(() => {})
-          .finally(() => { this.waitingApproval.delete(action.session); });
+          .finally(() => { this.busySessions.delete(action.session); });
         this.inFlightPromises.push(p);
         await this.flush();
         return { ok: true, op: action.op, info: 'approval_started' };
       }
-      const holder = this.mutex.current()?.sessionId ?? this.mutatingClaimedBy;
-      if (holder && holder !== action.session) {
-        this.queuedSessions.add(action.session);
-        const p = this.desktop.execute(run, { tool: 'desktop_click', x: 100, y: 100, requiresApproval: false })
-          .catch(() => {})
-          .finally(() => { this.queuedSessions.delete(action.session); });
-        this.inFlightPromises.push(p);
-        await this.flush();
-        return { ok: true, op: action.op, info: 'queued_on_mutex' };
-      }
-      this.mutatingClaimedBy = action.session;
-      try {
-        const out = await this.desktop.execute(run, { tool: 'desktop_click', x: 100, y: 100, requiresApproval: false });
-        await this.flush();
-        return { ok: !out.error, op: action.op, info: out.error?.code ?? 'ok' };
-      } finally {
-        if (this.mutatingClaimedBy === action.session) this.mutatingClaimedBy = null;
-      }
-    }
-    if (action.op === 'type') {
-      if (this.waitingApproval.has(action.session) || this.queuedSessions.has(action.session)) return { ok: false, op: action.op, info: 'session_busy' };
-      const run = this.makeRun(action.session);
-      const holder = this.mutex.current()?.sessionId ?? this.mutatingClaimedBy;
-      if (holder && holder !== action.session) {
-        this.queuedSessions.add(action.session);
-        const p = this.desktop.execute(run, { tool: 'desktop_type', text: 'hello' })
-          .catch(() => {})
-          .finally(() => { this.queuedSessions.delete(action.session); });
-        this.inFlightPromises.push(p);
-        await this.flush();
-        return { ok: true, op: action.op, info: 'queued_on_mutex' };
-      }
-      this.mutatingClaimedBy = action.session;
-      try {
-        const out = await this.desktop.execute(run, { tool: 'desktop_type', text: 'hello' });
-        await this.flush();
-        return { ok: !out.error, op: action.op, info: out.error?.code ?? 'ok' };
-      } finally {
-        if (this.mutatingClaimedBy === action.session) this.mutatingClaimedBy = null;
-      }
+      const queued = Promise.withResolvers<null>();
+      this.onQueued.set(run.runId, () => queued.resolve(null));
+      const execution = this.desktop.execute(run, action.op === 'click'
+        ? { tool: 'desktop_click', x: 100, y: 100, requiresApproval: false }
+        : { tool: 'desktop_type', text: 'hello' }
+      ).finally(() => {
+        this.onQueued.delete(run.runId);
+        this.busySessions.delete(action.session);
+      });
+      this.inFlightPromises.push(execution);
+      const out = await Promise.race([execution, queued.promise]);
+      await this.flush();
+      if (!out) return { ok: true, op: action.op, info: 'queued_on_mutex' };
+      return { ok: !out.error, op: action.op, info: out.error?.code ?? 'ok' };
     }
     if (action.op === 'resolve_approval') {
       const approvalId = this.pendingApprovalId.get(action.session);

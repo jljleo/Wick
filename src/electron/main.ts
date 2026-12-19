@@ -20,6 +20,7 @@ import {
 import type { IpcMainInvokeEvent } from 'electron';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isAbsolute } from 'node:path';
 import { createHostApp } from './host-app.ts';
 import type { HostChildProcess, HostOs } from './host-app.ts';
 import type { MacosHelperChildProcess } from './macos-helper.ts';
@@ -29,6 +30,14 @@ import {
   createVoicePermissionProbe,
   showNativeOpenDialog,
 } from './host-permissions.ts';
+
+// Electron creates GPU/utility children before HostApp.start() can call app.setPath.
+// Pass the isolated profile to Electron at module load so every child inherits it.
+const isolatedUserDataDir = process.env.WICK_USER_DATA_DIR;
+if (isolatedUserDataDir && isAbsolute(isolatedUserDataDir)) {
+  app.commandLine?.appendSwitch('user-data-dir', isolatedUserDataDir);
+  app.setPath('userData', isolatedUserDataDir);
+}
 
 async function triggerMacScreenRegistration(): Promise<void> {
   if (process.platform !== 'darwin') return;
