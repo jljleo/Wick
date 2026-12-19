@@ -629,9 +629,10 @@ function pidAlive(pid: number) {
 }
 
 async function until(predicate: () => boolean | Promise<boolean>, label = 'condition') {
-  for (let attempt = 0; attempt < 400; attempt += 1) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     if (await predicate()) return;
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 10));
   }
   throw new Error(`timed out waiting for ${label}`);
 }
