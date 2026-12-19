@@ -41,7 +41,7 @@ async function lines(file: string): Promise<string[]> {
     .split('\n').map(line => line.trim()).filter(Boolean);
 }
 
-test('Stage B 跨能力全链路：Home 文档 Context → Task 技能/授权/命令/MCP → 恢复 → shutdown 释放', async () => {
+test('Stage B 跨能力全链路：Home 文档 Context → Task 技能/授权/命令/MCP → 恢复 → shutdown 释放', { skip: process.platform !== 'darwin' && 'requires macOS Seatbelt' }, async () => {
   let projects = '';
   let skills!: SkillRegistry;
   let mcpStore!: McpConfigStore;
