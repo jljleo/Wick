@@ -281,3 +281,14 @@ test('Home 自动看屏只用于首次执行，原请求重放不再捕获，显
     assert.deepEqual(f.screen!.listStaged(), [], '执行失败不得把自动看屏帧退回用户附件');
   } finally { await f.close(); }
 });
+
+test('全局语音没有预先唤起时也捕获当前前台窗口', async () => {
+  const { port, calls } = desktopPort();
+  const { instance, calls: capture } = coordinator({ desktop: port });
+  const resolved = await instance.resolveForSubmit({ surface: 'global_voice', hasExplicitImages: false });
+  assert.equal(resolved.skippedReason, undefined);
+  assert.ok(resolved.ephemeralImage);
+  assert.match(resolved.runtimeContextBlock ?? '', /Safari/);
+  assert.equal(calls.captureScreen, 0);
+  assert.equal(capture.captureFrame, 1);
+});

@@ -1,7 +1,9 @@
+import { describeChanges, describePermissions, confirmationOptions, commandGrants, sessionGrant, type Grant, questionsSchema, type CodexQuestion } from './codex-requests.ts';
 import { collectEvidence, evidence, verifyTurn } from './codex-verifier.ts';
+import { homedir } from 'node:os';
 import timers from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import { eventSchema, readSchema, threadId } from './codex-observer.ts';
+import { eventSchema, readSchema, threadId, serverRequest } from './codex-observer.ts';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
 import type { ExternalDispatch, ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
@@ -14,6 +16,13 @@ type DispatchInput = DispatchText & {
   input?: Array<{ type: 'text'; text: string; text_elements: [] } | { type: 'image'; url: string } | { type: 'localImage'; path: string }>;
 };
 
+const retryLifetimeMs = 5 * 60_000;
+const nativeMessage = z.object({ type: z.literal('userMessage'), clientId: z.string() });
+
+function validDirectory(path: string) {
+  return path.startsWith('/') && !/[\x00-\x1f]/.test(path);
+}
+
 export class CodexCoordinator {
   #port: CodexPort;
   #settings: ExternalAgents;
@@ -21,6 +30,10 @@ export class CodexCoordinator {
   #changed: () => void;
   #connection?: CodexConnection;
   #generation = 0;
+  // Host-only input survives transport loss, never consent revocation or restart.
+  #retryInputs = new Map<string, {
+    payload: NonNullable<DispatchInput['input']>; expiresAt: number; timer: NodeJS.Timeout;
+  }>();
   #ownedTurns = new Map<string, string>();
   #enabledForProjection = false;
   #releaseAtEnd = new Map<string, string | null>();
@@ -48,32 +61,89 @@ export class CodexCoordinator {
     this.#enabledForProjection = true;
   }
 
-  async list() {
-    await this.#enabled();
-    return this.#records.list();
+  #releaseInput(id: string) {
+    const entry = this.#retryInputs.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    this.#retryInputs.delete(id);
   }
 
+  #retryInput(id: string) {
+    const entry = this.#retryInputs.get(id);
+    // A suspended host can resume before its overdue timer runs.
+    if (entry && Date.now() >= entry.expiresAt) {
+      this.#releaseInput(id);
+      return;
+    }
+    return entry;
+  }
+
+  #canOpen(s: ExternalSession) {
+    return !s.activeTurnId && !this.#ownedTurns.has(s.externalThreadId)
+      && ['completed','interrupted','failed'].includes(s.lastKnownStatus)
+      && !s.dispatches.some(d => d.kind !== 'evidence_followup' && !d.superseded &&
+        ['queued','accepted','running','unknown'].includes(d.receiptState));
+  }
+
+  async list() {
+    await this.#enabled();
+    const sessions = this.#records.list();
+    for (const s of sessions) for (const d of s.dispatches) {
+      if (this.#retryInput(d.dispatchId)) d.withContext = true;
+    }
+    return sessions.map(s => ({ ...s, canOpenNative: this.#canOpen(s) }));
+  }
+
+  #changes = new Map<string, Map<string, string>>();
   #seenRequests = new Map<string, Set<string | number>>();
   #pending = new Map<string, {
     thread: string; requestId?: string | number; taskId: string; title: string; summary: string;
-    external: 'open' | 'approval';
+    external: 'waiting' | 'approval' | 'input';
+    questions?: CodexQuestion[];
+    canDecline?: boolean;
+    session?: Grant;
+    persistent?: Grant;
+    accept?: unknown;
+    decline?: unknown;
+    itemId?: string;
   }>();
 
   pending() {
-    return [...this.#pending].map(([interventionKey, { taskId, title, summary, external }]) =>
-      ({ interventionKey, taskId, title, summary, external }));
+    return [...this.#pending].map(([interventionKey, { taskId, title, summary, external, questions, canDecline, session, persistent }]) =>
+      ({ interventionKey, taskId, title, summary, external, questions, canDecline,
+        sessionGrant: external === 'approval' ? session?.detail : undefined,
+        persistentGrant: external === 'approval' ? persistent?.detail : undefined }));
   }
 
-  async respondApproval(key: string, approved: boolean) {
+  async respondApproval(key: string, answer: boolean | string[] | 'session' | 'persistent') {
     await this.#enabled();
     const card = this.#pending.get(key);
-    if (!this.#connection || card?.external !== 'approval' || card.requestId === undefined) throw new UserError('Codex 审批已失效。', 409);
+    if (!this.#connection || card?.requestId === undefined) throw new UserError('Codex 审批已失效。', 409);
+    let result: unknown;
+    if (Array.isArray(answer)) {
+      if (!card.questions || card.questions.length !== answer.length) throw new UserError('问题已变化。', 409);
+      result = { answers: Object.fromEntries(card.questions.map((q, i) => {
+        const text = answer[i]!;
+        if (!text.trim() || (q.options?.length && !q.isOther && !q.options.some(o => o.label === text)))
+          throw new UserError('请逐项回答 Codex 的问题。', 400);
+        return [q.id, { answers: [text] }];
+      })) };
+    } else {
+      if (card.external !== 'approval' && (answer || !card.canDecline)) throw new UserError('无法代理该确认。', 409);
+      result = typeof answer === 'string' ? card[answer]?.result : answer ? card.accept : card.decline;
+      if (!result) throw new UserError('无法代理该确认。', 409);
+    }
+    this.#connection.respondApproval(card.requestId, result);
     this.#pending.delete(key);
-    try { this.#connection.respondApproval(card.requestId, { decision: approved ? 'accept' : 'decline' }); }
-    finally { this.#changed(); }
+    if (card.external === 'waiting' && ![...this.#pending.values()].some(c => c.thread === card.thread)) {
+      const turn = this.#records.observing(card.thread)?.activeTurnId;
+      if (turn) this.#records.progress(card.thread, turn, 'running');
+    }
+    this.#changed();
   }
 
   #clear(thread: string) {
+    this.#changes.delete(thread);
     this.#items.delete(thread);
     this.#seenRequests.delete(thread);
     for (const [key, card] of this.#pending) if (card.thread === thread) this.#pending.delete(key);
@@ -100,25 +170,52 @@ export class CodexCoordinator {
     return sessions;
   }
 
-  async recover() {
+  async recover(onlyThread?: string, once = false) {
     await this.#enabled();
-    const following = this.#finalizeInterrupted().filter(session => session.followState === 'following');
+    const following = (onlyThread ? this.#records.list() : this.#finalizeInterrupted()).filter(session =>
+      session.followState === 'following' && (!onlyThread || session.externalThreadId === onlyThread));
     if (!following.length) return;
     this.#changed();
     const rpc = this.#connect();
-    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId }) => {
+    await Promise.allSettled(following.map(async ({ externalThreadId: threadId, externalSessionId, dispatches, activeTurnId }) => {
+      const unknown = dispatches.filter(d => d.receiptState === 'unknown' && d.kind !== 'evidence_followup');
+      const unresolved = () => unknown.some(d => this.#records.dispatch(d.dispatchId)?.receiptState === 'unknown');
       const read = async () => {
         const result = await rpc.request('thread/read', { threadId, includeTurns: true });
         const { thread } = readSchema.parse(result);
-        if (this.#connection !== rpc || thread.id !== threadId || !activeTurnId ||
+        if (this.#connection !== rpc || thread.id !== threadId) return;
+        if (unknown.length) await this.#serial(threadId, async () => {
+          const current = this.#records.get(externalSessionId);
+          if (this.#connection !== rpc || current.followState !== 'following' || current.activeTurnId !== activeTurnId) return;
+          for (const d of unknown) {
+            if (this.#records.dispatch(d.dispatchId)?.receiptState !== 'unknown') continue;
+            const matches = thread.turns.filter(t => t.items?.some(item =>
+              nativeMessage.safeParse(item).data?.clientId === d.dispatchId));
+            const match = matches[0];
+            if (!match || matches.length !== 1) continue;
+            // A late receipt may confirm an older delivery but must never replace a newer active turn.
+            if (!activeTurnId && this.#records.latestDelivery(externalSessionId) === d.dispatchId) activeTurnId = match.id;
+            const state = activeTurnId === match.id ? 'running' : match.status === 'completed' ? 'completed' : 'accepted';
+            this.#records.receipt(d.dispatchId, state, d.deliveryMode, match.id);
+            this.#releaseInput(d.dispatchId);
+            this.#changed();
+          }
+        });
+        if (this.#connection !== rpc || !activeTurnId ||
             this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
         const turn = thread.turns.find(t => t.id === activeTurnId);
         if (turn) return { thread, turn };
       };
-      let snapshot = await read();
+      let snapshot = await read().catch(() => undefined);
+      // Native history may not yet contain the user message immediately after transport loss.
+      if (!once && !snapshot && unresolved()) {
+        await timers.setTimeout(1000, undefined, { ref: false });
+        if (this.#connection !== rpc || this.#records.get(externalSessionId).followState !== 'following') return;
+        snapshot = await read();
+      }
       // Another app-server sees a still-running turn as interrupted until the owner records its end.
       for (let attempt = 0; snapshot?.turn.status === 'interrupted' && snapshot.turn.completedAt === null; attempt++) {
-        if (attempt >= 15) return;
+        if (once || attempt >= 15) return;
         await timers.setTimeout(Math.min(1000 * 2 ** attempt, 30000), undefined, { ref: false });
         if (this.#connection !== rpc || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
         snapshot = await read();
@@ -141,8 +238,11 @@ export class CodexCoordinator {
   receipts() {
     if (!this.#enabledForProjection) return [];
     return this.#records.list().filter(s => s.followState === 'following').flatMap(s =>
-      s.dispatches.filter(d => d.kind !== 'evidence_followup' && ['running','queued','unknown'].includes(d.receiptState))
+      s.dispatches.filter(d => d.kind !== 'evidence_followup' && (['running','queued'].includes(d.receiptState) ||
+        (!d.externalTurnId && ['unknown','failed'].includes(d.receiptState) &&
+          !d.superseded)))
         .map(({ dispatchId, externalSessionId, deliveryMode, receiptState, userRawText }) => ({
+          ...(this.#retryInput(dispatchId) && { withContext: true as const }),
           executor: 'Codex' as const, projectPath: s.projectPath, dispatchId, externalSessionId, deliveryMode, receiptState, userRawText,
         })));
   }
@@ -154,7 +254,7 @@ export class CodexCoordinator {
         kind: 'delivery' as const, taskId: d.dispatchId, title: 'Codex · '+s.title,
         status: 'succeeded' as const, reviewRequired: false,
         summary: d.verification.unverifiedGaps.length ? '仍有未核实项' : '核对完成',
-        external: { externalSessionId: s.externalSessionId, turnId: d.externalTurnId, verification: d.verification },
+        external: { canOpenNative: this.#canOpen(s), externalSessionId: s.externalSessionId, turnId: d.externalTurnId, verification: d.verification },
       }] : []));
   }
 
@@ -170,9 +270,11 @@ export class CodexCoordinator {
 
   async disconnect() {
     this.#enabledForProjection = false;
+    for (const key of this.#retryInputs.keys()) this.#releaseInput(key);
     this.#generation++;
     for (const fork of this.#forks.keys()) this.#settle(fork);
     this.#finalizeInterrupted();
+    this.#changes.clear();
     this.#items.clear();
     this.#pending.clear();
     this.#seenRequests.clear();
@@ -186,8 +288,27 @@ export class CodexCoordinator {
   #observe(data: Exclude<z.infer<typeof eventSchema>, { method: 'turn/completed' | 'item/completed' }>) {
     const thread = data.params.threadId;
     const session = this.#records.observing(thread);
+    if (data.method === 'mcpServer/elicitation/request' && (!data.params.turnId || data.params.turnId !== session?.activeTurnId)) {
+      this.#connection?.respondApproval(data.id, { action:'cancel' });
+      return;
+    }
     if (!session?.activeTurnId || ('turnId' in data.params && data.params.turnId !== undefined && data.params.turnId !== session.activeTurnId)) return;
     const cards = [...this.#pending].filter(([, card]) => card.thread === thread);
+    if (data.method === 'item/started' || data.method === 'item/fileChange/patchUpdated') {
+      const item = data.method === 'item/started' ? data.params.item.id : data.params.itemId;
+      const details = describeChanges(data.method === 'item/started' ? data.params.item.changes : data.params.changes);
+      const files = this.#changes.get(thread) ?? new Map<string,string>();
+      if (details) files.set(item, details);
+      else files.delete(item);
+      this.#changes.set(thread, files);
+      for (const [key, card] of cards) {
+        if (card.itemId !== item) continue;
+        this.#pending.delete(key);
+        this.#pending.set(randomUUID(), { ...card, external: details ? 'approval' : 'waiting', summary: details ?? '无法确认文件范围' });
+        this.#changed();
+      }
+      return;
+    }
     if ('id' in data || data.method === 'serverRequest/resolved') {
       const seen = this.#seenRequests.get(thread) ?? new Set<string | number>();
       if ('id' in data && seen.has(data.id)) return;
@@ -198,41 +319,82 @@ export class CodexCoordinator {
       for (const [key, card] of cards) {
         if (card.requestId !== data.params.requestId) continue;
         this.#pending.delete(key);
-        if (card.external === 'open') this.#records.progress(thread, session.activeTurnId, 'running');
+        if (card.external === 'waiting') this.#records.progress(thread, session.activeTurnId, 'running');
       }
       this.#changed();
       return;
     }
     const base = { thread, taskId: session.externalSessionId, title: 'Codex · '+session.title };
-    let summary = '';
-    if (data.method === 'item/commandExecution/requestApproval') {
-      const { command, cwd, reason, kind, networkApprovalContext: network } = data.params;
-      if (command?.trim() || network) summary = [
-        kind === 'writeStdin' && '写入终端', command, cwd, network && network.protocol+'://'+network.host, reason,
-      ].filter(Boolean).join(' · ');
-    } else if (data.method === 'item/fileChange/requestApproval' && data.params.grantRoot?.trim().startsWith('/')) {
-      summary = ['修改文件', data.params.grantRoot, data.params.reason].filter(Boolean).join(' · ');
-    }
-    if (summary && 'id' in data) {
-      for (const [key, card] of cards) if (card.external === 'open') this.#pending.delete(key);
-      this.#pending.set(randomUUID(), { ...base, requestId: data.id, summary, external: 'approval' });
-      this.#records.progress(thread, session.activeTurnId, 'running');
-    } else {
-      const waiting = data.method !== 'thread/status/changed' || data.params.status.activeFlags.length > 0;
-      if (waiting && cards.length) {
-        if ('id' in data) {
-          const open = cards.find(([, card]) => card.external === 'open')?.[1];
-          if (open) open.requestId = data.id;
-        }
-        return;
-      }
-      if (!waiting && !cards.length && session.lastKnownStatus === 'running') return;
-      for (const [key, card] of cards) if (card.requestId === undefined) this.#pending.delete(key);
+    if (data.method === 'thread/status/changed') {
+      if (cards.some(([,c]) => c.requestId !== undefined)) return;
+      const waiting = data.params.status.activeFlags.length > 0;
+      if (waiting === Boolean(cards.length)) return;
+      for (const [key] of cards) this.#pending.delete(key);
       this.#records.progress(thread, session.activeTurnId, waiting ? 'waiting_external' : 'running');
-      if (waiting) this.#pending.set(randomUUID(), {
-        ...base, summary: 'Codex 正在等待确认', external: 'open', requestId: 'id' in data ? data.id : undefined,
-      });
+      if (waiting) this.#pending.set(randomUUID(), { ...base, summary:'Codex 正在等待确认', external:'waiting' });
+      this.#changed();
+      return;
     }
+    for (const [key, card] of cards) if (card.requestId === undefined) this.#pending.delete(key);
+    const key = randomUUID();
+    const request = { ...base, requestId:data.id };
+    let summary = '';
+    if (data.method === 'mcpServer/elicitation/request') {
+      const { mode, requestedSchema, serverName, message } = data.params;
+      const options = mode === 'form' && message?.trim() ? confirmationOptions(requestedSchema, data.params._meta?.allowPersistentApproval) : undefined;
+      if (!options) this.#connection?.respondApproval(data.id, { action:'cancel' });
+      else this.#pending.set(key, { ...request, external:'approval', summary:serverName+' · '+message,
+        ...options, decline:{action:'decline'} });
+    } else if (data.method === 'item/tool/requestUserInput') {
+      const questions = questionsSchema.safeParse(data.params.questions).data;
+      if (!questions) this.#connection?.respondApproval(data.id, { answers:{} });
+      else this.#pending.set(key, { ...request, questions, external:'input', summary:'Codex 需要你回答' });
+    } else {
+      let itemId: string | undefined;
+      let grants: {session?:Grant; persistent?:Grant} = {};
+      let accept: unknown = { decision:'accept' };
+      let decline: unknown = { decision:'decline' };
+      if (data.method === 'execCommandApproval' || data.method === 'applyPatchApproval') {
+        grants.session = sessionGrant({ decision:'approved_for_session' });
+        accept = { decision:'approved' };
+        decline = { decision:{ denied:{ rejection:'用户拒绝本次请求' } } };
+        if (data.method === 'execCommandApproval') {
+          const { command, cwd, reason } = data.params;
+          if (command[0]?.trim()) summary = [command.map(arg => /^[\w./-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' '), cwd, reason].filter(Boolean).join(' · ');
+        } else {
+          const { fileChanges, grantRoot } = data.params;
+          const changes = Object.entries(fileChanges).map(([path, kind]) => ({ path, kind }));
+          summary = describeChanges(changes) ?? '';
+          if (summary && grantRoot) summary += '\n授权目录 '+grantRoot;
+        }
+      } else if (data.method === 'item/commandExecution/requestApproval') {
+        const { command, cwd, reason, kind, networkApprovalContext: network } = data.params;
+        grants = commandGrants(data.params);
+        if (command?.trim() || network) summary = [
+          kind === 'writeStdin' && '写入终端', command, cwd, network && network.protocol+'://'+network.host, reason,
+        ].filter(Boolean).join(' · ');
+      } else if (data.method === 'item/fileChange/requestApproval') {
+        grants.session = sessionGrant({ decision:'acceptForSession' });
+        const { grantRoot, reason } = data.params;
+        if (grantRoot && validDirectory(grantRoot)) summary = ['修改文件',grantRoot,reason].filter(Boolean).join(' · ');
+        else {
+          itemId = data.params.itemId;
+          summary = this.#changes.get(thread)?.get(itemId) ?? '';
+        }
+      } else {
+        const grant = describePermissions(data.params.permissions);
+        if (grant) {
+          summary = [grant.summary,data.params.reason,'批准本次仅限当前轮。'].filter(Boolean).join('\n');
+          grants.session = sessionGrant({ permissions:grant.profile, scope:'session' });
+        }
+        accept = { permissions:grant?.profile, scope:'turn' };
+        decline = { permissions:{}, scope:'turn' };
+      }
+      this.#pending.set(key, { ...request, ...grants, itemId, accept, decline, canDecline:true,
+        summary:summary || '无法确认本次授权范围', external:summary ? 'approval' : 'waiting' });
+    }
+    const waiting = [...this.#pending.values()].some(c => c.thread === thread && c.external === 'waiting');
+    this.#records.progress(thread, session.activeTurnId, waiting ? 'waiting_external' : 'running');
     this.#changed();
   }
 
@@ -313,10 +475,13 @@ export class CodexCoordinator {
     if (!this.#port.connect) throw new UserError('Codex 服务不可用。', 503);
     if (this.#connection) return this.#connection;
     const rpc = this.#port.connect(message => {
-      const event = eventSchema.safeParse(message);
-      if (!event.success) return;
-      const { threadId } = event.data.params;
-      const data = event.data;
+      const data = eventSchema.safeParse(message).data;
+      if (!data) {
+        const request = serverRequest.safeParse(message).data;
+        if (request && this.#connection === rpc) rpc.rejectRequest(request.id);
+        return;
+      }
+      const { threadId } = data.params;
       const fork = this.#forks.get(threadId);
       void this.#serial(fork?.parent ?? threadId, async () => {
         if (fork) {
@@ -345,27 +510,35 @@ export class CodexCoordinator {
           return;
         }
         const { turn } = data.params;
-        if (this.#ownedTurns.get(threadId) === turn.id) this.#ownedTurns.delete(threadId);
         if (this.#releaseAtEnd.has(threadId)) {
           const active = this.#releaseAtEnd.get(threadId);
           if (!active || active === turn.id) {
             this.#releaseAtEnd.delete(threadId);
             await rpc.request('thread/unsubscribe', { threadId });
+            this.#ownedTurns.delete(threadId);
           }
           return;
         }
         const next = await this.#finish(rpc, threadId, turn);
         if (next === undefined) return;
         this.#clear(threadId);
+        if (next) {
+          this.#ownedTurns.delete(threadId);
+          await this.#deliver(rpc, threadId, next);
+        } else {
+          try { await rpc.request('thread/unsubscribe', { threadId }); }
+          catch { this.#changed(); return; }
+          if (this.#connection !== rpc) return;
+          this.#ownedTurns.delete(threadId);
+        }
         this.#changed();
-        if (next) await this.#deliver(rpc, threadId, next);
-        else await rpc.request('thread/unsubscribe', { threadId });
       }).catch(() => {});
     }, () => {
       if (this.#connection === rpc) {
         this.#connection = undefined;
         for (const fork of this.#forks.keys()) this.#settle(fork);
         this.#finalizeInterrupted();
+        this.#changes.clear();
         this.#items.clear();
         this.#pending.clear();
         this.#seenRequests.clear();
@@ -378,25 +551,48 @@ export class CodexCoordinator {
     return rpc;
   }
 
-  start(input: DispatchInput & { projectPath: string; title: string }) {
+  start(input: DispatchInput & { projectPath?: string; title: string }) {
     return this.#serial('dispatch:' + input.dispatchId, async () => {
       await this.#enabled();
       input.signal?.throwIfAborted();
       const prior = this.#records.dispatch(input.dispatchId);
       if (prior) return prior;
-      if (!input.projectPath.startsWith('/') || /[\x00-\x1f]/.test(input.projectPath)) throw new UserError('项目目录无效。');
+      if (input.projectPath !== undefined && !validDirectory(input.projectPath)) throw new UserError('项目目录无效。');
       const rpc = this.#connect();
       const result = await rpc.startSession(input.projectPath);
       input.signal?.throwIfAborted();
-      const thread = z.object({ thread: z.object({ id: threadId }) }).parse(result).thread.id;
+      const { thread } = z.object({ thread: z.object({ id: threadId, cwd: z.string().optional() }) }).parse(result);
+      const path = input.projectPath ?? thread.cwd;
+      if (!path || !validDirectory(path)) throw new UserError('Codex 未返回有效工作目录，未投递。');
       if (this.#connection !== rpc) throw new UserError('Codex 连接已关闭。', 403);
       const id = randomUUID();
-      this.#records.register(id, thread, input.projectPath, input.title);
-      return this.#serial(thread, () => this.#send(rpc, thread, id, input, 'initial', null));
+      this.#records.register(id, thread.id, path, input.title);
+      return this.#serial(thread.id, () => this.#send(rpc, thread.id, id, input, 'initial', null));
     });
   }
 
-  async supplement(input: DispatchText & { externalSessionId: string }) {
+  async retry({ externalSessionId, dispatchId, receiptState, withContext }: {
+    externalSessionId: string; dispatchId: string; receiptState: 'unknown' | 'failed'; withContext?: true;
+  }) {
+    await this.#enabled();
+    return this.#serial('retry:' + dispatchId, async () => {
+      const session = this.#records.get(externalSessionId);
+      const original = this.#records.dispatch(dispatchId);
+      if (session.followState !== 'following' || !original || original.externalSessionId !== externalSessionId ||
+          original.kind === 'evidence_followup' || original.externalTurnId || original.receiptState !== receiptState)
+        throw new UserError('回执已变化，请先核对原会话。', 409);
+      if (receiptState === 'unknown') await this.recover(session.externalThreadId, true);
+      const result = await this.#supplement({ externalSessionId, dispatchId: randomUUID(),
+        homeRunId: original.homeRunId, userRawText: original.userRawText }, { ...original, withContext });
+      return result.receiptState;
+    });
+  }
+
+  supplement(input: DispatchInput & { externalSessionId: string }) {
+    return this.#supplement(input);
+  }
+
+  async #supplement(input: DispatchInput & { externalSessionId: string }, retry?: ExternalDispatch) {
     await this.#enabled();
     const id = input.externalSessionId;
     const thread = this.#records.get(id).externalThreadId;
@@ -410,21 +606,48 @@ export class CodexCoordinator {
       }
       const session = this.#records.get(id);
       if (session.followState === 'stopped') throw new UserError('已停止跟进。', 409);
+      if (retry && (this.#records.latestDelivery(id, retry.homeRunId) !== retry.dispatchId ||
+          this.#records.dispatch(retry.dispatchId)?.receiptState !== retry.receiptState))
+        throw new UserError('回执已更新，未重复投递。', 409);
       // A fresh app-server can read the old turn but cannot steer it or drain its queue.
       if (session.activeTurnId && (!this.#connection || this.#ownedTurns.get(thread) !== session.activeTurnId)) {
-        throw new UserError('补充未投递。请打开 Codex 原会话补充，或等原轮次结束并同步后重试。', 409);
+        throw new UserError('补充未投递。请等原轮次结束并同步后重试。', 409);
       }
       for (const [fork, pending] of this.#forks) if (pending.parent === thread) this.#settle(fork);
       const rpc = this.#connect();
+      if (retry) this.#confirmedInput(retry);
+      if (retry?.withContext && session.activeTurnId) throw new UserError('请等当前轮结束后再重投原始现场。', 409);
       if (!session.activeTurnId) {
-        const result = await rpc.request('thread/resume', { threadId: thread });
-        z.object({ thread: z.object({ id: z.literal(thread) }) }).parse(result);
+        try {
+          const result = await rpc.request('thread/resume', { threadId: thread });
+          z.object({ thread: z.object({ id: z.literal(thread) }) }).parse(result);
+        } catch (error) {
+          // Codex creates no rollout until the first turn reaches it. Never fork a supplement.
+          if (retry?.kind !== 'initial' || !(error instanceof Error) || (error as { code?: number }).code !== -32600 ||
+              error.message !== 'no rollout found for thread id ' + thread || this.#connection !== rpc ||
+              this.#records.get(id).followState !== 'following') throw error;
+          const result = await rpc.startSession(session.projectPath === homedir() ? undefined : session.projectPath);
+          const replacement = z.object({ thread: z.object({ id: threadId }) }).parse(result).thread.id;
+          if (this.#connection !== rpc || this.#records.get(id).followState !== 'following')
+            throw new UserError('会话已断开。', 409);
+          this.#confirmedInput(retry);
+          const next = randomUUID();
+          this.#records.register(next, replacement, session.projectPath, session.title);
+          return this.#serial(replacement, () => this.#send(rpc, replacement, next,
+            input, 'initial', null, retry));
+        }
       }
-      return this.#send(rpc, thread, id, input, 'supplement', session.activeTurnId);
+      return this.#send(rpc, thread, id, input, 'supplement', session.activeTurnId, retry);
     });
   }
 
-  #send(rpc: CodexConnection, thread: string, id: string, input: DispatchInput, kind: ExternalDispatch['kind'], turn: string | null) {
+  #confirmedInput(retry: ExternalDispatch) {
+    const entry = this.#retryInput(retry.dispatchId);
+    if (Boolean(entry) !== Boolean(retry.withContext)) throw new UserError('可重投的现场已变化，请重新确认。', 409);
+    return entry;
+  }
+
+  #send(rpc: CodexConnection, thread: string, id: string, input: DispatchInput, kind: ExternalDispatch['kind'], turn: string | null, retry?: ExternalDispatch) {
     input.signal?.throwIfAborted();
     if (this.#connection !== rpc || this.#records.get(id).followState !== 'following') throw new UserError('会话已断开。', 409);
     const d: ExternalDispatch = {
@@ -432,8 +655,19 @@ export class CodexCoordinator {
       externalSessionId: id, kind, receiptState: 'unknown', externalTurnId: null,
       deliveryMode: turn ? 'appended_current_turn' : 'started', createdAt: new Date().toISOString(),
     };
+    const previous = retry && this.#confirmedInput(retry);
+    const payload = previous?.payload ?? input.input;
     this.#records.record(d);
-    return this.#deliver(rpc, thread, d, turn, input.input);
+    if (previous && retry) this.#releaseInput(retry.dispatchId);
+    if (payload?.length && (payload.length > 1 || payload[0]?.type !== 'text' || payload[0].text !== d.userRawText)) {
+      const expiresAt = previous?.expiresAt ?? Date.now() + retryLifetimeMs;
+      const timer = setTimeout(() => {
+        this.#releaseInput(d.dispatchId);
+        this.#changed();
+      }, expiresAt - Date.now()).unref();
+      this.#retryInputs.set(d.dispatchId, { payload, expiresAt, timer });
+    }
+    return this.#deliver(rpc, thread, d, turn, payload);
   }
 
   async #deliver(rpc: CodexConnection, threadId: string, d: ExternalDispatch, turn?: string | null, payload?: DispatchInput['input']) {
@@ -443,24 +677,29 @@ export class CodexCoordinator {
     let accepted: string;
     try {
       if (turn) {
-        const result = await rpc.sendTurn({ threadId, expectedTurnId: turn, input });
+        const result = await rpc.sendTurn({ threadId, clientUserMessageId: d.dispatchId, expectedTurnId: turn, input });
         accepted = z.object({ turnId: z.literal(turn) }).parse(result).turnId;
       } else {
-        const result = await rpc.sendTurn({ threadId, input });
+        const result = await rpc.sendTurn({ threadId, clientUserMessageId: d.dispatchId, input });
         accepted = z.object({ turn: z.object({ id: z.string().min(1) }) }).parse(result).turn.id;
       }
     } catch (error) {
-      if (this.#connection !== rpc) return d;
-      const code = (error as { code?: unknown })?.code;
-      if (turn && (code === -32601 || (code === -32600 && /no active turn|expected turn/i.test(String(error))))) {
+      const code = this.#connection === rpc ? (error as { code?: unknown })?.code : undefined;
+      // The durable queue only carries text. Never silently strip a screenshot or attachment.
+      if (turn && input.length === 1 && input[0]?.type === 'text' && input[0].text === d.userRawText && (code === -32601 || (code === -32600 && /no active turn|expected turn/i.test(String(error))))) {
         d = this.#records.receipt(d.dispatchId,'queued','queued_next_turn',null);
       } else if (code === -32602 || code === -32600 || code === -32601) {
         d = this.#records.receipt(d.dispatchId,'failed',d.deliveryMode,null);
       }
+      if (d.receiptState === 'unknown' && this.#enabledForProjection) void this.recover(threadId).catch(() => {});
       this.#changed();
       return d;
     }
-    if (this.#connection !== rpc) return d;
+    if (this.#connection !== rpc) {
+      if (this.#enabledForProjection) void this.recover(threadId).catch(() => {});
+      return d;
+    }
+    this.#releaseInput(d.dispatchId);
     this.#ownedTurns.set(threadId, accepted);
     const receipt = this.#records.receipt(d.dispatchId,'running',d.deliveryMode,accepted);
     this.#changed();
@@ -471,7 +710,12 @@ export class CodexCoordinator {
     await this.#enabled();
     const session = this.#records.get(id);
     this.#records.follow(id,state);
-    if (state === 'stopped') this.#clear(session.externalThreadId);
+    if (state === 'stopped') {
+      this.#clear(session.externalThreadId);
+      for (const key of this.#retryInputs.keys()) {
+        if (this.#records.dispatch(key)?.externalSessionId === id) this.#releaseInput(key);
+      }
+    }
     // With unload delay zero, unsubscribing mid-turn interrupts Codex 0.179.0.
     if (state === 'stopped' && this.#connection && (session.activeTurnId || session.lastKnownStatus === 'idle')) {
       this.#releaseAtEnd.set(session.externalThreadId, session.activeTurnId);
@@ -482,11 +726,18 @@ export class CodexCoordinator {
 
   async openNative(id: string): Promise<NativeResult> {
     await this.#enabled();
+    const session = this.#records.list().find(s => s.externalSessionId === id);
+    if (!session || !this.#canOpen(session)) throw new UserError('请等 Codex 结束任务并释放会话后再打开。', 409);
+    return this.#serial(session.externalThreadId, () => this.#openReleased(id));
+  }
+
+  async #openReleased(id: string): Promise<NativeResult> {
     const { projectPath, externalThreadId } = this.#records.get(id);
     const thread = threadId.parse(externalThreadId);
-    if (!projectPath.startsWith('/') || /[\x00-\x1f]/.test(projectPath)) throw new UserError('项目目录无效。');
+    if (!validDirectory(projectPath)) throw new UserError('项目目录无效。');
     const environment = await this.#port.probeEnvironment().catch(() => null);
     await this.#enabled();
+    if (!this.#records.list().some(s => s.externalSessionId === id && this.#canOpen(s))) throw new UserError('会话状态已变化。', 409);
     if (environment?.desktopInstalled && this.#port.openDesktop) {
       try {
         await this.#port.openDesktop('codex://threads/'+thread);

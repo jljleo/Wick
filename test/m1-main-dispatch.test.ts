@@ -6,21 +6,23 @@ import { test, type TestContext } from 'node:test';
 import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
 import { AutoContextCoordinator, createAutoContextSubmitter } from '../src/screen/auto-context.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
+import { developerRequest } from '../src/core/workbench.ts';
 import { HomeCoordinator } from '../src/electron/home-coordinator.ts';
 import { createHomeOrchestrationTools } from '../src/core/home-orchestration-tools.ts';
 
 async function fixture(t: TestContext, confirmed: string[], known: string[] = []) {
-  const starts: string[] = [];
+  const starts: (string | undefined)[] = [];
   const turns: { threadId: string; expectedTurnId?: string; input: unknown[] }[] = [];
   const opened: string[] = [];
+  let emit!: (event: unknown) => void;
   const h = await createProactivityHostHarness(() => ({
     async probeEnvironment() { return { version: '0.178.0', loggedIn: true, desktopInstalled: true }; },
     async knownProjects(port?: number) {
       return { paths: known, listeners: port === 3100 ? ['/work/demo/frontend'] : [] };
     },
     async openDesktop(url: string) { opened.push(url); },
-    connect: () => ({
-      async startSession(path) { return { thread: { id: 'thread-' + starts.push(path) } }; },
+    connect: listener => { emit = listener; return ({
+      async startSession(path) { return { thread: { id: 'thread-' + starts.push(path), cwd: path ?? '/Users/native' } }; },
       async sendTurn(input) {
         turns.push(input);
         if (input.expectedTurnId && JSON.stringify(input.input).includes('排队')) {
@@ -28,8 +30,8 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
         }
         return input.expectedTurnId ? { turnId: input.expectedTurnId } : { turn: { id: 'turn-' + turns.length } };
       },
-      async request() {}, respondApproval() {}, async close() {},
-    }),
+      async request() {}, rejectRequest() {}, respondApproval() {}, async close() {},
+    }); },
   }));
   t.after(h.cleanup);
   const file = join(h.profile, 'data/external-agents.json');
@@ -45,13 +47,17 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
     }
     if (request.text === '无关聊天') return { text: '普通回答' };
     const tool = createHomeOrchestrationTools(request.onPeerAction).find(item => item.name === 'dispatch_tasks')!;
-    const result = await tool.execute('dispatch', { developerTool: 'auto',
+    const result = await tool.execute('dispatch', { taskKind: 'development',
       tasks: [{ title: '修复', prompt: '不能外发的模型改写' }] }, request.signal, undefined, undefined as never);
     const content = result.content[0]!;
     assert.equal(content.type, 'text');
     return { text: content.text };
   });
-  return { h, file, lead, starts, turns, opened };
+  async function finish() {
+    emit({method:'turn/completed',params:{threadId:'thread-1',turn:{id:'turn-1',status:'completed'}}});
+    await waitUntil(async () => (await h.hostApp.app.externalSessions.list())[0]?.canOpenNative === true);
+  }
+  return { h, file, lead, starts, turns, opened, finish };
 }
 
 test('唯一已确认项目按顺位交办，运行中继续聊天，重放返回原回执', async t => {
@@ -74,7 +80,7 @@ test('唯一已确认项目按顺位交办，运行中继续聊天，重放返�
   assert.equal(turns.length, 1);
 });
 
-test('首次目录与多候选必须本人选择，记住后唯一命中直发，无线索时允许手动指定', async t => {
+test('首次目录与多候选必须本人选择，记住后唯一命中直发，候选不合适时允许手动指定', async t => {
   const { lead, starts, file, turns } = await fixture(t, [], ['/a/demo','/b/demo','/c/demo','/d/demo']);
   async function confirm(text: string, expected: string[], manual?: string) {
     const before = starts.length;
@@ -82,8 +88,14 @@ test('首次目录与多候选必须本人选择，记住后唯一命中直发�
     await waitUntil(() => !!lead.getHome()?.home.pending.length, '等待用户确认目录');
     assert.equal(starts.length, before);
     const home = lead.getHome()!.home;
-    const request = home.pending[0]!.request!;
+    let request = home.pending[0]!.request!;
     assert.deepEqual(request.options.map(item => item.label).filter(label => label.startsWith('/')), expected);
+    if (manual && expected.length) {
+      lead.answerTaskRequest({ taskId: home.id, sessionId: home.primarySessionId, requestId: request.requestId,
+        answer: { optionId: 'manual' } });
+      await waitUntil(() => lead.getHome()?.home.pending[0]?.request?.kind === 'input');
+      request = lead.getHome()!.home.pending[0]!.request!;
+    }
     lead.answerTaskRequest({ taskId: home.id, sessionId: home.primarySessionId, requestId: request.requestId,
       answer: manual ? { text: manual } : { optionId: request.options[0]!.id } });
     await sent;
@@ -94,7 +106,7 @@ test('首次目录与多候选必须本人选择，记住后唯一命中直发�
   assert.deepEqual(JSON.parse(await readFile(file,'utf8')).confirmedProjectPaths, ['/a/demo']);
   await confirm('修复 /new/app', ['/new/app']);
   await lead.sendHomeMessage({ text: '继续修复 /new/app' });
-  await confirm('新项目修复', [], '/manual/project');
+  await confirm('修复 demo', ['/a/demo','/b/demo','/c/demo'], '/manual/project');
   assert.deepEqual(starts, ['/a/demo','/new/app','/new/app','/manual/project']);
 });
 
@@ -128,10 +140,24 @@ test('全局语音只发送当轮原话、窗口、选文、网址、自动看�
     assert.ok(payload.includes(value), value);
   }
   assert.doesNotMatch(payload, /秘密偏好|历史秘密|模型改写/);
+  h.setRunHandler(async request => ({ text: JSON.stringify(await request.onPeerAction({
+    kind: 'external_session', externalAction: 'supplement',
+  })) }));
+  await coordinator.noteSummonTarget();
+  await home.sendHomeMessage({ surface: 'global_voice', text: '再看看登录',
+    target: { browserId: 'chrome', tabId: 1, title: 'demo', url: 'http://localhost:3100' } });
+  const supplement = JSON.stringify(turns[1]);
+  for (const value of ['再看看登录','Safari','登录失败','http://localhost:3100','data:image/png;base64,' + data])
+    assert.ok(supplement.includes(value), value);
+  assert.doesNotMatch(supplement, /evidence.md|别改接口/);
+  const rejected = await lead.sendHomeMessage({ text: '排队补充',
+    target: { browserId: 'chrome', tabId: 1, title: 'demo', url: 'http://localhost:3100' } });
+  assert.match(rejected.run.result!, /"receiptState":"failed"/);
+  assert.doesNotMatch(rejected.run.result!, /queued_next_turn/);
 });
 
 test('只读状态、原生跳转和补充沿用原会话，歧义不投递，补充重放不重复', async t => {
-  const { h, lead, turns, starts, opened } = await fixture(t, ['/work/demo','/work/other']);
+  const { h, lead, turns, starts, opened, finish } = await fixture(t, ['/work/demo','/work/other']);
   await lead.sendHomeMessage({ text: '修复 /work/demo' });
   await lead.sendHomeMessage({ text: '修复 /work/other' });
   await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick','codex'] });
@@ -152,8 +178,9 @@ test('只读状态、原生跳转和补充沿用原会话，歧义不投递，�
   assert.match(first.run.result!, /appended_current_turn/);
   assert.deepEqual((await lead.sendHomeMessage(input)).externalReceipts, first.externalReceipts);
   assert.equal(turns.length, 3);
-  assert.deepEqual(turns[2], { threadId: 'thread-1', expectedTurnId: 'turn-1',
+  assert.deepEqual(turns[2], { clientUserMessageId: JSON.parse(JSON.parse(first.run.result!)[0].text).dispatchId, threadId: 'thread-1', expectedTurnId: 'turn-1',
     input: [{ type: 'text', text: input.text, text_elements: [] }] });
+  await finish();
   await lead.sendHomeMessage({ text: '打开 demo' });
   assert.deepEqual(opened, ['codex://threads/thread-1']);
   assert.equal(starts.length, 2);
@@ -163,7 +190,7 @@ test('浏览器本地端口关联已确认项目，点名 Codex 覆盖内置优�
   const { h, lead, starts } = await fixture(t, ['/work/demo','/work/other']);
   await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick','codex'] });
   h.setRunHandler(async request => ({ text: JSON.stringify(await request.onPeerAction({
-    kind: 'dispatch_tasks', developerTool: 'codex', tasks: [{ title: '修复', prompt: '修复' }],
+    kind: 'dispatch_tasks', taskKind: 'development', tasks: [{ title: '修复', prompt: '修复' }],
   })) }));
   const sent = lead.sendHomeMessage({ text: '请 Codex 修复登录',
     target: { browserId: 'chrome', tabId: 2, title: '登录', url: 'http://localhost:3100/login' } });
@@ -201,4 +228,69 @@ test('普通 API 与窗口或监听端口冲突需消歧', async () => {
     assert.equal(result.selected, undefined);
     assert.deepEqual(result.candidates, ['/api','/shop']);
   }
+});
+
+test('没有目录线索时直接交办，使用原生返回目录且不登记为确认项目', { timeout: 5000 }, async t => {
+  const { h, lead, starts, file, turns, opened, finish } = await fixture(t, ['/work/shop']);
+  const text = '让 Codex 分析这段代码';
+  const reply = await lead.sendHomeMessage({ text });
+  assert.deepEqual(starts, [undefined]);
+  assert.equal(lead.getHome()!.home.pending.length, 0);
+  assert.partialDeepStrictEqual(JSON.parse(reply.run.result!), { projectPath: '/Users/native', receiptState: 'running' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).confirmedProjectPaths, ['/work/shop']);
+  const sessions = h.hostApp.app.externalSessions;
+  const [session] = await sessions.list();
+  assert.equal(session!.projectPath, '/Users/native');
+  await sessions.supplement({ externalSessionId: session!.externalSessionId, dispatchId: randomUUID(), homeRunId: randomUUID(), userRawText: '再解释一下' });
+  assert.partialDeepStrictEqual(turns[1], { threadId: 'thread-1', expectedTurnId: 'turn-1' });
+  await assert.rejects(sessions.openNative(session!.externalSessionId), /释放会话/);
+  await finish();
+  await sessions.openNative(session!.externalSessionId);
+  assert.deepEqual(opened, ['codex://threads/thread-1']);
+});
+
+test('本地网页指向另一项目时，不能把现场追加给唯一的旧会话', async t => {
+  const { h, lead, turns } = await fixture(t, []);
+  await lead.sendHomeMessage({ text: '先执行' });
+  h.setRunHandler(async request => ({ text: JSON.stringify(await request.onPeerAction({
+    kind: 'external_session', externalAction: 'supplement',
+  })) }));
+  const result = await lead.sendHomeMessage({ text: '帮我修复这个登录问题',
+    target: { browserId: 'chrome', tabId: 2, title: '登录', url: 'http://localhost:3100/login' } });
+  assert.equal(turns.length, 1);
+  assert.match(result.run.result!, /尚未投递/);
+});
+
+test('首次访问的监听目录只作为待确认候选', async () => {
+  const { resolveProject } = await import('../src/codex/project-resolver.ts');
+  assert.deepEqual(resolveProject('修登录', [], [], '', [], ['/work/demo']),
+    { selected: undefined, hasCandidates: true, candidates: ['/work/demo'] });
+});
+
+test('开发顺位由宿主按用户原话决定，模型改写不能点名或越过顺位', async t => {
+  const { h, lead, starts } = await fixture(t, ['/work/demo']);
+  h.setRunHandler(async r => {
+    if (!r.text.startsWith('交办：')) return { text: '完成' };
+    return { text: JSON.stringify(await r.onPeerAction({
+      kind: 'dispatch_tasks', taskKind: r.text.includes('整理笔记') ? 'general' : 'development',
+      tasks: [{ title: '修复', prompt: '让 Codex 执行' }],
+    })) };
+  });
+  await lead.sendHomeMessage({ text: '交办：修复登录' });
+  assert.equal(starts.length, 1);
+  for (const text of ['交办：请 Wick 修复登录', '交办：不要用 Codex，修复登录', '交办：不要把项目交给 Codex', '交办：整理笔记']) {
+    assert.match((await lead.sendHomeMessage({ text })).run.result!, /dispatch_tasks/);
+  }
+  await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick','codex'] });
+  for (const text of ['交办：修复登录', '交办：修复 Codex 的设置页面']) {
+    assert.match((await lead.sendHomeMessage({ text })).run.result!, /dispatch_tasks/);
+  }
+  assert.equal(starts.length, 1);
+  await lead.sendHomeMessage({ text: '交办：让 Codex 修复登录' });
+  assert.equal(starts.length, 2);
+});
+
+test('语音误识别的 Codex 别名仍选择 Codex', () => {
+ assert.equal(developerRequest('发给 code 修复登录'), 'codex');
+ assert.equal(developerRequest('让 Kodak 看一下页面'), 'codex');
 });

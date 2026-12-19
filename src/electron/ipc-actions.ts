@@ -679,11 +679,16 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return state;
   });
   const externalId = z.object({ externalSessionId: z.uuid() }).strict();
-  register('externalSessionsRespondApproval', z.object({ interventionKey: z.uuid(), approved: z.boolean() }).strict(),
-    input => dependencies.externalSessions!.respondApproval(input.interventionKey, input.approved));
+  register('externalSessionsRespondApproval', z.union([
+    z.strictObject({ interventionKey: z.uuid(), grant: z.enum(['session','persistent']) }),
+    z.strictObject({ interventionKey: z.uuid(), approved: z.boolean() }),
+    z.strictObject({ interventionKey: z.uuid(), answers: z.array(z.string().min(1)).nonempty() }),
+  ]), input => dependencies.externalSessions!.respondApproval(input.interventionKey, 'answers' in input ? input.answers : 'grant' in input ? input.grant : input.approved));
   register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
     input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));
   register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
+  register('externalSessionsRetry', externalId.extend({ dispatchId: z.uuid(), receiptState: z.enum(['unknown','failed']), withContext: z.literal(true).optional() }).strict(),
+    input => dependencies.externalSessions!.retry(input));
   register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));
   register('externalSessionsSetFollow', externalId.extend({ followState: z.enum(['following', 'stopped']) }).strict(),
     input => dependencies.externalSessions!.setFollow(input.externalSessionId, input.followState));

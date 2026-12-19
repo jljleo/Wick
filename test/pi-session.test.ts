@@ -51,6 +51,12 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
+test('Home 对新开发请求明确传递开发工具顺位，普通任务不外发', () => {
+  assert.match(HOME_SYSTEM_PROMPT, /开发任务.*dispatch_tasks.*taskKind=development/);
+  assert.match(HOME_SYSTEM_PROMPT, /非开发任务.*taskKind=general/);
+  assert.doesNotMatch(TASK_SYSTEM_PROMPT, /developerTool/);
+});
+
 test('Home 桌面提示词明确前台归属，不与后台 Task 角色冲突', () => {
   assert.match(HOME_SYSTEM_PROMPT, /桌面工具（仅 Home 前台）/);
   assert.doesNotMatch(HOME_SYSTEM_PROMPT, /桌面工具（仅后台任务）/);
@@ -169,7 +175,7 @@ test('Home 角色装配前台浏览器/桌面、只读网页与编排工具，�
         assert.match(serialized, /openedTab/);
         assert.match(serialized, /切勿跨轮复用旧 ref/);
         assert.doesNotMatch(serialized, /Browser Agent/);
-        return call('dispatch_tasks', { tasks: [{ title: '资料核对', prompt: '核对三个来源' }] });
+        return call('dispatch_tasks', { taskKind: 'general', tasks: [{ title: '资料核对', prompt: '核对三个来源' }] });
       },
       context => {
         systems.push(systemPromptOf(context));

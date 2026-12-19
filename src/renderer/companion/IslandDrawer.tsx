@@ -41,7 +41,7 @@ import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
 import { FileContextBar } from '../components/FileContextBar.tsx';
 import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
-import { HomeTaskRefCard, receiptLabel } from '../workbench/HomeTaskRefCard.tsx';
+import { HomeTaskRefCard, receiptLabel, RetryDispatch } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -376,6 +376,7 @@ export function IslandDrawer({
     if (index < 0) return;
     const nextDraft = voiceDrafts[index]!;
     const draftTarget = nextDraft.target;
+    if (draftTarget.kind === 'codex_answer') return;
     if (draftTarget.kind === 'home') {
       setDestination(HOME_VALUE);
     } else if (draftTarget.kind === 'new_task') {
@@ -1045,7 +1046,9 @@ export function IslandDrawer({
               <article className="island-task-card" key={item.dispatchId}>
                 <strong className="break-all">{item.executor} · {item.projectPath}</strong>
                 <p className="whitespace-pre-wrap break-all">{item.userRawText}</p>
-                <span>{receiptLabel(item)}</span>
+                <span>{item.receiptState === 'failed' ? '投递失败' : receiptLabel(item)}</span>
+                {(item.receiptState === 'unknown' || item.receiptState === 'failed') &&
+                  <RetryDispatch key={item.dispatchId+String(item.withContext)} {...item} />}
               </article>
             ))}
             {(!receipts.length || tasks.length > 0) && <IslandTaskList

@@ -61,7 +61,7 @@ test('Stage B 跨能力全链路：Home 文档 Context → Task 技能/授权/�
       }) as { data?: { content?: string } };
       homeReads.push(read.data?.content ?? '');
       await turn.onPeerAction({
-        kind: 'dispatch_tasks',
+        kind: 'dispatch_tasks', taskKind: 'general',
         tasks: [{ title: '整理项目简报', prompt: '加载 project-notes 技能并整理附带的简报。' }],
       });
       return { text: '已派发后台任务。' };

@@ -50,11 +50,17 @@ export class ExternalSessionRecords {
     const sessions = this.#db.prepare(sessionQuery+' ORDER BY rowid').all() as Omit<ExternalSession, 'dispatches'>[];
     const all = new Map<string, ExternalSession>();
     for (const session of sessions) all.set(session.externalSessionId, { ...session, dispatches: [] });
+    const latest = new Map<string, ExternalDispatch>();
     for (const { snapshot, ...d } of this.#db.prepare(dispatchColumns+', verification_json AS snapshot FROM external_dispatches ORDER BY rowid')
       .all() as unknown as (ExternalDispatch & { snapshot: string | null })[]) {
       if (snapshot !== null) {
         try { d.verification = verificationSchema.parse(JSON.parse(snapshot)); }
         catch { continue; } // dispatch(id) still reserves the idempotency key.
+      }
+      if (d.kind !== 'evidence_followup') {
+        const prior = latest.get(d.homeRunId);
+        if (prior && !prior.externalTurnId) prior.superseded = true;
+        latest.set(d.homeRunId, d);
       }
       all.get(d.externalSessionId)!.dispatches.push(d);
     }
@@ -65,6 +71,13 @@ export class ExternalSessionRecords {
     const row = this.#db.prepare(sessionQuery+' WHERE id=?').get(id);
     if (!row) throw new UserError('未找到外部会话。', 404);
     return row as Omit<ExternalSession, 'dispatches'>;
+  }
+
+  latestDelivery(sessionId: string, homeRunId?: string) {
+    const row = this.#db.prepare(`SELECT id FROM external_dispatches WHERE kind!='evidence_followup'
+      AND ${homeRunId ? 'home_run_id' : 'external_session_id'}=? ORDER BY rowid DESC LIMIT 1`)
+      .get(homeRunId ?? sessionId);
+    return row?.id;
   }
 
   dispatch(id: string) {
@@ -91,7 +104,7 @@ export class ExternalSessionRecords {
       this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,delivery_mode=?,external_turn_id=?,updated_at=? WHERE id=?`)
         .run(state,mode,turn,now,id);
       const d = this.dispatch(id)!;
-      if (turn && state === 'running') this.#db.prepare(`UPDATE external_sessions SET
+      if (turn && state === 'running' && mode !== 'appended_current_turn') this.#db.prepare(`UPDATE external_sessions SET
         last_known_status='running',active_turn_id=?,updated_at=? WHERE id=?`).run(turn,now,d.externalSessionId);
       return d;
     });

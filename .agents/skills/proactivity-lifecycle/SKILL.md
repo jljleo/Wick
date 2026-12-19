@@ -9,7 +9,7 @@ Checks every interleaving of Wick's **one-off Commitment gate** (`ProactivityMod
 
 ## Covered code & sync commit
 
-- **Sync commit:** `0382b6f` (second review fixes; gate semantics re-confirmed green). If any covered file changes after this SHA, move the sync commit forward only after confirming the model still describes the code's exact atomic steps.
+- **Sync commit:** `d68c496` (mute and expiry checked before unreadable evidence). If any covered file changes after this SHA, move the sync commit forward only after confirming the model still describes the code's exact atomic steps.
 - **Covered files & functions:**
   - `src/core/proactivity-module.ts`: `evaluateTrigger` (enabled/suspended/sweep gates, `CommitmentDue` dispatch), `#commitmentDue` (mute, expiry, unreadable evidence, daily cap, `#recordAttempt`, `completeJson`, post-await re-read guard, verdict writes, offer insert, `offered` transition)
   - `src/storage/proactivity-store.ts`: `cancelCommitment`, `updateCommitmentStatus`, `insertOffer`, `listDueCommitments`, `listActiveOffers`
@@ -21,7 +21,7 @@ Checks every interleaving of Wick's **one-off Commitment gate** (`ProactivityMod
 Before trusting a pass, check whether any covered file changed since the sync commit:
 
 ```sh
-git diff 0382b6f -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
+git diff d68c496 -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
   src/electron/proactivity-scheduler.ts src/electron/host-app.ts \
   src/electron/power-adapter.ts src/core/proactivity-evidence.ts
 ```
@@ -38,7 +38,7 @@ git diff 0382b6f -- src/core/proactivity-module.ts src/storage/proactivity-store
 | `OffersOnlyForOffered` | An active Offer always belongs to a commitment in `offered`. | UI/sweep sees an offer with no owning commitment, breaking invalidation and cancellation. |
 | `NoDeadlock` | Every reachable state has a valid next step (structural). | The scheduler/module wedges and stops evaluating. |
 
-**Current status (2026-12-15):** TLC checked 302 states and 1,136 steps; all seven invariants held. The chart draws 12 states / 31 arrows. Re-run after any covered-file change.
+**Current status (2026-12-19):** TLC checked 290 states and 1,091 steps; all seven invariants held. The chart draws 12 states / 31 arrows. Re-run after any covered-file change.
 
 ## Proven able to fail
 
@@ -69,7 +69,7 @@ Always direct `/statechart` output to a scratch directory outside the repo so ch
 | `MutedDrop` | `#commitmentDue` mute check, before `completeJson` |
 | `CapDrop` | `#atDailyCap` → `daily_cap`, before `completeJson` |
 | `StaleDrop` | a queued/evaluated row that is no longer `pending` → `deduplicated` |
-| `Unreadable` | `!trigger.evidence.readable` → `unverifiable`, no model call, no budget spend |
+| `Unreadable` | `after mute and expiry checks, !trigger.evidence.readable` → `unverifiable`, no model call, no budget spend |
 | `StartGate` | `#recordAttempt()` then `await model.completeJson(..., usageTag: 'proactivity:gate')` |
 | `GateResolved` / `GateOffers` / `GateUnverifiable` | post-await verdict writes; only while `status == pending` and `updatedAt` unchanged |
 | `GateStale` | the post-await re-read finds a changed/cancelled row → `aborted`, no write |
@@ -96,6 +96,6 @@ Always direct `/statechart` output to a scratch directory outside the repo so ch
 
 ## Scope, bounds & known exclusions
 
-- **Bounds:** one representative `Commitment` (`Commitments = {"c1"}`; the model asserts this), `MaxCap = 1`, one in-flight gate slot, one offer set, one mute boolean. 302 states, 1,136 steps; a few seconds. Adding a second commitment requires generalizing the `status1`/`SetStatus` encoding first.
+- **Bounds:** one representative `Commitment` (`Commitments = {"c1"}`; the model asserts this), `MaxCap = 1`, one in-flight gate slot, one offer set, one mute boolean. 290 states, 1,091 steps; a few seconds. Adding a second commitment requires generalizing the `status1`/`SetStatus` encoding first.
 - **Not covered by this model:** deterministic `TaskSettled` offers, `ExternalFacts`, dedup/cooldown/`dismissOnce`/`ignore`/`accept`/`refine` offer responses, daily-cap rollover across UTC days, mute time math (24h expiry vs. revocation is a boolean here), SQLite transaction isolation / foreign-key checks / crash-durability, evidence file reads and MCP trust/poll paths, real macOS `powerMonitor` delivery, `ProactivityScheduler` external-source polling, and the island projector/UI.
 - **Covered by tests, not this model:** `test/proactivity-module.test.ts`, `test/proactivity-scheduler.test.ts`, `test/proactivity-host-ipc.test.ts`, `test/proactivity-mcp-source.test.ts`, and `test/stage-c-integration.test.ts`.

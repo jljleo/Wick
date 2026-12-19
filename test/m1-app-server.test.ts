@@ -40,8 +40,9 @@ let creating = false;
 lines.on('line', line => {
   const { id, method, params, result } = JSON.parse(line);
   if (id == null) return;
-  if (!method) return decisions.set(id, result);
+  if (!method) return decisions.set(id, result ?? JSON.parse(line).error);
   if (method === 'thread/start') {
+    if (!('cwd' in params)) return console.log(JSON.stringify({ id, result: { params } }));
     if (params.cwd === '/missing') return console.log(JSON.stringify({ id, error: { message: 'missing project' } }));
     require('node:fs').appendFileSync(process.env.CONFIG, '|' + params.cwd);
     if (creating) return console.log(JSON.stringify({ id, error: { message: 'overlapping thread/start' } }));
@@ -57,6 +58,11 @@ lines.on('line', line => {
   const rpc = connectAppServer({ PATH: root, CONFIG: config }, () => {}, () => {});
   t.after(() => rpc.close());
   await assert.rejects(rpc.startSession('/missing'), /missing project/);
+  assert.deepEqual(await rpc.startSession(), { params: {} });
+  rpc.rejectRequest('unsupported');
+  assert.deepEqual(await rpc.sendTurn({threadId:'unsupported',input:[]}), {
+    threadId:'unsupported',decision:{code:-32601,message:'Unsupported Codex server request'},
+  });
   const starts = await Promise.all(paths.map(path => rpc.startSession(path)));
   assert.deepEqual(starts, paths.map(cwd => ({ pid: (starts[0] as { pid: number }).pid, params: { cwd } })));
   for (const [index, threadId] of paths.entries()) {

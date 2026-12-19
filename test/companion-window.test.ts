@@ -12,7 +12,7 @@ import { WINDOW_STATE_FILE, type CompanionEvent, type CompanionWindowState, type
 const electronPath = createRequire(import.meta.url)('electron') as string;
 const rootDir = fileURLToPath(new URL('../', import.meta.url));
 
-test('真实 Electron 启动双窗口、状态切换及私有状态持久化', { timeout: 60000 }, async () => {
+test('真实 Electron 启动双窗口、状态切换及私有状态持久化', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'walla-electron-companion-'));
   const profile = join(dir, 'profile');
   const data = join(profile, 'data');
@@ -40,6 +40,10 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     for (const page of pages) assert.equal(await page.evaluate(() => window.wick.initialTheme), 'light');
     const page = pages.find(item => item.url().endsWith('?window=companion')); assert.ok(page);
     const main = pages.find(item => item.url().endsWith('?window=main')); assert.ok(main);
+    const waitForDrawerClosed = () => t.waitFor(async () => {
+      const state = await page.evaluate(() => window.wick.getCompanionState());
+      assert.equal(state.drawerOpen, false, '灵动岛抽屉未关闭');
+    }, { timeout: 5000 });
     await main.waitForFunction(() => document.readyState === 'complete');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.isVisible()), true);
     await page.waitForFunction(() => Boolean(window.wick?.getCompanionState));
@@ -192,7 +196,11 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
     });
-    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
+    await t.waitFor(async () => {
+      const focused = await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.webContents.getURL());
+      assert.ok(focused?.endsWith('?window=main'), '主窗口未获得系统焦点，请确认桌面已解锁');
+    }, { timeout: 5000 });
+    await waitForDrawerClosed();
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
     // 主进程关闭抽屉后，渲染层仍可能在收起动画中。
@@ -256,7 +264,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     assert.equal(await page.locator('button:has-text("去连接")').count(), 0, '上下文入口不得再引导手动连接网页');
     await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
+    await waitForDrawerClosed();
     await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
     await page.locator('button:has-text("回到对话派单")').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-testid="companion-command-input"]').count(), 0, '任务标签页不得继续占用底部聊天输入框');
@@ -264,7 +272,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await page.locator('[data-testid="companion-command-input"]').waitFor({ state: 'visible' });
     await page.locator('[data-testid="companion-command-input"]').focus();
     await page.keyboard.press('Escape');
-    await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
+    await waitForDrawerClosed();
     await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
     const commandInput = page.locator('[data-testid="companion-command-input"]');
     await commandInput.fill('保留草稿');

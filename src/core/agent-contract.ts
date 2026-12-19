@@ -30,7 +30,7 @@ export const promptImageSchema = z.object({
 });
 export type PromptImage = z.infer<typeof promptImageSchema>;
 
-export const developerToolSchema = z.enum(['auto', 'wick', 'codex']);
+export const dispatchKindSchema = z.enum(['general', 'development']);
 export const externalActionInput = z.object({
   externalAction: z.enum(['status', 'open', 'supplement']), externalSessionId: z.uuid().optional(),
 }).strict();
@@ -40,7 +40,7 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user_input'), request: userRequestSchema }).strict(),
   // Capability payloads are validated by their own adapter at the host boundary.
   z.object({ kind: z.literal('capability'), capability: z.string().min(1).max(80), action: z.unknown() }).strict(),
-  z.object({ kind: z.literal('dispatch_tasks'), developerTool: developerToolSchema.optional(), tasks: z.array(z.object({
+  z.object({ kind: z.literal('dispatch_tasks'), taskKind: dispatchKindSchema, tasks: z.array(z.object({
     title: z.string().trim().min(1).max(160), prompt: z.string().trim().min(1).max(20000),
   }).strict()).min(1).max(8) }).strict(),
   z.object({ kind: z.literal('continue_task'), taskId: z.uuid(),

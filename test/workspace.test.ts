@@ -3309,7 +3309,7 @@ test('Stage B：Home 只读附带本地文件并原样透传给后台 Task，越
         kind: 'capability', capability: 'local_files', action: { name: 'fs_write', path: join(repo, 'new.txt'), content: 'x' },
       }), /只读|无权/);
       await turn.onPeerAction({
-        kind: 'dispatch_tasks', tasks: [{ title: '整理笔记', prompt: '整理附带的笔记并给出摘要。' }],
+        kind: 'dispatch_tasks', taskKind: 'general', tasks: [{ title: '整理笔记', prompt: '整理附带的笔记并给出摘要。' }],
       });
       return { text: '已派发后台任务。' };
     }

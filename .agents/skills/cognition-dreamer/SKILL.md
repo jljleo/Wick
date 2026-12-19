@@ -9,7 +9,7 @@ Checks every interleaving of Wick's **Memory** write path (`applyUserAction`), a
 
 ## Covered code & sync commit
 
-- **Sync commit:** `e96848a` (Stage A cognition commit; re-verify if any covered file changed since this SHA)
+- **Sync commit:** `d68c496` (scheduler cleanup and naming changes reviewed; re-verify if any covered file changed since this SHA)
 - **Covered files & functions:**
   - `src/core/cognition-module.ts`: `applyUserAction` (`remember`, `correct`, `retract`), `consolidate`, `#commit`, `#recordFailure`
   - `src/storage/cognition-store.ts`: `upsertMemory`, `markMemoryRetractedWithTombstone`, `findTombstone`, `deleteTombstones`
@@ -29,7 +29,7 @@ Before trusting a pass, check whether any covered file changed since the sync co
 | `DailyBudgetResetsAcrossDays` | Rolling into a new UTC day resets both `dreamsToday` and `failedAttemptsToday`. | Prior-day failures or runs leak into today's quota and silently block automatic Dreamer runs. |
 | `NoDeadlock` | Every reachable non-terminal state has a valid next step. | The scheduler or module gets stuck and stops consolidating. |
 
-**Current status (2026-12-13):** TLC checked 3,214 states and all six invariants held. The first run of this model caught the disabled in-flight commit and cross-day quota carryover; both are now fixed in code and guarded by unit tests. Re-run after any covered-file change.
+**Current status (2026-12-19):** TLC checked 3,214 states and all six invariants held. The first run of this model caught the disabled in-flight commit and cross-day quota carryover; both are now fixed in code and guarded by unit tests. Re-run after any covered-file change.
 
 ## How to run
 

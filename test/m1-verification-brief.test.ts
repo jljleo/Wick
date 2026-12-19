@@ -47,7 +47,7 @@ async function fixture(profile?: string, diff = true, dropOnFork = false) {
           }
           return { thread: { id: 'parent', turns: [] } };
         },
-        respondApproval() {}, async close() {},
+        rejectRequest() {}, respondApproval() {}, async close() {},
       };
     },
   }), profile);

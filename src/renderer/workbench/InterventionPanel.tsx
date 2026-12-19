@@ -1,6 +1,6 @@
+import { VoiceInputButton, appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import type { IslandApprovalCard } from '../../electron/island-projector.ts';
-import { useNativeSession } from './HomeTaskRefCard.tsx';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import { AlertCircle, Check, ShieldCheck, X } from 'reicon-react';
 import type { UserAnswer, UserRequest } from '../../storage/domain.ts';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
@@ -483,42 +483,94 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
   );
 }
 
-export function ExternalIntervention({ card, island = false }: {
+export function ExternalIntervention({ card, island = false, draft, saveDraft }: {
+  draft?: string[];
+  saveDraft?: Dispatch<SetStateAction<Record<string,string[]>>>;
   card: IslandApprovalCard;
   island?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const native = useNativeSession(card.taskId);
-  async function act(approved?: boolean) {
+  const [grant, setGrant] = useState<'session' | 'persistent'>();
+  const [answers, setAnswers] = useState<string[]>(() => draft ?? card.questions?.map(() => '') ?? []);
+  useEffect(() => {
+    if (!answers.length) return;
+    saveDraft?.(previous => ({ ...previous, [card.interventionKey]: answers }));
+  }, [answers, card.interventionKey, saveDraft]);
+  const drafts = useAppStore(state => state.voiceDrafts);
+  const consume = useAppStore(state => state.consumeVoiceDraft);
+  useEffect(() => {
+    if (!card.questions || !drafts.length) return;
+    const draft = consume(d => d.target.kind === 'codex_answer' && d.target.interventionKey === card.interventionKey);
+    if (draft?.target.kind !== 'codex_answer') return;
+    const index = draft.target.index;
+    setAnswers(previous => previous.map((text, i) => i === index ? appendVoiceTranscript(text, draft.text) : text));
+  }, [drafts, consume, card.questions, card.interventionKey]);
+
+  function answer(index: number, value: string) {
+    setAnswers(previous => previous.map((text, i) => i === index ? value : text));
+  }
+
+  async function act(decision: boolean | 'submit' | 'session' | 'persistent') {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      if (approved === undefined) {
-        await native.open();
-      } else {
-        await getDesktopApi().externalSessionsRespondApproval({ interventionKey: card.interventionKey, approved });
-      }
+      const interventionKey = card.interventionKey;
+      await getDesktopApi().externalSessionsRespondApproval(decision === 'submit'
+        ? { interventionKey, answers } : typeof decision === 'boolean' ? { interventionKey, approved: decision } : { interventionKey, grant:decision });
     } catch (caught) { setError(formatUiError(caught).message); }
     finally { setBusy(false); }
   }
-  const action = (label: string, approved?: boolean) => island ? (
-    <button type="button" disabled={busy} className={approved === false ? 'island-button' : 'island-button is-primary'}
-      onClick={() => void act(approved)}>{label}</button>
-  ) : (
-    <Button type="button" disabled={busy} size="xs" variant={approved === false ? 'ghost' : 'primary'}
-      onClick={() => void act(approved)}>{label}</Button>
+
+  const actions = island ? 'island-card-actions' : 'flex flex-wrap gap-2';
+  const action = (label: string, click: () => void, primary = false, disabled = false) => (
+    <Button type="button" size="xs" disabled={busy || disabled} variant={primary ? 'primary' : 'ghost'}
+      className={island ? (primary ? 'island-button is-primary' : 'island-button') : undefined}
+      onClick={click}>{label}</Button>
   );
   return (
     <div className={island ? 'space-y-2' : 'space-y-2 border-b border-[var(--border-subtle)] py-3 text-[14px]'}>
       {!island && <strong>{card.title}</strong>}
       <p className="whitespace-pre-wrap break-all">{card.summary}</p>
-      <div className={island ? 'island-card-actions' : 'flex gap-2'}>
-        {card.external === 'open' ? action('打开原会话') : <>{action('拒绝', false)}{action('批准本次', true)}</>}
+      {card.questions?.map((q, index) => (
+        <fieldset key={q.id} disabled={busy} className="min-w-0 space-y-1">
+          <legend className="break-words font-medium">{q.question}</legend>
+          {q.options?.map(option => (
+            <label key={option.label} className="flex items-start gap-2 py-1">
+              <input type="radio" name={card.interventionKey+'-'+index} className="mt-1"
+                checked={answers[index] === option.label} onChange={() => answer(index, option.label)} />
+              <span className="min-w-0 break-words">{option.label}
+                {option.description && <span className="block text-[12px] opacity-80">{option.description}</span>}
+              </span>
+            </label>
+          ))}
+          {(q.isOther || !q.options?.length) && <div className="flex items-center gap-1">
+            <Textarea rows={2} aria-label={q.question}
+            placeholder={q.options?.length ? '其他回答' : '输入回答'}
+            value={q.options?.some(o => o.label === answers[index]) ? '' : answers[index]}
+            onChange={event => answer(index, event.target.value)} />
+            <VoiceInputButton disabled={busy} target={{ kind:'codex_answer', interventionKey:card.interventionKey, index }} />
+          </div>}
+        </fieldset>
+      ))}
+      {grant && <p className="whitespace-pre-wrap break-all" role="status">
+        {grant === 'session' ? card.sessionGrant : card.persistentGrant}
+      </p>}
+      <div className={actions}>
+        {grant ? <>
+          {action('返回', () => setGrant(undefined))}
+          {action(grant === 'session' ? '确认本次会话允许' : '确认始终允许', () => void act(grant), true)}
+        </> : card.external === 'input' ? action('提交回答', () => void act('submit'), true, answers.some(a => !a.trim())) :
+          card.external === 'approval' ? <>
+            {action('拒绝', () => void act(false))}
+            {card.persistentGrant && action('始终允许…', () => setGrant('persistent'))}
+            {card.sessionGrant && action('本次会话允许…', () => setGrant('session'))}
+            {action('批准本次', () => void act(true), true)}
+          </> :
+          card.canDecline && action('拒绝本次请求', () => void act(false))}
       </div>
       {error && <p role="alert">{error}</p>}
-      {native.fallback}
     </div>
   );
 }

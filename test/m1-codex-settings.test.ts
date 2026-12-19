@@ -50,26 +50,25 @@ test('Main 新开发交办按顺位回退，点名不可用或撤销时不改派
   lead.ensureHome();
   const receipts: unknown[] = [];
   h.setRunHandler(async request => {
-    if (request.text.includes('交办测试')) {
-      const dispatch = (developerTool?: 'auto' | 'codex') => request.onPeerAction({
-        kind: 'dispatch_tasks', ...(developerTool ? { developerTool } : {}),
-        tasks: [{ title: '后台任务', prompt: '执行' }],
-      });
-      receipts.push(await dispatch());
-      await h.value('externalAgentsUpdateSettings', enabled);
-      receipts.push(await dispatch('auto'), await dispatch('codex'));
-      loggedIn = true;
-      receipts.push(await dispatch('auto'));
-      await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick', 'codex'] });
-      const before = probes;
-      receipts.push(await dispatch('auto'));
-      assert.equal(probes, before, '首选 Wick 时不调用外部 CLI');
-      await h.value('externalAgentsUpdateSettings', { codex: { enabled: false } });
-      receipts.push(await dispatch('codex'));
-    }
+    if (request.text.includes('交办测试')) receipts.push(await request.onPeerAction({
+      kind: 'dispatch_tasks', taskKind: request.text.includes('普通') ? 'general' : 'development',
+      tasks: [{ title: '后台任务', prompt: '执行' }],
+    }));
     return { text: '完成' };
   });
-  await lead.sendHomeMessage({ text: '交办测试' });
+  const dispatch = (text = '交办测试') => lead.sendHomeMessage({ text });
+  await dispatch('普通交办测试');
+  await h.value('externalAgentsUpdateSettings', enabled);
+  await dispatch();
+  await dispatch('请 Codex 交办测试');
+  loggedIn = true;
+  await dispatch();
+  await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick', 'codex'] });
+  const before = probes;
+  await dispatch();
+  assert.equal(probes, before, '首选 Wick 时不调用外部 CLI');
+  await h.value('externalAgentsUpdateSettings', { codex: { enabled: false } });
+  await dispatch('请 Codex 交办测试');
   await waitUntil(() => receipts.length === 6, '取得交办回执');
   assert.partialDeepStrictEqual(receipts[1], { notice: '首选 Codex 当前不可用，已按顺位改由 Wick 内置处理' });
   assert.match(JSON.stringify(receipts[2]), /未登录.*Wick 内置/);

@@ -34,14 +34,14 @@ async function fixture() {
         },
         startSession(cwd) { return this.request('thread/start', { cwd }); },
         sendTurn(params) { return this.request(params.expectedTurnId ? 'turn/steer' : 'turn/start', params); },
-        respondApproval() {},
+        rejectRequest() {}, respondApproval() {},
         async close() { state.closed++; },
       };
     },
     async openDesktop(url: string) { calls.push(url); if (state.desktopFailed) throw new Error(); },
     async openTerminal(command: string) { calls.push(command); if (state.denied) throw new Error('denied'); },
   }));
-  return { ...h, calls, state, sessions: h.hostApp.app.externalSessions,
+  return { ...h, calls, state, emit: (message: unknown) => event(message), sessions: h.hostApp.app.externalSessions,
     finish: () => event({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } }) };
 }
 
@@ -105,6 +105,10 @@ test('打开原会话按桌面、终端、手动命令回退，保留跟进', as
   await h.value('externalAgentsUpdateSettings', enabled);
   const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
   const open = () => h.value('externalSessionsOpenNative', { externalSessionId });
+  assert.partialDeepStrictEqual(await h.call('externalSessionsOpenNative', { externalSessionId }), {error:{code:'WICK_409'}});
+  assert.deepEqual(h.calls, ['thread/start', 'turn/start']);
+  h.finish();
+  await waitUntil(() => h.calls.includes('thread/unsubscribe'));
   assert.deepEqual(await open(), { target: 'desktop' });
   assert.equal(h.calls.at(-1), 'codex://threads/thread-1');
   h.state.desktopFailed = true;
@@ -143,6 +147,11 @@ test('已确认的投递失败与未确认回执分开记录', async t => {
   const receipt = await h.sessions.supplement({ externalSessionId, ...request() });
   assert.equal(receipt.receiptState, 'failed');
   assert.equal(receipt.externalTurnId, null);
+  h.state.steer = 'ok';
+  const retry = { externalSessionId, dispatchId: receipt.dispatchId, receiptState: 'failed' };
+  assert.equal(await h.value('externalSessionsRetry', retry), 'running');
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+  assert.equal(h.calls.filter(m => m === 'turn/steer').length, 2);
 });
 
 test('空闲释放订阅，再次补充续接原线程，不另建会话', async t => {
@@ -173,4 +182,53 @@ test('损坏快照逐行跳过，保留投递幂等键，非法写入失败', as
   assert.deepEqual(records.list()[0]!.dispatches.map(d => d.dispatchId), ['old']);
   assert.equal(records.dispatch('bad')?.receiptState, 'unknown');
   assert.throws(() => records.updateVerification('old', {} as never));
+});
+
+test('未指定目录且原生响应缺少工作目录时，不猜测路径或发送用户内容', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  await assert.rejects(h.sessions.start({ ...request(), title: '分析' }), /未返回有效工作目录/);
+  assert.deepEqual(h.calls, ['thread/start']);
+  assert.deepEqual(await h.sessions.list(), []);
+});
+
+test('阻塞请求不能通过旧交接入口中断任务，正常结束后照常投递排队补充', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'unsupported';
+  await h.sessions.supplement({ externalSessionId, ...request() });
+  h.emit({method:'item/fileChange/requestApproval',id:1,params:{threadId:'thread-1',turnId:'turn-1',itemId:'i'}});
+  await waitUntil(() => h.sessions.pending().length === 1);
+  const interventionKey = h.sessions.pending()[0]!.interventionKey;
+  for (const key of [randomUUID(),interventionKey]) {
+    assert.partialDeepStrictEqual(await h.call('externalSessionsOpenNative',{externalSessionId,interventionKey:key}),{error:{code:'INVALID_INPUT'}});
+  }
+  await h.sessions.respondApproval(interventionKey,false);
+  assert.deepEqual(h.sessions.pending(),[]);
+  assert.equal(h.calls.includes('turn/interrupt'),false);
+  assert.equal(h.calls.some(m=>m.startsWith('codex://')),false);
+  assert.equal((await h.sessions.list())[0]!.dispatches[1]!.receiptState,'queued');
+  h.finish();
+  await waitUntil(() => h.calls.filter(m => m==='turn/start').length===2);
+  assert.equal((await h.sessions.list())[0]!.activeTurnId,'turn-2');
+  await assert.rejects(h.sessions.openNative(externalSessionId));
+});
+
+test('等待状态没有请求 ID 时只显示状态，迟到终态不会自动打开', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.emit({method:'thread/status/changed',params:{threadId:'thread-1',status:{type:'active',activeFlags:['waitingOnApproval']}}});
+  await waitUntil(() => h.sessions.pending().length === 1);
+  await assert.rejects(h.sessions.respondApproval(h.sessions.pending()[0]!.interventionKey,true));
+  await assert.rejects(h.sessions.openNative(externalSessionId));
+  h.finish();
+  await waitUntil(() => h.calls.includes('thread/unsubscribe'));
+  assert.equal(h.calls.some(m=>m.startsWith('codex://')),false);
+  assert.equal(h.calls.includes('turn/interrupt'),false);
+  assert.equal((await h.sessions.list())[0]!.canOpenNative,true);
 });

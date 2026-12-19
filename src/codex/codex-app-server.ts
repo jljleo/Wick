@@ -63,11 +63,12 @@ export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknow
     async request(method, params) { await ready; return call(method, params); },
     startSession(cwd) {
       // Concurrent thread/start calls can overwrite each other's native trust updates.
-      const next = starting.then(() => this.request('thread/start', { cwd }));
+      const next = starting.then(() => this.request('thread/start', cwd === undefined ? {} : { cwd }));
       starting = next.then(() => {}, () => {});
       return next;
     },
     sendTurn(params) { return this.request(params.expectedTurnId ? 'turn/steer' : 'turn/start', params); },
+    rejectRequest(id) { send({ id, error: { code: -32601, message: 'Unsupported Codex server request' } }); },
     respondApproval(id, result) { send({ id, result }); },
     async close() { disconnect(); },
   };

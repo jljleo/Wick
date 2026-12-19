@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { access, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, rename, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -25,7 +25,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === '--preset' && next && ['workbench', 'settings', 'onboarding', 'cognition', 'all'].includes(next)) {
+    if (arg === '--preset' && next && ['workbench', 'settings', 'onboarding', 'cognition', 'codex', 'all'].includes(next)) {
       opts.preset = next;
       i++;
     } else if (arg === '--size' && next && /^\d+x\d+$/.test(next)) {
@@ -365,6 +365,33 @@ store.agents.event(longTask.session.id, stageBRun.id, {
 });
 store.agents.finishTurn(longTask.session.id, stageBRun.id, 'succeeded', '本地文件与授权证据已生成。', null);
 
+const retryText = '修复登录按钮，保留原接口';
+if (opts.preset === 'codex') {
+  const ongoing = randomUUID();
+  store.externalSessions.register(ongoing, 'smoke-ongoing', '/projects/docs', '说明文档');
+  for (const queued of [false, true]) {
+    const dispatchId = randomUUID();
+    store.externalSessions.record({
+      dispatchId, externalSessionId: ongoing, homeRunId: randomUUID(), kind: 'supplement',
+      userRawText: queued ? '补充示例' : '保留小标题',
+      deliveryMode: queued ? 'queued_next_turn' : 'appended_current_turn',
+      receiptState: queued ? 'queued' : 'running', externalTurnId: queued ? null : 'current',
+      createdAt: new Date().toISOString(),
+    });
+    if (!queued) store.externalSessions.receipt(dispatchId, 'running', 'appended_current_turn', 'current');
+  }
+  const externalSessionId = randomUUID();
+  store.externalSessions.register(externalSessionId, 'smoke-thread', '/projects/shop', '登录改进');
+  store.externalSessions.record({
+    dispatchId: randomUUID(), externalSessionId, homeRunId: randomUUID(), kind: 'initial',
+    userRawText: retryText, deliveryMode: 'started', receiptState: 'unknown', externalTurnId: null,
+    createdAt: new Date().toISOString(),
+  });
+  await writeFile(join(dataDir, 'external-agents.json'), JSON.stringify({
+    codex: { enabled: true, consentAcceptedAt: new Date().toISOString() },
+    developerToolOrder: ['wick', 'codex'], confirmedProjectPaths: ['/projects/shop'],
+  }));
+}
 store.close();
 if (opts.preset === 'onboarding') {
   const database = join(dataDir, TASK_DATABASE);
@@ -391,6 +418,28 @@ await cp(join(rootDir, 'dist'), join(appDir, 'dist'), { recursive: true });
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([k, v]) => k !== 'ELECTRON_RUN_AS_NODE' && typeof v === 'string'),
 );
+// Never probe a real account or launch an installed CLI from a smoke profile.
+const codexFixture = `#!${process.execPath}
+const fs = require('node:fs');
+if (process.argv[2] !== 'app-server') process.exit(1);
+const input = require('node:readline').createInterface({ input:process.stdin });
+const send = message => console.log(JSON.stringify(message));
+const seen = new Set();
+const watcher = fs.watch(__dirname, (_, file) => {
+  if (!file?.startsWith('request-') || seen.has(file)) return;
+  const request = JSON.parse(fs.readFileSync(__dirname+'/'+file,'utf8'));
+  seen.add(file);
+  send(request);
+});
+input.on('close', () => watcher.close());
+input.on('line', line => {
+  const {method,id,params,result} = JSON.parse(line);
+  if (id == null) return;
+  if (!method) return fs.writeFileSync(__dirname+'/reply-'+id,JSON.stringify(result));
+  send({id,result:method === 'thread/read' ? {thread:{id:params.threadId,turns:[]}} : {}});
+});`;
+await writeFile(join(workRoot, 'codex'), opts.preset === 'codex' ? codexFixture : '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+env.PATH = workRoot + ':' + env.PATH;
 env.WICK_USER_DATA_DIR = profile;
 // 确定性假采集：避免烟测触发 macOS 麦克风 TCC 弹窗。
 env.WICK_VOICE_SMOKE_MOCK = '1';
@@ -513,12 +562,12 @@ try {
     stageCStore.proactivity.insertOffer({
       id: mergedOfferId, sourceKind: 'task_settled', dedupKey: 'smoke:task-delivery-offer',
       evidenceFingerprint: 'smoke:delivery-fp', category: 'task_settled', taskId: deliveryTask.task.id,
-      title: '登录材料仍不一致', reason: '需求写密码，设计稿写验证码。',
+      title: '继续核对登录流程', reason: '登录方式会影响表单和测试用例。',
       actions: [
         { id: 'open', label: '查看任务', kind: 'open_workbench', taskId: deliveryTask.task.id },
         { id: 'ask', label: '继续核对', kind: 'dispatch_task', taskId: deliveryTask.task.id, prompt: '继续核对登录材料' },
       ],
-      preview: '需求写密码，设计稿写验证码',
+      preview: '可整理两种方案的差异，列出待确认项。',
       invalidation: { expiresAt, boundTaskId: deliveryTask.task.id, boundRunId: run.id },
       status: 'active', expiresAt, surfacedAt: at, respondedAt: null, createdAt: at,
     });
@@ -548,6 +597,170 @@ try {
       assert.equal(await companion.getByRole('button', { name }).count(), 0, `灵动岛不得再出现手动选择器：${name}`);
     }
 
+    if (opts.preset === 'codex') {
+      const checkRetry = async (page, surface) => {
+        await page.getByText('本轮已收到', { exact: true }).waitFor();
+        await page.getByText('已排入下一轮，当前执行仍可能继续', { exact: true }).waitFor();
+        await page.getByText(retryText, { exact: true }).scrollIntoViewIfNeeded();
+        await page.getByText(/\/projects\/shop/).first().waitFor();
+        const card = page.locator('.home-task-ref, .island-task-card').filter({ hasText: retryText });
+        assert.equal(await card.getByRole('button', { name: '打开原会话', exact: true }).count(), 0);
+        assert.equal(await page.locator('.home-task-ref, .island-task-card').filter({ hasText: '保留小标题' })
+          .getByRole('button', { name: '打开原会话', exact: true }).count(), 0);
+        const retry = page.getByRole('button', { name: '重新投递', exact: true });
+        await retry.click();
+        await page.getByText(/可能重复执行/).scrollIntoViewIfNeeded();
+        await page.getByRole('button', { name: '仅重投原话', exact: true }).waitFor();
+        const shot = join(opts.outDir, `codex-${surface}-${theme}.png`);
+        await page.screenshot({ path: shot, animations: 'disabled' });
+        shots.push(shot);
+        await page.getByRole('button', { name: '取消', exact: true }).click();
+        await retry.waitFor();
+      };
+      await main.getByTestId('nav-workbench').click();
+      await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
+      await checkRetry(main, 'main');
+      if (theme === themes[0]) await companion.evaluate(() => window.wick.stopDesktopControl());
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+        .find(win => win.webContents.getURL().includes('window=main'))?.hide());
+      await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
+      await ensureCompanionDrawer(companion, '回执');
+      await companion.getByRole('button', { name: /^任务 / }).click();
+      await checkRetry(companion, 'island');
+      await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
+
+      // Seed a completed turn after the idle check, then refresh both windows through the host.
+      const db = new Store(join(dataDir, TASK_DATABASE));
+      const externalSessionId = randomUUID();
+      const thread = randomUUID();
+      const dispatchId = randomUUID();
+      const turn = randomUUID();
+      try {
+        db.externalSessions.register(externalSessionId, thread, '/projects/shop', '登录页');
+        db.externalSessions.record({
+          dispatchId, externalSessionId, homeRunId: randomUUID(), kind: 'initial', userRawText: '检查登录页',
+          deliveryMode: 'started', receiptState: 'running', externalTurnId: turn, createdAt: new Date().toISOString(),
+        });
+        db.externalSessions.receipt(dispatchId, 'running', 'started', turn);
+        db.externalSessions.finish(thread, turn, 'completed', { dispatchId, verification: {
+          requirements: ['检查登录页'], reportedItems: ['修复登录按钮'], verifiedItems: ['接口未改动'],
+          unverifiedGaps: ['移动端表现'], pendingNextTurnSupplements: ['保留配色'], needsUserDecision: [],
+          wickTokens: 0, externalTokens: null, read: false, followupId: null,
+        } });
+      } finally { db.close(); }
+      await main.evaluate(id => window.wick.externalSessionsSetFollow({ externalSessionId: id, followState: 'following' }), externalSessionId);
+      const brief = main.getByRole('region', { name: '工作简报' });
+      const delivery = companion.getByTestId('island-delivery-card');
+      for (const panel of [brief, delivery]) {
+        await panel.getByRole('button', { name: '打开原会话', exact: true }).waitFor({ timeout: 5000 });
+        for (const text of ['Codex 自报 · 修复登录按钮', '我核对了 · 接口未改动', '未核实 · 移动端表现', '尚未在本轮生效 · 保留配色']) {
+          await panel.getByText(text, { exact: true }).waitFor({ timeout: 5000 });
+        }
+      }
+      // A hidden BrowserWindow stops producing frames; show it without dismissing the island.
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+        .find(win => win.webContents.getURL().includes('window=main')).showInactive());
+      await brief.scrollIntoViewIfNeeded();
+      for (const [page, name] of [[main, 'main'], [companion, 'island']]) {
+        const shot = join(opts.outDir, `codex-brief-${name}-${theme}.png`);
+        await page.screenshot({ path: shot, animations: 'disabled' });
+        shots.push(shot);
+      }
+      await delivery.getByRole('button', { name: '已读', exact: true }).click();
+      await delivery.waitFor({ state: 'hidden' });
+      await brief.getByText(/未核实.*移动端/).waitFor({ state: 'hidden' });
+      await main.getByText(/未核实.*移动端/).first().waitFor();
+      // Exercise live IPC and both approval surfaces through the disposable CLI.
+      const active = new Store(join(dataDir, TASK_DATABASE));
+      const current = randomUUID();
+      try {
+        active.externalSessions.record({
+          dispatchId:current, externalSessionId, homeRunId:randomUUID(), kind:'supplement', userRawText:'确认提示方式',
+          deliveryMode:'started', receiptState:'running', externalTurnId:current, createdAt:new Date().toISOString(),
+        });
+        active.externalSessions.receipt(current, 'running', 'started', current);
+      } finally { active.close(); }
+      const ask = async (method, extra) => {
+        const id = randomUUID();
+        const params = { threadId:thread, turnId:current, itemId:id, ...extra };
+        await writeFile(join(workRoot,'next.json'), JSON.stringify({id,method,params}));
+        await rename(join(workRoot,'next.json'), join(workRoot,'request-'+id));
+        return join(workRoot,'reply-'+id);
+      };
+      const shotPair = async label => {
+        for (const [page, surface] of [[main,'main'],[companion,'island']]) {
+          const path = join(opts.outDir, 'codex-'+label+'-'+surface+'-'+theme+'.png');
+          await page.screenshot({path,animations:'disabled'});
+          shots.push(path);
+        }
+      };
+      const reply = await ask('item/tool/requestUserInput', {isBlocking:true, questions:[
+        {id:'placement',header:'提示',question:'登录失败时，在哪里显示提示？',isOther:true,
+          options:[{label:'输入框下方',description:'靠近出错的位置'},{label:'页面顶部',description:'在表单上方统一提示'}]},
+      ]});
+      const approval = companion.getByTestId('island-approval-card');
+      await approval.getByRole('button',{name:'语音输入'}).click({timeout:5000});
+      await companion.waitForFunction(async () => (await window.wick.getVoiceState()).phase === 'listening', undefined, {timeout:5000});
+      await approval.getByRole('button',{name:'停止并识别'}).click({timeout:5000});
+      await companion.waitForFunction(() => {
+        const answer = document.querySelector('[data-testid="island-approval-card"] textarea');
+        return answer instanceof HTMLTextAreaElement && answer.value.includes('语音输入的冒烟测试');
+      }, undefined, {timeout:5000});
+      assert.equal(await brief.getByRole('textbox',{name:'登录失败时，在哪里显示提示？'}).inputValue(), '');
+      await approval.getByRole('radio',{name:/输入框下方/}).check({timeout:5000});
+      await brief.getByText('登录失败时，在哪里显示提示？').scrollIntoViewIfNeeded();
+      await shotPair('question');
+      await approval.getByRole('button',{name:'提交回答'}).click();
+      await approval.waitFor({state:'hidden',timeout:5000});
+      assert.deepEqual(JSON.parse(await readFile(reply,'utf8')),{answers:{placement:{answers:['输入框下方']}}});
+      const mcp = await ask('mcpServer/elicitation/request', {
+        serverName:'演示日历', message:'允许读取今天的日程？', mode:'form',
+        requestedSchema:{type:'object',properties:{decision:{type:'string',enum:['once','always']}},required:['decision']},
+      });
+      for (const panel of [brief,approval]) {
+        await panel.getByText(/演示日历.*允许读取今天的日程/).waitFor({ timeout:5000 });
+        assert.equal(await panel.getByRole('button',{name:/结束本轮|打开原会话/}).count(),0);
+      }
+      await shotPair('mcp');
+      await approval.getByRole('button',{name:'批准本次'}).click();
+      await approval.waitFor({state:'hidden',timeout:5000});
+      assert.deepEqual(JSON.parse(await readFile(mcp,'utf8')),{action:'accept',content:{decision:'once'}});
+      const prefix = ['npm','test'];
+      const rule = {acceptWithExecpolicyAmendment:{execpolicy_amendment:prefix}};
+      const command = await ask('item/commandExecution/requestApproval', {
+        command:'npm test -- login', proposedExecpolicyAmendment:prefix, availableDecisions:['accept',rule,'cancel'],
+      });
+      for (const panel of [brief,approval]) {
+        await panel.getByRole('button',{name:'始终允许…'}).click({timeout:5000});
+        await panel.getByText(/命令前缀/).scrollIntoViewIfNeeded();
+        assert.equal(await panel.getByRole('button',{name:/本次会话允许/}).count(),0);
+      }
+      await shotPair('persistent');
+      await approval.getByRole('button',{name:'确认始终允许'}).click();
+      await approval.waitFor({state:'hidden',timeout:5000});
+      assert.deepEqual(JSON.parse(await readFile(command,'utf8')),{decision:rule});
+      const file = await ask('item/fileChange/requestApproval',{grantRoot:workRoot});
+      for (const panel of [brief,approval]) {
+        await panel.getByRole('button',{name:'本次会话允许…'}).click({timeout:5000});
+        await panel.getByText(/释放会话后失效/).scrollIntoViewIfNeeded();
+        assert.equal(await panel.getByRole('button',{name:/始终允许/}).count(),0);
+      }
+      await shotPair('session');
+      await brief.getByRole('button',{name:'确认本次会话允许'}).click();
+      await approval.waitFor({state:'hidden',timeout:5000});
+      assert.deepEqual(JSON.parse(await readFile(file,'utf8')),{decision:'acceptForSession'});
+      const decline = await ask('item/fileChange/requestApproval', {});
+      for (const panel of [brief,approval]) {
+        await panel.getByRole('button',{name:'拒绝本次请求'}).waitFor({timeout:5000});
+        assert.equal(await panel.getByRole('button',{name:/批准|结束本轮|打开原会话/}).count(),0);
+      }
+      await shotPair('decline');
+      await brief.getByRole('button',{name:'拒绝本次请求'}).click();
+      await approval.waitFor({state:'hidden',timeout:5000});
+      assert.deepEqual(JSON.parse(await readFile(decline,'utf8')),{decision:'decline'});
+
+      continue;
+    }
     if (opts.preset !== 'onboarding') {
       await main.getByTestId('nav-workbench').click();
       await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
@@ -700,6 +913,8 @@ try {
       assert.equal(await main.getByLabel('任务标题').count(), 0);
       assert.equal(await main.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
       const composerShot = join(opts.outDir, `workbench-new-task-${theme}.png`);
+      const sendDraft = main.locator('.workbench-primary');
+      assert.ok(await sendDraft.isDisabled());
       await main.screenshot({ path: composerShot });
       shots.push(composerShot);
       await main.getByRole('button', { name: '文件', exact: true }).click();
@@ -708,8 +923,11 @@ try {
       await main.getByText('file-context-demo.md', { exact: true }).waitFor({ state: 'visible' });
       await assertVisibleInViewport(main, '[aria-label="移除文件 file-context-demo.md"]',
         '新任务文件 Context 移除按钮', { minWidth: 20, minHeight: 20 });
+      await main.getByText('只读', { exact: true }).waitFor();
+      assert.ok(await sendDraft.isEnabled());
       await newTaskFileChip.click();
       await newTaskFileChip.waitFor({ state: 'detached', timeout: 5000 });
+      assert.ok(await sendDraft.isDisabled());
       await composer.fill('整理当前页面的重点与行动项');
       await main.waitForFunction(() => {
         const button = document.querySelector('.workbench-primary');
@@ -970,39 +1188,10 @@ try {
         JSON.stringify(companionImagesClip));
       await saveIslandShot('island-image-context');
 
-      // --theme both 复用同一 Electron 实例：清掉上一轮交接留在永久对话里的草稿和图片，
-      // 否则工作台会判定“目标已有未发送内容”而停在替换确认框，交接永远不会 ACK。
       await main.getByTestId('nav-workbench').click();
       await main.getByRole('button', { name: 'Wick · 专属对话' }).click();
       const permanentInput = main.getByLabel('Wick 消息');
       await permanentInput.waitFor({ state: 'visible' });
-      const stagedChip = main.getByRole('button', { name: /^移除图片 / });
-      for (let remaining = await stagedChip.count(); remaining > 0; remaining -= 1) {
-        const label = await stagedChip.first().getAttribute('aria-label');
-        await stagedChip.first().click();
-        // 芯片在宿主确认后才消失；等这一枚真正移除再点下一枚，避免重复命中同一张图。
-        await main.waitForFunction(
-          current => ![...document.querySelectorAll('button[aria-label^="移除图片 "]')]
-            .some(node => node.getAttribute('aria-label') === current),
-          label,
-          { timeout: 3000 },
-        ).catch(() => {});
-      }
-      await permanentInput.fill('');
-      // A previous theme pass hands a file Context off into Home; clear it before re-staging so
-      // the chip locator stays unambiguous across themes.
-      const stagedFiles = main.locator('button[aria-label^="移除文件 "]');
-      for (let remaining = await stagedFiles.count(); remaining > 0; remaining -= 1) {
-        const label = await stagedFiles.first().getAttribute('aria-label');
-        await stagedFiles.first().click();
-        await main.waitForFunction(
-          current => ![...document.querySelectorAll('button[aria-label^="移除文件 "]')]
-            .some(node => node.getAttribute('aria-label') === current),
-          label,
-          { timeout: 3000 },
-        ).catch(() => {});
-      }
-
       await main.getByRole('button', { name: '文件', exact: true }).click();
       const homeFileChip = main.getByRole('button', { name: '移除文件 file-context-demo.md' });
       await homeFileChip.waitFor({ state: 'visible', timeout: 10000 });
@@ -1362,6 +1551,17 @@ try {
       await main.screenshot({ path: imageHandoffShot });
       shots.push(imageHandoffShot);
 
+      // Remove the handoff draft before capturing the brief or beginning the next theme.
+      await permanentInput.fill('');
+      const attachments = main.getByRole('button', { name: /^移除(图片|文件) / });
+      for (let count = await attachments.count(); count > 0; count--) {
+        const label = await attachments.first().getAttribute('aria-label');
+        await attachments.first().click();
+        await main.getByRole('button', { name: label, exact: true }).waitFor({ state: 'detached', timeout: 3000 });
+      }
+      assert.equal(await attachments.count(), 0);
+      await main.getByRole('alert').filter({ hasText: '无法获取这些文件的本地路径' }).waitFor({ state: 'hidden', timeout: 3000 });
+
       await main.locator('.task-sidebar button', { hasText: '长执行记录任务' }).first().click();
       await main.getByText('已执行 55 步').waitFor({ state: 'visible', timeout: 8000 });
       await main.waitForTimeout(200);
@@ -1390,6 +1590,9 @@ try {
       await main.getByText('本地文件', { exact: true }).waitFor({ state: 'visible' });
       const commandLogRow = main.locator('.artifact-gallery li').filter({ hasText: 'command-demo.log' }).first();
       await commandLogRow.waitFor({ state: 'visible', timeout: 8000 });
+      for (const action of ['在访达中显示', '快速预览']) {
+        await commandLogRow.getByRole('button', { name: `${action} command-demo.log` }).waitFor();
+      }
       const restoreButton = main.getByRole('button', { name: '恢复 plan.md 的改前版本' });
       await restoreButton.waitFor({ state: 'visible', timeout: 8000 });
       const filesShot = join(opts.outDir, `workbench-artifact-files-${theme}.png`);
@@ -1612,6 +1815,17 @@ try {
           await main.keyboard.press('Escape');
           await consent.waitFor({ state: 'hidden' });
           assert.equal(await toggle.isChecked(), false);
+          if (theme === themes.at(-1)) {
+            await toggle.click();
+            await consent.getByRole('button', { name: '同意并连接' }).click();
+            await main.getByRole('button', { name: '将 Codex设为首选' }).click();
+            await main.getByRole('button', { name: '刷新状态' }).click();
+            await main.getByRole('button', { name: '将 Wick 内置设为首选' }).click();
+            await main.getByRole('button', { name: '将 Codex设为首选' }).waitFor();
+            await toggle.click();
+            await main.getByRole('button', { name: '将 Codex设为首选' }).waitFor({ state: 'hidden' });
+            assert.equal(await toggle.isChecked(), false);
+          }
         }
         if (slug === 'settings-local-files') {
           for (const group of ['受管产物目录', '长期文件夹授权', '安全边界']) {
@@ -1663,7 +1877,7 @@ try {
         assert.deepEqual(overflow, { docOverflow: false, overflowElements: [] },
           `${slug} 横向溢出: ${JSON.stringify(overflow)}`);
         const shot = join(opts.outDir, `${slug}-${theme}.png`);
-        await main.screenshot({ path: shot });
+        await main.screenshot({ path: shot, animations: 'disabled' });
         shots.push(shot);
       }
     }

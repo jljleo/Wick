@@ -72,7 +72,7 @@ const statusLabels = {
 
 type Receipt = Pick<ExternalDispatch, 'deliveryMode' | 'receiptState' | 'verification'>;
 export function receiptLabel({ receiptState, deliveryMode }: Receipt) {
-  if (receiptState === 'unknown') return '投递未确认，请先核对原会话';
+  if (receiptState === 'unknown') return '投递未确认，Wick 不会自动重发';
   if (receiptState === 'queued') return '已排入下一轮，当前执行仍可能继续';
   if (receiptState === 'failed') return '执行未完成';
   if (deliveryMode === 'appended_current_turn') return '本轮已收到';
@@ -90,7 +90,11 @@ export function useNativeSession(externalSessionId: string) {
     setResult(next);
     return next.target !== 'manual_command';
   }
-  const fallback = result?.target === 'manual_command' && (
+  const fallback = result && (result.target !== 'manual_command' ? (
+    <div className="min-w-0 basis-full text-[12px]" role="status">
+      已请求在{result.target === 'desktop' ? ' Codex 桌面端' : '终端'}打开。
+    </div>
+  ) : (
     <div className="min-w-0 basis-full text-[12px]" role="status">
       {result.message}
       <code className="block select-text break-all">{result.command}</code>
@@ -98,13 +102,41 @@ export function useNativeSession(externalSessionId: string) {
         {feedback.copied ? '已复制' : feedback.failed ? '复制失败，请重试' : '复制恢复命令'}
       </Button>
     </div>
-  );
+  ));
   return { open, fallback };
 }
 
-export function ExternalReceiptCard({ session, receipt }: {
-  session: Pick<ExternalSession, 'externalSessionId' | 'title' | 'lastKnownStatus' | 'followState'> & { projectPath?: string };
-  receipt: Receipt & { userRawText?: string };
+export function RetryDispatch({ externalSessionId, dispatchId, receiptState, withContext }: Pick<ExternalDispatch,
+  'externalSessionId' | 'dispatchId' | 'receiptState' | 'withContext'>) {
+  const [confirm, setConfirm] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  if (receiptState !== 'unknown' && receiptState !== 'failed') return null;
+  if (notice) return <span role="status">{notice}</span>;
+  if (!confirm) return <Button variant="ghost" size="xs" onClick={() => setConfirm(true)}>重新投递</Button>;
+  return <div className="flex basis-full flex-wrap items-center gap-2 text-[12px]">
+    <p>{receiptState === 'unknown' && 'Codex 可能已收到，重投可能重复执行。'}{withContext ? '将一并重投原始现场，包括当时发送的截图或附件信息。' : '只能重投原话。如需截图或附件，请取消并重新附上后交办。'}</p>
+    <p>首次交办没有可恢复的记录时，将在同一目录新建会话。</p>
+    <Button size="xs" disabled={pending} onClick={async () => {
+      setPending(true);
+      setError('');
+      try {
+        const state = await getDesktopApi().externalSessionsRetry({ externalSessionId, dispatchId, receiptState, ...(withContext && { withContext }) });
+        setNotice(state === 'unknown' ? '重投未确认，请勿重复发送' : state === 'failed' ? '重投失败' :
+          state === 'queued' ? '已排入下一轮' : '重投已受理');
+      } catch (caught) { setError(formatUiError(caught).message); }
+      finally { setPending(false); }
+    }}>{withContext ? '确认重投原始现场' : '仅重投原话'}</Button>
+    <Button size="xs" variant="ghost" disabled={pending} onClick={() => setConfirm(false)}>取消</Button>
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}
+
+export function ExternalReceiptCard({ session, receipt, superseded }: {
+  superseded?: boolean;
+  session: Pick<ExternalSession, 'externalSessionId' | 'title' | 'lastKnownStatus' | 'followState'> & { projectPath?: string; canOpenNative?: boolean };
+  receipt: Receipt & Partial<Pick<ExternalDispatch, 'userRawText' | 'dispatchId' | 'externalTurnId' | 'withContext'>>;
 }) {
   const native = useNativeSession(session.externalSessionId);
   const [pending, setPending] = useState(false);
@@ -125,12 +157,14 @@ export function ExternalReceiptCard({ session, receipt }: {
         <div className="truncate text-[14px] font-medium" title={session.title}>Codex · {session.title}</div>
         <div className="text-[12px] text-[var(--text-secondary)]" role="status">
           {session.followState === 'stopped' ? '已停止跟进' : statusLabels[session.lastKnownStatus]}
-          {' · '}<span>{receiptLabel(receipt)}</span>
+          {' · '}<span>{superseded ? '已另行重投' : receipt.receiptState === 'failed' && !receipt.externalTurnId ? '投递失败' : receiptLabel(receipt)}</span>
         </div>
         {session.projectPath && <div className="break-all text-[12px]">{session.projectPath}</div>}
         {receipt.userRawText && <p className="whitespace-pre-wrap break-all text-[14px]">{receipt.userRawText}</p>}
       </div>
-      <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(true)}>打开原会话</Button>
+      {session.canOpenNative && <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(true)}>打开原会话</Button>}
+      {session.followState === 'following' && receipt.dispatchId && !receipt.externalTurnId && !superseded &&
+        <RetryDispatch key={String(receipt.withContext)} withContext={receipt.withContext} externalSessionId={externalSessionId} dispatchId={receipt.dispatchId} receiptState={receipt.receiptState} />}
       {session.followState === 'following' && (
         <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(false)}>停止跟进</Button>
       )}
@@ -173,8 +207,8 @@ export function ExternalBrief({ title, external, island }: { title: string; exte
     {error && <span role="alert">{error}</span>}
     {native.fallback}
     <div className="flex gap-2">
-      <Button type="button" size="xs" className={island ? 'island-button is-primary' : undefined}
-        disabled={pending} onClick={() => void act(true)}>打开原会话</Button>
+      {external.canOpenNative && <Button type="button" size="xs" className={island ? 'island-button is-primary' : undefined}
+        disabled={pending} onClick={() => void act(true)}>打开原会话</Button>}
       <Button type="button" size="xs" variant="ghost" className={island ? 'island-button' : undefined}
         disabled={pending} onClick={() => void act(false)}>已读</Button>
     </div>

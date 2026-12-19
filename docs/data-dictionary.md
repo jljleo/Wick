@@ -20,8 +20,8 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 | 表 | 列与含义 |
 | --- | --- |
-| `external_sessions` | `provider` 固定为 codex，与原生线程 `external_thread_id` 联合唯一。`project_path` 为已确认项目目录，`title` 为标题。`follow_state` 为 following / stopped。`last_known_status` 为最后确认的 idle / running / waiting_external / completed / failed / interrupted / unreachable。`active_turn_id`、`last_verified_turn_id`、`last_notified_turn_id` 分别为活跃、最近核对和最近提醒的原生轮次，未知时为空。 |
-| `external_dispatches` | `external_session_id` 指向登记表 id（ON DELETE CASCADE）。`home_run_id` 记录发起交办的主会话轮次。`kind` 为 initial / supplement / evidence_followup。`user_raw_text` 保存当轮原话与限制。`delivery_mode` 为 started / appended_current_turn / queued_next_turn，`receipt_state` 为 queued / accepted / running / completed / failed / unknown。写入协议前先记 unknown，未确认禁止自动重发。`external_turn_id` 为已确认绑定轮次，未绑定为空。`verification_json` 由宿主在完成时写入该轮首条交办，未核对为空。无追问时快照与核对、提醒水位同事务提交。有追问时先同步写快照和追问占位，收尾时再同步更新快照、追问状态和两项水位。随交办删除。 |
+| `external_sessions` | `provider` 固定为 codex，与原生线程 `external_thread_id` 联合唯一。`project_path` 为用户确认的项目目录或无目录线索时 Codex 返回的默认工作目录，不能据此推断用户已授权该目录，`title` 为标题。`follow_state` 为 following / stopped。`last_known_status` 为最后确认的 idle / running / waiting_external / completed / failed / interrupted / unreachable。`active_turn_id`、`last_verified_turn_id`、`last_notified_turn_id` 分别为活跃、最近核对和最近提醒的原生轮次，未知时为空。 |
+| `external_dispatches` | `external_session_id` 指向登记表 id（ON DELETE CASCADE）。`home_run_id` 记录发起交办的主会话轮次。`kind` 为 initial / supplement / evidence_followup。`user_raw_text` 保存当轮原话与限制。`delivery_mode` 为 started / appended_current_turn / queued_next_turn，`receipt_state` 为 queued / accepted / running / completed / failed / unknown。写入协议前先记 unknown，未确认禁止自动重发。投递 ID 对应原生用户消息 clientId。手动重投另建记录，沿用原 home_run_id 和原话，不将截图及附件写入账本。拒绝单个请求不会改写排队中的补充。canOpenNative、待决请求、可授予权限和问题草稿仅在运行时使用，不写入账本。withContext 为仅运行时的现场可用标记，现场自首次投递起最多保留 5 分钟，重投不续期，重启后不可恢复。`external_turn_id` 为已确认绑定轮次，未绑定为空。`verification_json` 由宿主在完成时写入该轮首条交办，未核对为空。无追问时快照与核对、提醒水位同事务提交。有追问时先同步写快照和追问占位，收尾时再同步更新快照、追问状态和两项水位。随交办删除。 |
 | `external_dispatches.verification_json` | `requirements` 为本轮已接收的要求，`pendingNextTurnSupplements` 为当时排队、未在本轮生效的补充。`reportedItems` 为最终回复与追问自报，`verifiedItems` 为有来源的命令、文件或差异事实，`unverifiedGaps` 和 `needsUserDecision` 为缺口和待决定事项。确定性核对 `wickTokens=0`，外部用量未知 `externalTokens=null`。`followupId` 指向单次追问交办（未触发为空，原生追问轮次由该交办的 external_turn_id 记录），unknown 不重发。可选 `pendingFollowup=true` 表示等待临时分支回复，期间不提醒也不可标为已读，收尾时移除此字段。历史快照无该字段。写入严格校验，读取列表跳过损坏行，投递幂等查询保留其 ID。`read` 为双窗共用已读位，确认不回退水位。 |
 
 ## 会话与工作区
@@ -72,7 +72,7 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
-| `data/external-agents.json` | 宿主 ExternalAgents | 原子替换，权限 `0600`。保存 `codex.enabled`、首次确认共享时间 `codex.consentAcceptedAt`（ISO 时间或 null）、`developerToolOrder`（首位优先，必须含 wick）和 `confirmedProjectPaths`（已确认绝对路径，仅宿主维护）。断开保留顺位和确认记录，不存凭据或探测结果。 |
+| `data/external-agents.json` | 宿主 ExternalAgents | 原子替换，权限 `0600`。保存 `codex.enabled`、首次确认共享时间 `codex.consentAcceptedAt`（ISO 时间或 null）、`developerToolOrder`（首位优先，必须含 wick）和 `confirmedProjectPaths`（已确认绝对路径，仅宿主维护）。断开保留顺位和确认记录，不存凭据或探测结果。审批卡及可选授权范围仅在宿主内存中保留至请求失效或决断。Wick 不存持续授权白名单。会话授权和永久规则由 Codex 或对应 MCP 服务管理。 |
 | `data/bridge.json` | 主进程 | `0o600` 每浏览器独立授权凭证 |
 | `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`。新配置默认开启自动看屏与桌面操控（`autoContextEnabled`、`desktopControlEnabled`），实际能力另受系统权限和角色限制。手动图片默认保存（`ephemeral=false`），读取 v1 时保留原图片偏好，补齐开关并尝试升级。首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
 | `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |

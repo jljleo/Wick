@@ -30,6 +30,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
+  const [externalDrafts, setExternalDrafts] = useState<Record<string, string[]>>({});
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
   const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
@@ -70,9 +71,16 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const requestKey = pending?.kind === 'input' ? pending.interventionKey : '';
   const answer = requestKey ? answerMap[requestKey] ?? '' : '';
   const answers = requestKey ? answersMap[requestKey] ?? {} : {};
-  const draftsDirty = Boolean(answer.trim())
+  const draftsDirty = Object.values(externalDrafts).some(values => values.some(value => value.trim()))
+    || Boolean(answer.trim())
     || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
   const pendingKey = activeKey ?? '';
+
+  useEffect(() => {
+    const keys = new Set(projectedApprovals.map(item => item.interventionKey));
+    setExternalDrafts(previous => Object.keys(previous).every(key => keys.has(key)) ? previous
+      : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
+  }, [projectedApprovals]);
 
   // Anti-hijack: lock focus onto the currently displayed card so newly arriving approvals never swap under the cursor.
   useEffect(() => {
@@ -238,7 +246,8 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
       </header>
 
       <div className="island-card-body">
-        {external ? <ExternalIntervention key={external.interventionKey} card={external} island /> :
+        {external ? <ExternalIntervention key={external.interventionKey} card={external} island
+          draft={externalDrafts[external.interventionKey]} saveDraft={setExternalDrafts} /> :
           <p className="island-card-summary">{pending?.summary ?? (card ? '正在同步待处理事项…' : '当前没有待处理事项。')}</p>}
 
         {pending?.kind === 'plan' && pending.planId && pending.revision !== undefined && (

@@ -24,10 +24,15 @@ export function resolveProject(text: string, confirmed: string[], known: string[
     });
   };
   const named = matches(text);
-  const local = paths.filter(path => listeners.some(cwd => cwd === path || cwd.startsWith(path + '/')));
+  const local = listeners.flatMap(cwd => {
+    if (!cwd.startsWith('/') || cwd === '/' || /[\x00-\x1f]/.test(cwd)) return [];
+    const roots = paths.filter(path => cwd === path || cwd.startsWith(path + '/'));
+    return roots.length ? roots : [cwd];
+  });
   const candidates = [...new Set((explicit.length || attached.length ? [...explicit, ...attached]
     : [...named, ...matches(clues), ...local]).map(projectPath))];
   return {
+    hasCandidates: candidates.length > 0,
     selected: candidates.length === 1 && confirmed.includes(candidates[0]!) ? candidates[0] : undefined,
     candidates: candidates.filter(path => path.length <= 200).slice(0, 3),
   };

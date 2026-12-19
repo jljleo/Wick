@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { withSwiftModuleMap } from './swift-module-map.mjs';
 import { checkPiSdk } from './check-pi-sdk.mjs';
 
 const DEFAULT_ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -136,12 +137,12 @@ async function defaultReadNativeHelperHealth(rootDir, platform = process.platfor
   }
   if (swiftcVersion) {
     try {
-      execFileSync(swiftcBin, ['-typecheck', '-'], {
+      withSwiftModuleMap(args => execFileSync(swiftcBin, [...args, '-typecheck', '-'], {
         input: 'import AppKit\nimport CoreGraphics\n',
         encoding: 'utf8',
         timeout: 5000,
         stdio: ['pipe', 'pipe', 'pipe'],
-      });
+      }));
       swiftcOk = true;
     } catch (error) {
       const rawOutput = [
@@ -555,7 +556,7 @@ export function formatDoctorReport(report) {
     lines.push(`Native helper: swiftc=${swiftState}${nh.swiftcVersion ? ` (${nh.swiftcVersion})` : ''}, binary=${binaryState}`);
     if (nh.swiftcError) lines.push(`  ! ${nh.swiftcError}`);
     if (nh.swiftcOk === false && /redefinition of module/i.test(nh.swiftcError ?? '')) {
-      lines.push('  ! macOS CommandLineTools modulemap conflict — reinstall CommandLineTools (sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install)');
+      lines.push('  ! macOS CommandLineTools modulemap conflict — check the active toolchain with xcode-select -p and swiftc --version');
     }
     if (nh.helperStale) {
       lines.push('  ! dist/native/wick-helper is older than native/macos-helper/main.swift or Info.plist (run: npm run build)');

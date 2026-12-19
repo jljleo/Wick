@@ -11,7 +11,7 @@ async function fixture(profile?: string, interruptedReads = 0) {
   const firstRead = Promise.withResolvers<void>();
   let emit!: (event: unknown) => void;
   let drop!: () => void;
-  const calls = { starts: 0, sends: 0, reads: [] as unknown[], decisions: [] as unknown[], abort: false, cancel: undefined as AbortController | undefined };
+  const calls = { onResume: undefined as (() => void) | undefined, missingHistory: false, ids: [] as (string | undefined)[], received: "", lastInput: [] as unknown[], starts: 0, sends: 0, reads: [] as unknown[], decisions: [] as unknown[], abort: false, cancel: undefined as AbortController | undefined };
   const port: CodexPort = {
     async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: true }; },
     connect(event, disconnected) {
@@ -19,12 +19,18 @@ async function fixture(profile?: string, interruptedReads = 0) {
       drop = disconnected;
       return {
         async startSession() { calls.cancel?.abort(); return { thread: { id: 't'+ ++calls.starts } }; },
-        async sendTurn() {
+        async sendTurn(params) {
+          calls.ids.push(params.clientUserMessageId);
+          calls.lastInput = params.input;
           calls.sends++;
           if (calls.abort) { drop(); throw new Error('disconnect'); }
+          if (params.expectedTurnId) return { turnId: params.expectedTurnId };
           return { turn: { id: calls.sends > 2 ? 'next' : 'same' } };
         },
         async request(method, params) {
+          if (method === 'thread/resume') calls.onResume?.();
+          if (method === 'thread/resume' && calls.missingHistory)
+            throw Object.assign(new Error('no rollout found for thread id ' + params.threadId), { code: -32600 });
           if (method === 'thread/resume') calls.cancel?.abort();
           if (method === 'thread/read') {
             calls.reads.push(params);
@@ -33,8 +39,9 @@ async function fixture(profile?: string, interruptedReads = 0) {
               return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'interrupted', completedAt: null }] } };
             }
           }
-          return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'completed' }] } };
+          return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'completed', items: calls.received ? [{ type: 'userMessage', clientId: calls.received, content: [{ type: 'text', text: '测试' }] }] : [] }] } };
         },
+        rejectRequest(id) { calls.decisions.push([id,'unsupported']); },
         respondApproval(id, result) { calls.decisions.push([id, result]); },
         async close() {},
       };
@@ -138,22 +145,21 @@ test('已决断请求重复到达不复活，服务端撤回与不可代理输�
   assert.partialDeepStrictEqual(await h.call('externalSessionsRespondApproval', { interventionKey: stale, approved: true }),
     { error: { code: 'WICK_409' } });
   await h.event('item/tool/requestUserInput', { ...params, isBlocking: true }, 9);
-  const [card] = (await h.projection()).groupedQueue.approvals;
-  assert.equal(card?.external, 'open');
-  assert.partialDeepStrictEqual(await h.call('externalSessionsRespondApproval', { interventionKey: card.interventionKey, approved: true }),
+  assert.deepEqual((await h.projection()).groupedQueue.approvals, []);
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRespondApproval', { interventionKey: stale, approved: true }),
     { error: { code: 'WICK_409' } });
   await h.event('serverRequest/resolved', { threadId: 't1', requestId: 9 });
   assert.deepEqual((await h.projection()).groupedQueue.approvals, []);
-  assert.deepEqual(h.calls.decisions, [[7, { decision: 'decline' }]]);
+  assert.deepEqual(h.calls.decisions, [[7, { decision: 'decline' }],[9,{answers:{}}]]);
 });
 
-test('无文件范围时回原会话，不能盲批', async t => {
+test('无文件范围时仅允许拒绝，不能盲批', async t => {
   const h = await fixture();
   t.after(h.cleanup);
   await h.sessions.start(input());
   await h.event('item/fileChange/requestApproval', { threadId: 't1', turnId: 'same', itemId: 'x' }, 7);
   const card = (await h.projection()).groupedQueue.approvals[0]!;
-  assert.equal(card.external, 'open');
+  assert.equal(card.external, 'waiting');
   await assert.rejects(h.sessions.respondApproval(card.interventionKey, true));
 });
 
@@ -228,4 +234,359 @@ test('恢复最多退避 15 次，每次只读原轮，耗尽不重发也不猜�
   assert.equal(restart.calls.reads.length, 16);
   assert.equal(restart.calls.starts + restart.calls.sends, 0);
   assert.equal((await restart.sessions.list())[0]?.activeTurnId, 'same');
+});
+
+test('断联自动重连，仅按原生用户消息 clientId 核对已送达，零重发', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  const original = input();
+  h.calls.abort = true;
+  h.calls.received = original.dispatchId;
+  assert.equal((await h.sessions.start(original)).receiptState, 'unknown');
+  await waitUntil(async () => (await h.sessions.list())[0]?.lastKnownStatus === 'completed');
+  const [d] = (await h.sessions.list())[0]!.dispatches;
+  assert.partialDeepStrictEqual(d, { externalTurnId: 'same', receiptState: 'completed' });
+  assert.deepEqual(h.calls.ids, [original.dispatchId]);
+});
+
+test('同文不证明送达，人工重投仅发送原话，重复点击和伪造载荷均拒绝', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  h.calls.received = randomUUID();
+  const original = input();
+  const { externalSessionId, dispatchId } = await h.sessions.start(original);
+  await waitUntil(() => h.calls.reads.length > 0);
+  assert.equal(h.calls.sends, 1);
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown' };
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRetry', { ...retry, userRawText: '伪造' }), { ok: false });
+  h.calls.abort = false;
+  const replies = await Promise.all([h.call('externalSessionsRetry', retry), h.call('externalSessionsRetry', retry)]);
+  assert.equal(replies.filter(r => r.ok).length, 1);
+  assert.equal(h.calls.sends, 2);
+  assert.notEqual(h.calls.ids[1], dispatchId);
+  assert.deepEqual(h.calls.lastInput, [{ type: 'text', text: original.userRawText, text_elements: [] }]);
+  assert.equal((await h.sessions.list())[0]!.dispatches[0]!.receiptState, 'unknown');
+});
+
+test('点击重投前核对到迟到的原生记录，撤销这次重投', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  const { dispatchId, externalSessionId } = await h.sessions.start(input());
+  await h.firstRead;
+  h.calls.received = dispatchId;
+  h.calls.abort = false;
+  const result = await h.call('externalSessionsRetry', { externalSessionId, dispatchId, receiptState: 'unknown' });
+  assert.partialDeepStrictEqual(result, { error: { code: 'WICK_409' } });
+  assert.equal(h.calls.sends, 1);
+  assert.equal((await h.sessions.list())[0]!.dispatches[0]!.receiptState, 'completed');
+});
+
+const scene = [
+  { type: 'text' as const, text: '测试', text_elements: [] as [] },
+  { type: 'text' as const, text: '窗口：原始页面；附件：/demo/a.txt', text_elements: [] as [] },
+  { type: 'image' as const, url: 'data:image/png;base64,QUJD' },
+];
+
+test('断联后重投保留原始现场，双窗只见可用标记，二次断联仍可重投，受理后释放', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...input(), input: scene });
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown', withContext: true };
+  const list = await h.sessions.list();
+  assert.partialDeepStrictEqual(list[0]!.dispatches[0]!, { withContext: true });
+  assert.partialDeepStrictEqual((await h.projection()).externalReceipts![0]!, { withContext: true });
+  assert.doesNotMatch(JSON.stringify([list, await h.projection()]), /QUJD|原始页面/);
+  assert.equal(await h.value('externalSessionsRetry', retry), 'unknown');
+  assert.deepEqual(h.calls.lastInput, scene);
+  const [, next] = (await h.sessions.list())[0]!.dispatches;
+  h.calls.abort = false;
+  assert.equal(await h.value('externalSessionsRetry', { ...retry, dispatchId: next!.dispatchId }), 'running');
+  assert.deepEqual(h.calls.lastInput, scene);
+  assert.doesNotMatch(JSON.stringify(await h.sessions.list()), /withContext|QUJD/);
+});
+
+test('重启丢弃现场，旧确认不可静默降级，用户可明确选择仅发原话', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...input(), input: scene });
+  await h.hostApp.shutdown();
+  const restart = await fixture(h.profile);
+  t.after(restart.cleanup);
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown' };
+  assert.doesNotMatch(JSON.stringify(await restart.sessions.list()), /withContext|QUJD/);
+  assert.partialDeepStrictEqual(await restart.call('externalSessionsRetry', { ...retry, withContext: true }), { error: { code: 'WICK_409' } });
+  assert.equal(restart.calls.sends, 0);
+  assert.equal(await restart.value('externalSessionsRetry', retry), 'running');
+  assert.deepEqual(restart.calls.lastInput, [scene[0]]);
+});
+
+test('停止跟进仅释放对应现场，主动撤销连接释放其余现场', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  const a = await h.sessions.start({ ...input(), input: scene });
+  await h.sessions.start({ ...input(), input: scene });
+  const flags = async () => (await h.sessions.list()).map(s => s.dispatches[0]?.withContext);
+  assert.deepEqual(await flags(), [true, true]);
+  await h.sessions.setFollow(a.externalSessionId, 'stopped');
+  assert.deepEqual(await flags(), [undefined, true]);
+  await h.value('externalAgentsUpdateSettings', { codex: { enabled: false } });
+  await h.value('externalAgentsUpdateSettings', { codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } });
+  assert.deepEqual(await flags(), [undefined, undefined]);
+});
+
+test('初次投递丢失且原生历史未建立，仅在确认后新建线程，保留旧回执且禁止重复操作', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  h.calls.abort = true;
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...input(), input: scene });
+  h.calls.abort = false;
+  h.calls.missingHistory = true;
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown', withContext: true };
+  assert.equal(h.calls.starts, 1);
+  assert.equal(await h.value('externalSessionsRetry', retry), 'running');
+  assert.deepEqual(h.calls.lastInput, scene);
+  const [old, next] = await h.sessions.list();
+  assert.equal(old!.dispatches[0]!.receiptState, 'unknown');
+  assert.equal(next!.externalThreadId, 't2');
+  assert.equal(next!.projectPath, old!.projectPath);
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+  assert.equal(h.calls.starts, 2);
+  assert.equal(h.calls.sends, 2);
+});
+
+test('现场从首次投递起保留五分钟，重投不续期，过期双窗同步且仅可明确重投文字', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  h.calls.abort = true;
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...input(), input: scene });
+  t.mock.timers.tick(240_000);
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown', withContext: true };
+  assert.equal(await h.value('externalSessionsRetry', retry), 'unknown');
+  const current = (await h.sessions.list())[0]!.dispatches.at(-1)!;
+  retry.dispatchId = current.dispatchId;
+  t.mock.timers.tick(59_999);
+  assert.equal((await h.sessions.list())[0]!.dispatches.at(-1)!.withContext, true);
+  assert.equal((await h.projection()).externalReceipts![0]!.withContext, true);
+  t.mock.timers.tick(1);
+  assert.equal((await h.sessions.list())[0]!.dispatches.at(-1)!.withContext, undefined);
+  assert.equal((await h.projection()).externalReceipts![0]!.withContext, undefined);
+  h.calls.abort = false;
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+  assert.equal(h.calls.sends, 2);
+  assert.equal(await h.value('externalSessionsRetry', { ...retry, withContext: undefined }), 'running');
+  assert.deepEqual(h.calls.lastInput, [scene[0]]);
+});
+
+test('恢复原会话期间过期，即使定时器尚未执行也不能发送旧现场', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  h.calls.abort = true;
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...input(), input: scene });
+  h.calls.abort = false;
+  h.calls.onResume = () => t.mock.timers.setTime(now + 300_000);
+  const retry = { externalSessionId, dispatchId, receiptState: 'unknown', withContext: true };
+  assert.partialDeepStrictEqual(await h.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+  assert.equal(h.calls.sends, 1);
+  assert.equal((await h.sessions.list())[0]!.dispatches.length, 1);
+});
+
+test('当前轮接受补充不会替用户解除等待确认', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  const { externalSessionId } = await h.sessions.start(input());
+  const flags = (activeFlags: string[]) => h.event('thread/status/changed', { threadId: 't1', status: { type: 'active', activeFlags } });
+  await flags(['waitingOnUserInput']);
+  assert.equal((await h.sessions.supplement({ ...input(), externalSessionId })).receiptState, 'running');
+  assert.equal((await h.sessions.list())[0]?.lastKnownStatus, 'waiting_external');
+  await flags([]);
+  assert.equal((await h.sessions.list())[0]?.lastKnownStatus, 'running');
+});
+
+test('按原请求授权本轮权限，提问逐题校验，未知范围不能放行', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const base = { threadId: 't1', turnId: 'same', itemId: 'tool' };
+  const cards = async () => (await h.projection()).groupedQueue.approvals;
+  const permissions = { network: { enabled: true }, fileSystem: { read:['/tmp/demo'], entries: [{ path: { type:'path', path:'/tmp/demo' }, access:'read' }] } };
+  await h.event('item/permissions/requestApproval', { ...base, permissions }, 12);
+  const [p] = await cards();
+  assert.match(p!.summary, /网络/);
+  assert.match(p!.summary, /读取.*\/tmp\/demo/);
+  assert.equal(p!.summary.split('读取 /tmp/demo').length, 2, '兼容字段和 entries 不应重复展示同一授权');
+  await h.value('externalSessionsRespondApproval', {interventionKey:p!.interventionKey, approved:true});
+  await h.event('item/permissions/requestApproval', { ...base, permissions:{...permissions, future:true} }, 13);
+  const [unknown] = await cards();
+  assert.equal(unknown!.external,'waiting');
+  await assert.rejects(h.sessions.respondApproval(unknown!.interventionKey,true));
+  await h.sessions.respondApproval(unknown!.interventionKey,false);
+  const questions = [{id:'a',header:'方案',question:'怎么提示？',options:[{label:'气泡',description:'短暂显示'}]},
+    {id:'b',header:'说明',question:'显示多久？',isOther:true}];
+  await h.event('item/tool/requestUserInput',{...base,isBlocking:true,questions},14);
+  const [q] = await cards();
+  assert.equal(q!.external,'input');
+  assert.equal(q!.questions?.[0]?.question,'怎么提示？');
+  const interventionKey=q!.interventionKey;
+  for(const answers of [['气泡'],['气泡',' '],['乱填','三秒']]) {
+    assert.partialDeepStrictEqual(await h.call('externalSessionsRespondApproval',{interventionKey,answers}),{ok:false});
+  }
+  await h.value('externalSessionsRespondApproval',{interventionKey,answers:['气泡','三秒']});
+  assert.deepEqual(h.calls.decisions,[[12,{permissions,scope:'turn'}],[13,{permissions:{},scope:'turn'}],
+    [14,{answers:{a:{answers:['气泡']},b:{answers:['三秒']}}}]]);
+  await h.event('item/tool/requestUserInput',{...base,isBlocking:true,questions:[{...questions[0],isSecret:true}]},15);
+  assert.deepEqual(await cards(),[]);
+  assert.deepEqual(h.calls.decisions.at(-1),[15,{answers:{}}]);
+});
+
+test('文件变更与本轮同一 item 绑定，缺失范围可拒绝，不能批准', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const base={threadId:'t1',turnId:'same',itemId:'edit'};
+  await h.event('item/started',{threadId:'t1',turnId:'same',item:{type:'fileChange',id:'edit',changes:[
+    {path:'/tmp/demo/a.ts',kind:{type:'update',move_path:'/tmp/demo/b.ts'},diff:'@@'}]}});
+  await h.event('item/fileChange/requestApproval',base,16);
+  await h.event('item/fileChange/requestApproval',{...base,itemId:'different'},17);
+  const [edit,unknown]=(await h.projection()).groupedQueue.approvals;
+  assert.match(edit!.summary,/a.ts.*b.ts/);
+  assert.equal(unknown!.external,'waiting');
+  await h.sessions.respondApproval(edit!.interventionKey,true);
+  await h.sessions.respondApproval(unknown!.interventionKey,false);
+  assert.deepEqual(h.calls.decisions,[[16,{decision:'accept'}],[17,{decision:'decline'}]]);
+});
+
+test('MCP 表单可拒绝，文件范围变化作废旧键，未知阻塞请求不可批准', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const params={threadId:'t1',turnId:'same',itemId:'file'};
+  await h.event('mcpServer/elicitation/request',{...params,serverName:'demo',mode:'form',message:'确认？',requestedSchema:{type:'object',properties:{}}},41);
+  const [mcp]=h.sessions.pending();
+  assert.equal(mcp?.external,'approval');
+  await h.sessions.respondApproval(mcp.interventionKey,false);
+  assert.deepEqual(h.calls.decisions,[[41,{action:'decline'}]]);
+  await h.event('item/fileChange/requestApproval',params,42);
+  const key=h.sessions.pending()[0]!.interventionKey;
+  await h.event('item/fileChange/patchUpdated',{...params,changes:[{path:'/tmp/a.ts',kind:{type:'delete'}}]});
+  assert.match(h.sessions.pending()[0]!.summary,/删除.*a.ts/);
+  await assert.rejects(h.sessions.respondApproval(key,true));
+  await h.event('future/requestApproval',params,43);
+  assert.equal(h.sessions.pending().length,1);
+  assert.deepEqual(h.calls.decisions.at(-1),[43,'unsupported']);
+});
+
+test('MCP 只提交用户批准的单次选项，不支持的表单、URL 与敏感问题独立收尾', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const base = { threadId:'t1', turnId:'same', serverName:'demo', mode:'form', message:'读取日程？' };
+  const ask = (id:number, extra:object) => h.event('mcpServer/elicitation/request',{...base,...extra},id);
+  await ask(51,{requestedSchema:{type:'object',properties:{decision:{type:'string',enum:['always','once']}},required:['decision']}});
+  const [card]=h.sessions.pending();
+  assert.equal(card?.external,'approval');
+  assert.match(card.summary,/demo.*读取日程/);
+  await h.sessions.respondApproval(card.interventionKey,true);
+  await assert.rejects(h.sessions.respondApproval(card.interventionKey,true));
+  await ask(52,{mode:'url',url:'https://example.org'});
+  await ask(53,{requestedSchema:{type:'object',properties:{password:{type:'string'}},required:['password']}});
+  await ask(54,{turnId:null,requestedSchema:{type:'object',properties:{}}});
+  await h.event('item/tool/requestUserInput',{...base,itemId:'ask',isBlocking:true,questions:[{id:'x',isSecret:true,question:'密码'}]},55);
+  assert.deepEqual(h.calls.decisions,[[51,{action:'accept',content:{decision:'once'}}],[52,{action:'cancel'}],
+    [53,{action:'cancel'}],[54,{action:'cancel'}],[55,{answers:{}}]]);
+  assert.deepEqual(h.sessions.pending(),[]);
+  assert.equal((await h.sessions.list())[0]?.activeTurnId,'same');
+});
+
+test('老版请求按会话归属和本次决定回复，不代批未知请求',async t=>{
+  const h=await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const params={conversationId:'t1',callId:'old'};
+  await h.event('execCommandApproval',{...params,command:['git','status'],cwd:'/tmp/demo'},61);
+  await h.event('applyPatchApproval',{...params,fileChanges:{'/tmp/demo/a':{type:'add',content:'test'}}},62);
+  const [exec,patch]=h.sessions.pending();
+  assert.match(exec!.summary,/git status/);
+  assert.match(patch!.summary,/新增.*demo\/a/);
+  await h.sessions.respondApproval(exec!.interventionKey,true);
+  await h.sessions.respondApproval(patch!.interventionKey,false);
+  assert.deepEqual(h.calls.decisions,[[61,{decision:'approved'}],[62,{decision:{denied:{rejection:'用户拒绝本次请求'}}}]]);
+  assert.equal(h.calls.sends,1);
+});
+
+test('持续授权只使用当前请求的原生选项，不能伪造、扩权或重放', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const base = { threadId:'t1', turnId:'same', itemId:'tool' };
+  const command = 'item/commandExecution/requestApproval';
+  const prefix = ['npm','test'];
+  const rule = { acceptWithExecpolicyAmendment:{execpolicy_amendment:prefix} };
+  await h.event(command, {...base,command:'npm test -- foo',proposedExecpolicyAmendment:prefix,availableDecisions:['accept',rule,'cancel']}, 71);
+  const [card] = (await h.projection()).groupedQueue.approvals;
+  assert.match(card!.persistentGrant!, /\["npm","test"\]/);
+  assert.equal(card!.sessionGrant, undefined);
+  const key = {interventionKey:card!.interventionKey};
+  const ipc = 'externalSessionsRespondApproval';
+  assert.partialDeepStrictEqual(await h.call(ipc,{...key,grant:'persistent',prefix:['npm']}),{ok:false});
+  assert.partialDeepStrictEqual(await h.call(ipc,{...key,grant:'session'}),{error:{code:'WICK_409'}});
+  await h.value(ipc,{...key,grant:'persistent'});
+  assert.partialDeepStrictEqual(await h.call(ipc,{...key,grant:'persistent'}),{error:{code:'WICK_409'}});
+  await h.event(command,{...base,command:'npm test',proposedExecpolicyAmendment:['npm'],availableDecisions:['accept','acceptForSession',rule]},72);
+  const [next] = h.sessions.pending();
+  assert.equal(next!.persistentGrant,undefined);
+  await h.sessions.respondApproval(next!.interventionKey,'session');
+  const net = {host:'example.org',action:'allow'};
+  await h.event(command,{...base,networkApprovalContext:{host:net.host,protocol:'https'},proposedNetworkPolicyAmendments:[{...net,action:'deny'},net]},73);
+  await h.sessions.respondApproval(h.sessions.pending()[0]!.interventionKey,'persistent');
+  const permissions = {fileSystem:{write:['/tmp/a']}};
+  await h.event('item/permissions/requestApproval',{...base,permissions},74);
+  await h.sessions.respondApproval(h.sessions.pending()[0]!.interventionKey,'session');
+  await h.event('item/fileChange/requestApproval',base,75);
+  const waiting = h.sessions.pending()[0]!;
+  assert.equal(waiting.sessionGrant,undefined);
+  await assert.rejects(h.sessions.respondApproval(waiting.interventionKey,'session'));
+  await h.event('item/fileChange/patchUpdated',{...base,changes:[{path:'/tmp/a',kind:{type:'add'}}]});
+  await assert.rejects(h.sessions.respondApproval(waiting.interventionKey,'session'));
+  await h.sessions.respondApproval(h.sessions.pending()[0]!.interventionKey,'session');
+  await h.event('mcpServer/elicitation/request',{...base,serverName:'日历',message:'读取日程',mode:'form',
+    requestedSchema:{type:'object',properties:{decision:{type:'string',enum:['once','allow_session','always']}}}},76);
+  await h.sessions.respondApproval(h.sessions.pending()[0]!.interventionKey,'session');
+  assert.deepEqual(h.calls.decisions,[
+    [71,{decision:rule}],[72,{decision:'acceptForSession'}],
+    [73,{decision:{applyNetworkPolicyAmendment:{network_policy_amendment:net}}}],
+    [74,{permissions,scope:'session'}],[75,{decision:'acceptForSession'}],
+    [76,{action:'accept',content:{decision:'allow_session'}}],
+  ]);
+});
+
+test('持续授权拒绝不匹配的主机、隐含附加权限和禁用持久化的服务', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  const base = {threadId:'t1',turnId:'same',itemId:'tool'};
+  await h.event('item/commandExecution/requestApproval',{...base,networkApprovalContext:{host:'a.test',protocol:'https'},
+    proposedNetworkPolicyAmendments:[{host:'a.test',action:'deny'},{host:'b.test',action:'allow'}]},81);
+  await h.event('item/commandExecution/requestApproval',{...base,command:'npm test',
+    additionalPermissions:{network:{enabled:true}},proposedExecpolicyAmendment:['npm']},82);
+  await h.event('mcpServer/elicitation/request',{...base,serverName:'日历',mode:'form',message:'读取日程',
+    _meta:{allowPersistentApproval:false},requestedSchema:{type:'object',properties:{decision:{type:'string',enum:['once','always']}}}},83);
+  const cards = h.sessions.pending();
+  assert.equal(cards.length,3);
+  for (const card of cards) {
+    assert.equal(card.persistentGrant,undefined);
+    await assert.rejects(h.sessions.respondApproval(card.interventionKey,'persistent'));
+  }
+  assert.equal(cards[1]!.sessionGrant,undefined);
+  assert.deepEqual(h.calls.decisions,[]);
+  await h.event('execCommandApproval',{conversationId:'t1',callId:'old',command:['pwd'],cwd:'/tmp'},84);
+  await h.sessions.respondApproval(h.sessions.pending().at(-1)!.interventionKey,'session');
+  assert.deepEqual(h.calls.decisions,[[84,{decision:'approved_for_session'}]]);
 });

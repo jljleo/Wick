@@ -106,12 +106,18 @@ export class AutoContextCoordinator {
     surface: AutoContextEntrySurface;
     hasExplicitImages: boolean;
   }): Promise<ResolvedAutoContext> {
-    const target = this.#target;
+    let target = this.#target;
     this.clearSummonTarget();
     if (input.surface === 'workbench') return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'workbench_surface' };
     const settings = await this.#deps.preferences.load();
     if (!settings.autoContextEnabled) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'disabled' };
     if (input.hasExplicitImages) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'explicit_image_override' };
+    if (!target && input.surface === 'global_voice' && this.#deps.desktop) {
+      const frontmost = await this.#deps.desktop.getFrontmostContext({ includeSelectedText: true }).catch(() => null);
+      if (frontmost && frontmost.pid !== this.#deps.selfPid) target = {
+        appName: frontmost.appName, bundleId: frontmost.bundleId, pid: frontmost.pid, windowTitle: frontmost.windowTitle,
+      };
+    }
     if (!target) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'no_external_target' };
 
     const permission = await this.#screenRecordingPermission();

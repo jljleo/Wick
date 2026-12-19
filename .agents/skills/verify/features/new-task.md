@@ -6,7 +6,7 @@ A first-run user lands in an empty workbench Home conversation, opens the new-ta
 
 - `new-task-empty` shows the empty Home state (`Wick · 专属对话` heading and buddy illustration) with no horizontal overflow.
 - `new-task-open` opens the composer with focus in the task-message field and no separate title field.
-- `new-task-draft` enables the primary send action only after text is entered.
+- `new-task-draft` enables the primary send action for text, images or a file, and disables it again when the draft is emptied.
 - `new-task-longdraft` keeps a long CJK draft scrollable inside the composer instead of clipping it.
 - `new-task-file-context` shows the read-only `文件`/`文件夹` picker and lets a file chip join the draft; a file-only draft can be sent.
 

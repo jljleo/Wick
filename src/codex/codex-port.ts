@@ -1,7 +1,7 @@
 import type { LocalFileCapability } from '../local/local-file-capability.ts';
 import { execFile } from 'node:child_process';
 import { SEATBELT_BINARY, sandboxStringLiteral } from '../local/seatbelt-profile.ts';
-import { access, readFile, realpath, lstat } from 'node:fs/promises';
+import { readFile, realpath, lstat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import type { CodexEnvironment } from './codex-contract.ts';
@@ -9,8 +9,9 @@ import { connectAppServer } from './codex-app-server.ts';
 
 export interface CodexConnection {
   request(method: string, params: Record<string, unknown>): Promise<unknown>;
-  startSession(cwd: string): Promise<unknown>;
-  sendTurn(params: { threadId: string; expectedTurnId?: string; input: unknown[] }): Promise<unknown>;
+  startSession(cwd?: string): Promise<unknown>;
+  sendTurn(params: { threadId: string; clientUserMessageId?: string; expectedTurnId?: string; input: unknown[] }): Promise<unknown>;
+  rejectRequest(id: string | number): void;
   respondApproval(id: string | number, result: unknown): void;
   close(): Promise<void>;
 }
@@ -85,14 +86,15 @@ export function createCodexPort(local: LocalFileCapability): CodexPort {
       return { paths, listeners };
     },
     connect: (event, disconnected) => connectAppServer(options.env, event, disconnected),
-    async openDesktop(url) { await run('/usr/bin/open', ['-a', 'Codex', url], options); },
+    async openDesktop(url) { await run('/usr/bin/open', ['-b', 'com.openai.codex', url], options); },
     async openTerminal(command) {
       await run('/usr/bin/osascript', ['-e', 'on run argv', '-e', 'tell application "Terminal"',
-        '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e', 'end run', command], options);
+        '-e', 'do script (item 1 of argv)', '-e', 'activate', '-e', 'end tell', '-e', 'end run', command], options);
     },
     async probeEnvironment() {
-      const desktopInstalled = await Promise.any(['/Applications', homedir() + '/Applications']
-        .map(dir => access(dir + '/Codex.app'))).then(() => true, () => false);
+      const desktopInstalled = await run('/usr/bin/osascript', ['-e', 'use framework "AppKit"', '-e',
+        `return (current application's NSWorkspace's sharedWorkspace()'s URLForApplicationWithBundleIdentifier:"com.openai.codex") is not missing value`,
+      ], options).then(({ stdout }) => stdout.trim() === 'true', () => false);
       const version = await run('codex', ['--version'], options)
         .then(({ stdout }) => /^codex-cli (\d+\.\d+\.\d+[\w.-]*)/m.exec(stdout)?.[1] ?? null, () => null);
       const loggedIn = version !== null && await run('codex', ['login', 'status'], options)

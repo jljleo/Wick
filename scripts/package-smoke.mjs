@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { access, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,7 +10,7 @@ import { _electron as electron } from 'playwright';
 if (process.platform !== 'darwin') throw new Error('package:smoke 目前只验证 macOS 产物。');
 
 const archDir = process.arch === 'arm64' ? 'mac-arm64' : 'mac';
-const appBundle = process.env.WICK_APP ?? join(process.cwd(), 'release', archDir, 'Wick.app');
+const appBundle = await realpath(process.env.WICK_APP ?? join(process.cwd(), 'release', archDir, 'Wick.app'));
 const resources = join(appBundle, 'Contents/Resources');
 const extensionRoot = resolve(resources, 'extensions/chromium');
 const helperBinary = resolve(resources, 'native/wick-helper');

@@ -127,7 +127,8 @@ export function PermanentChatView({
     ...external.flatMap(session => session.dispatches.filter(d => d.kind !== 'evidence_followup').map(receipt => ({
       at: receipt.createdAt,
       key: receipt.dispatchId,
-      node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt} />,
+      node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt}
+        superseded={receipt.superseded} />,
     }))),
     ...(homeDetail?.messages ?? []).map(message => ({
       at: message.at,

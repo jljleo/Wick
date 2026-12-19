@@ -65,8 +65,14 @@ test('外部回执区分本轮与排队，终端受阻可复制，停止跟进�
   try {
     const { rerender } = render(<ExternalReceiptCard session={session} receipt={{ deliveryMode: 'appended_current_turn', receiptState: 'running' }} />);
     expect(screen.getByText('本轮已收到')).toBeVisible();
+    expect(screen.queryByRole('button', { name:'打开原会话' })).toBeNull();
     rerender(<ExternalReceiptCard session={session} receipt={{ deliveryMode: 'queued_next_turn', receiptState: 'queued' }} />);
     expect(screen.getByText('已排入下一轮，当前执行仍可能继续')).toBeVisible();
+    expect(screen.queryByRole('button', { name:'打开原会话' })).toBeNull();
+    rerender(<ExternalReceiptCard session={{...session,lastKnownStatus:'completed',canOpenNative:true}} receipt={{ deliveryMode:'started',receiptState:'completed' }} />);
+    vi.mocked(fake.externalSessionsOpenNative).mockResolvedValueOnce({ target: 'desktop' });
+    fireEvent.click(screen.getByRole('button', { name: '打开原会话' }));
+    expect(await screen.findByText(/Codex 桌面端/)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '打开原会话' }));
     fireEvent.click(await screen.findByRole('button', { name: '复制恢复命令' }));
     expect(writeText).toHaveBeenCalledWith(command);
@@ -74,4 +80,44 @@ test('外部回执区分本轮与排队，终端受阻可复制，停止跟进�
     fireEvent.click(screen.getByRole('button', { name: '停止跟进' }));
     expect(stop).toHaveBeenCalledWith({ externalSessionId: 'session', followState: 'stopped' });
   } finally { vi.unstubAllGlobals(); uninstall(); }
+});
+
+test('未确认回执需先提示重复风险，取消不发送，确认后只传回执标识', async () => {
+  const fake = new FakeWickBridge();
+  const uninstall = fake.installAsWindowGlobal();
+  const retry = vi.spyOn(fake, 'externalSessionsRetry');
+  try {
+    render(<ExternalReceiptCard session={{ externalSessionId: 's', title: '检查', followState: 'following', lastKnownStatus: 'idle' }}
+      receipt={{ dispatchId: 'd', deliveryMode: 'started', receiptState: 'unknown', userRawText: '检查代码' }} />);
+    fireEvent.click(screen.getByRole('button', { name: '重新投递' }));
+    expect(screen.getByText(/可能重复执行/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(retry).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重新投递' }));
+    expect(screen.getByText(/重新附上/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '仅重投原话' }));
+    expect(retry).toHaveBeenCalledWith({ externalSessionId: 's', dispatchId: 'd', receiptState: 'unknown' });
+    expect(await screen.findByText(/重投已受理/)).toBeVisible();
+  } finally { uninstall(); }
+});
+
+test('现场可用时确认原样重投，现场失效后需重新确认文字模式', async () => {
+  const fake = new FakeWickBridge();
+  const uninstall = fake.installAsWindowGlobal();
+  const retry = vi.spyOn(fake, 'externalSessionsRetry');
+  const session = { externalSessionId: 's', title: '检查', followState: 'following', lastKnownStatus: 'idle' } as const;
+  const receipt = { dispatchId: 'd', deliveryMode: 'started', receiptState: 'failed' } as const;
+  const card = (withContext?: true) => <ExternalReceiptCard session={session} receipt={{ ...receipt, withContext }} />;
+  try {
+    const { rerender } = render(card(true));
+    fireEvent.click(screen.getByRole('button', { name: '重新投递' }));
+    expect(screen.getByText(/当时发送的截图或附件信息/)).toBeVisible();
+    rerender(card());
+    expect(screen.queryByRole('button', { name: '仅重投原话' })).toBeNull();
+    rerender(card(true));
+    fireEvent.click(screen.getByRole('button', { name: '重新投递' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认重投原始现场' }));
+    expect(retry).toHaveBeenCalledWith({ externalSessionId: 's', dispatchId: 'd', receiptState: 'failed', withContext: true });
+    expect(await screen.findByText(/重投已受理/)).toBeVisible();
+  } finally { uninstall(); }
 });

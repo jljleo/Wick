@@ -82,7 +82,7 @@ export class VoiceCoordinator {
     };
     const senderIsMain = meta?.senderIsMain ?? input.source === 'workbench';
     this.#pendingOrigin = senderIsMain
-      ? { window: 'main', scope: target.kind === 'home' ? 'permanent' : target.kind === 'new_task' ? 'draft' : `task:${target.taskId}` }
+      ? { window: 'main', scope: target.kind === 'home' || target.kind === 'codex_answer' ? 'permanent' : target.kind === 'new_task' ? 'draft' : `task:${target.taskId}` }
       : { window: 'companion', scope: 'companion' };
     this.#wake();
     try {
@@ -116,7 +116,7 @@ export class VoiceCoordinator {
     const origin = this.#pendingOrigin;
     this.#pendingContext = null;
     const voice = this.#voice();
-    if (!delivery.autoSend || !voice) {
+    if (delivery.target.kind === 'codex_answer' || !delivery.autoSend || !voice) {
       this.#draft({
         draftId: crypto.randomUUID(),
         text: delivery.text,

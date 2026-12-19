@@ -1313,7 +1313,7 @@ export class HostApp {
       || snapshot.phase === 'listening'
       || snapshot.phase === 'transcribing';
     const islandActive = captureActive || (snapshot.phase === 'error' && Boolean(snapshot.error));
-    this.#companion?.setVoiceListeningActive(islandActive);
+    this.#companion?.setVoiceListeningActive(islandActive && snapshot.target?.kind !== 'codex_answer');
     this.#syncOutsideClickGuard(snapshot);
     this.#syncVoiceEscapeShortcut(captureActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
@@ -1364,7 +1364,7 @@ export class HostApp {
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
-    if (origin.window === 'companion') {
+    if (origin.window === 'companion' && draft.target.kind !== 'codex_answer') {
       this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     }
     const owner = origin.window === 'companion' ? this.#windows.companion : this.#windows.main;

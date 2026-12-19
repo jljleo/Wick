@@ -15,7 +15,7 @@ test.each([true, false])('双窗按证据分层，按轮确认和打开原会话
   const open = vi.spyOn(fake, 'externalSessionsOpenNative');
   const card = { kind: 'delivery' as const, status: 'succeeded' as const, reviewRequired: false,
     taskId: 'receipt', title: 'Codex · 登录', summary: '核对结果',
-    external: { externalSessionId: 'session', turnId: 'turn', verification: {
+    external: { canOpenNative:true, externalSessionId: 'session', turnId: 'turn', verification: {
       reportedItems: ['未改接口'], verifiedItems: verified ? ['测试通过（协议）'] : [], unverifiedGaps: ['移动端验证记录'],
       pendingNextTurnSupplements: ['不能改样式'], needsUserDecision: ['是否继续'], requirements: ['修复登录'],
       read: false, wickTokens: 0 as const, externalTokens: null, followupId: null,
@@ -37,6 +37,13 @@ test.each([true, false])('双窗按证据分层，按轮确认和打开原会话
     expect(ack).toHaveBeenCalledWith({ externalSessionId: 'session', turnId: 'turn' });
     ack.mockClear();
   }
+  open.mockResolvedValue({target:'manual_command',command:'codex resume thread',message:'终端被拒绝',projectPath:'/demo',externalThreadId:'thread'});
+  for (const view of [island,main]) {
+    await act(async () => fireEvent.click(view.getByRole('button', { name: '打开原会话' })));
+    expect(view.getByText('终端被拒绝')).toBeTruthy();
+    expect(view.getByRole('button', { name:'复制恢复命令' })).toBeTruthy();
+  }
+  expect(ack).not.toHaveBeenCalled();
   await act(async () => fireEvent.click(main.getByRole('button', { name: '已读' })));
   expect(ack).toHaveBeenCalledWith({ externalSessionId: 'session', turnId: 'turn' });
 });
