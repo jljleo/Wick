@@ -176,6 +176,7 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents);
     assert.deepEqual(mouseEventsAfterOpen.at(-1), { ignore: true, forward: true });
     // Moving the pointer onto the visible island card turns click-through off so the card stays interactive.
+    await page.waitForFunction(() => document.querySelector('[data-island-surface="input"]')?.getAnimations().length === 0);
     const cardBox = await page.locator('[data-testid="island-shell"]').boundingBox();
     assert.ok(cardBox && cardBox.width > 0 && cardBox.height > 0, 'drawer island shell should have visible bounds');
     await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
@@ -194,6 +195,8 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await page.waitForFunction(async () => !(await window.wick.getCompanionState()).drawerOpen);
     assert.equal(await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.isVisible()), true);
+    // 主进程关闭抽屉后，渲染层仍可能在收起动画中。
+    await page.waitForFunction(() => document.querySelector('[data-island-surface="idle"]')?.getAnimations().length === 0);
     const [companionBounds, mainBounds, islandRect, topbarRects] = await Promise.all([
       app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=companion'))!.getContentBounds()),
