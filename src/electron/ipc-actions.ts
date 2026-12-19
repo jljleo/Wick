@@ -600,7 +600,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('getVoiceState', empty, () => requireVoice().getState());
   register('setVoiceSettings', voiceSettingsSchema, input => {
     const companionHotkey: string = companion.getState().hotkey;
-    if (input.voiceHotkey !== 'disabled' && companionHotkey !== 'disabled' && input.voiceHotkey === companionHotkey) {
+    const requestedVoiceAccelerator = input.voiceHotkey === 'Custom' ? input.recordedVoiceHotkey?.accelerator : input.voiceHotkey;
+    if (requestedVoiceAccelerator !== 'disabled' && companionHotkey !== 'disabled' && requestedVoiceAccelerator === companionHotkey) {
       throw new UserError('语音快捷键与伴侣窗快捷键冲突，请更换其中一个。', 409);
     }
     return requireVoice().setSettings(input);

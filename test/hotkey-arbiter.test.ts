@@ -135,6 +135,18 @@ test('语音热键统一归口：全局加速键与 Swift Helper 绑定同步，
   arbiter.dispose();
 });
 
+test('自定义组合键走 Electron，单个修饰键走原生 helper', async () => {
+  const { ports: p, registered, helper } = ports();
+  const arbiter = new HotkeyArbiter(p);
+  assert.deepEqual(await arbiter.setVoiceHotkey('Custom', () => {}, { accelerator: 'Alt+K', label: '⌥ K' }), { registered: true, conflict: false });
+  assert.equal(registered.has('Alt+K'), true);
+  assert.deepEqual(helper.at(-1), { key: 'none', holdMs: 300 });
+  assert.deepEqual(await arbiter.setVoiceHotkey('Custom', () => {}, { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' }), { registered: true, conflict: false });
+  assert.equal(registered.has('Alt+K'), false);
+  assert.deepEqual(helper.at(-1), { key: 'custom', holdMs: 300, keyCode: 59, modifier: 'control' });
+  arbiter.dispose();
+});
+
 test('唤出热键冲突只报告不抛错，切换与 disabled 会释放旧加速键，dispose 释放全部', async () => {
   const { ports: p, registered } = ports(['Alt+Space']);
   const arbiter = new HotkeyArbiter(p);

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { CompanionHotkey } from '../../electron/contract.ts';
 import type { VoiceHotkey } from '../../voice/voice-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
@@ -25,12 +26,38 @@ const VOICE_HOTKEYS: { value: VoiceHotkey; label: string }[] = [
   { value: 'Alt+Shift+V', label: '⌥ ⇧ V' },
   { value: 'CommandOrControl+Shift+V', label: '⌘ ⇧ V' },
   { value: 'disabled', label: '关闭' },
+  { value: 'Custom', label: '自定义按键' },
 ];
+
+function recordedAccelerator(event: ReactKeyboardEvent): { accelerator: string; label: string; preset?: VoiceHotkey; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' } | null {
+  const code = event.code;
+  if (!code) return null;
+  const side = event.location === 1 ? '左' : event.location === 2 ? '右' : '';
+  if (code === 'Fn') return { accelerator: 'Function', label: event.key || 'Fn', keyCode: 63, modifier: 'function' };
+  if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) return { accelerator: code.replace(/^Key/, ''), label: event.key || code };
+  if (!event.metaKey && !event.ctrlKey && !event.shiftKey && event.altKey && /^Alt/.test(code)) {
+    return { accelerator: side === '右' ? 'RightOption' : 'LeftOption', label: `${side || '左'} ⌥`, preset: side === '右' ? 'RightOption' : 'LeftOption' };
+  }
+  const modifierOnly = /^(Alt|Control|Shift|Meta|Fn)/.test(code) && [event.altKey, event.ctrlKey, event.shiftKey, event.metaKey].filter(Boolean).length <= 1;
+  if (modifierOnly) {
+    const modifier = code.startsWith('Alt') ? 'option' : code.startsWith('Control') ? 'control' : code.startsWith('Shift') ? 'shift' : code.startsWith('Meta') ? 'command' : 'function';
+    const keyCodes: Record<string, number> = {
+      AltLeft: 58, AltRight: 61, ControlLeft: 59, ControlRight: 62,
+      ShiftLeft: 56, ShiftRight: 60, MetaLeft: 55, MetaRight: 54, Fn: 63,
+    };
+    return { accelerator: modifier.charAt(0).toUpperCase() + modifier.slice(1), label: event.key || code, keyCode: keyCodes[code], modifier };
+  }
+  const modifiers = [event.metaKey ? 'CommandOrControl' : '', event.ctrlKey ? 'Control' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : ''].filter(Boolean);
+  const key = code.replace(/^Key/, '').replace(/^Digit/, '');
+  if (/^(Alt|Meta|Control|Shift)/.test(key)) return null;
+  return { accelerator: [...modifiers, key].join('+'), label: `${modifiers.join(' ')} ${event.key || key}`.trim() };
+}
 
 export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSettings?: () => void }) {
   const state = useAppStore(store => store.companionState);
   const voiceState = useAppStore(store => store.voiceState);
   const [error, setError] = useState('');
+  const [recording, setRecording] = useState(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
   // 快捷键写入会重注册全局热键：串行执行，避免快速连续修改互相覆盖。
   const run = (action: () => Promise<unknown>) => {
@@ -93,12 +120,25 @@ export function HotkeyCompanionSection({ onOpenVoiceSettings }: { onOpenVoiceSet
               const voiceHotkey = VOICE_HOTKEYS.find(item => item.value === value)?.value;
               const settings = voiceState?.settings;
               if (voiceHotkey && settings) {
-                void run(() => getDesktopApi().setVoiceSettings({ ...settings, voiceHotkey }));
+                void run(() => getDesktopApi().setVoiceSettings({ ...settings, voiceHotkey, recordedVoiceHotkey: voiceHotkey === 'Custom' ? settings.recordedVoiceHotkey : undefined }));
               }
             }}
             options={VOICE_HOTKEYS}
             className="w-[220px] shrink-0"
           />
+          {voiceState?.settings.voiceHotkey === 'Custom' && (
+            <Button type="button" variant="secondary" size="sm" onClick={() => setRecording(true)} onKeyDown={event => {
+              if (!recording) return;
+              event.preventDefault();
+              const captured = recordedAccelerator(event);
+              if (!captured || !voiceState) return;
+              setRecording(false);
+              const settings = voiceState.settings;
+              void run(() => getDesktopApi().setVoiceSettings({ ...settings, voiceHotkey: captured.preset ?? 'Custom', recordedVoiceHotkey: captured.preset ? undefined : { accelerator: captured.accelerator, label: captured.label, keyCode: captured.keyCode, modifier: captured.modifier } }));
+            }}>
+            {recording ? '请按下要使用的按键' : (voiceState.settings.recordedVoiceHotkey?.label ?? '录入实际按键')}
+          </Button>
+          )}
         </SettingRow>
 
         <div className="settings-actions flex flex-wrap gap-2">

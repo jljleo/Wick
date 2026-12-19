@@ -285,6 +285,15 @@ function sha256(bytes: Buffer): string {
 test('语音契约拒绝非法热键、语速、空任务与未知字段', () => {
   const valid = { ...DEFAULT_VOICE_SETTINGS };
   assert.deepEqual(parseVoiceInput(voiceSettingsSchema, valid), valid);
+  assert.deepEqual(parseVoiceInput(voiceSettingsSchema, {
+    ...valid,
+    voiceHotkey: 'Custom',
+    recordedVoiceHotkey: { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' },
+  }).recordedVoiceHotkey, { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' });
+  assert.throws(
+    () => parseVoiceInput(voiceSettingsSchema, { ...valid, voiceHotkey: 'Custom', recordedVoiceHotkey: { accelerator: 'Control', label: '⌃', modifier: 'control' } }),
+    error => (error as { status?: number }).status === 400,
+  );
   assert.throws(
     () => parseVoiceInput(voiceSettingsSchema, { ...valid, voiceHotkey: 'Space' }),
     error => (error as { status?: number }).status === 400,

@@ -56,7 +56,7 @@ export const helperDragZoneSchema = z.object({
 }).strict();
 export type HelperDragZone = z.infer<typeof helperDragZoneSchema>;
 
-export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'none']);
+export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'custom', 'none']);
 export type HelperVoiceKey = z.infer<typeof helperVoiceKeySchema>;
 
 export const helperVoiceHotkeyActionSchema = z.enum(['ptt_start', 'ptt_end', 'hands_free_toggle', 'cancel']);
@@ -113,6 +113,8 @@ export const helperRequestSchema = z.discriminatedUnion('cmd', [
     cmd: z.literal('set_voice_hotkey'),
     key: helperVoiceKeySchema,
     holdMs: z.number().int().min(0).max(5_000),
+    keyCode: z.number().int().min(0).max(255).optional(),
+    modifier: z.enum(['option', 'control', 'shift', 'command', 'function']).optional(),
   }).strict(),
   z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('get_speech_permissions') }).strict(),
   z.object({

@@ -1282,10 +1282,12 @@ export class HostApp {
   #syncVoiceHotkey(): void {
     const voice = this.#voice;
     if (!voice) return;
-    const key = voice.getState().settings.voiceHotkey;
-    if (this.#voiceHotkeyApplied === key) return;
-    this.#voiceHotkeyApplied = key;
-    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey()).catch(() => { this.#voiceHotkeyApplied = null; });
+    const settings = voice.getState().settings;
+    const key = settings.voiceHotkey;
+    const applied = JSON.stringify({ key, recorded: settings.recordedVoiceHotkey ?? null });
+    if (this.#voiceHotkeyApplied === applied) return;
+    this.#voiceHotkeyApplied = applied;
+    void this.#arbiter.setVoiceHotkey(key, () => this.#handleVoiceHotkey(), settings.recordedVoiceHotkey).catch(() => { this.#voiceHotkeyApplied = null; });
   }
 
   #broadcastProactivityChanged(state?: ProactivityActiveState): void {

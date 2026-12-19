@@ -38,6 +38,8 @@ private final class WallaHelper: NSObject {
     private var exiting = false
 
     private var voiceKey = "none"
+    private var customKeyCode: UInt16 = 0
+    private var customModifier = ""
     private var holdMs = 300
     private var holdTimer: Timer?
     private var hotkeyPressed = false
@@ -567,15 +569,28 @@ extension WallaHelper {
         case "right_option": return 61
         case "left_option": return 58
         case "fn": return 63
+        case "custom": return customKeyCode
         default: return 0
         }
     }
 
     private func handleSetVoiceHotkey(_ request: [String: Any], id: String) {
         let key = request["key"] as? String ?? ""
-        guard ["right_option", "left_option", "fn", "none"].contains(key) else {
+        guard ["right_option", "left_option", "fn", "custom", "none"].contains(key) else {
             respondError(id: id, code: "invalid_hotkey", message: "unsupported voice hotkey")
             return
+        }
+        let modifier = request["modifier"] as? String ?? ""
+        if key == "custom" {
+            guard let rawKeyCode = number(request["keyCode"]), rawKeyCode >= 0, rawKeyCode <= 255, ["option", "control", "shift", "command", "function"].contains(modifier) else {
+                respondError(id: id, code: "invalid_hotkey", message: "custom modifier requires keyCode and modifier")
+                return
+            }
+            customKeyCode = UInt16(rawKeyCode)
+            customModifier = modifier
+        } else {
+            customKeyCode = 0
+            customModifier = ""
         }
         let requestedHold = number(request["holdMs"]).map(Int.init) ?? 300
         voiceKey = key
@@ -625,10 +640,6 @@ extension WallaHelper {
         pttStarted = false
     }
 
-    /// AppKit `.option` matches both Option keys; device-dependent flags distinguish left vs right physical key.
-    private static let leftOptionMask = NSEvent.ModifierFlags(rawValue: 0x20)
-    private static let rightOptionMask = NSEvent.ModifierFlags(rawValue: 0x40)
-
     private func handleFlagsChanged(_ event: NSEvent) {
         guard voiceKey != "none" else { return }
         let flags = event.modifierFlags
@@ -636,12 +647,29 @@ extension WallaHelper {
             let isDown: Bool
             switch voiceKey {
             case "fn": isDown = flags.contains(.function)
-            case "left_option": isDown = flags.contains(Self.leftOptionMask)
-            case "right_option": isDown = flags.contains(Self.rightOptionMask)
-            default: isDown = flags.contains(.option)
+            // keyCode distinguishes the physical side. `.option` remains stable on JIS layouts.
+            case "left_option", "right_option": isDown = flags.contains(.option)
+            case "custom":
+                switch customModifier {
+                case "option": isDown = flags.contains(.option)
+                case "control": isDown = flags.contains(.control)
+                case "shift": isDown = flags.contains(.shift)
+                case "command": isDown = flags.contains(.command)
+                case "function": isDown = flags.contains(.function)
+                default: isDown = false
+                }
+            default: isDown = false
             }
             if isDown {
-                let extra: NSEvent.ModifierFlags = [.command, .control, .shift]
+                var extra: NSEvent.ModifierFlags = [.command, .control, .shift]
+                if voiceKey == "custom" {
+                    switch customModifier {
+                    case "command": extra.remove(.command)
+                    case "control": extra.remove(.control)
+                    case "shift": extra.remove(.shift)
+                    default: break
+                    }
+                }
                 if !flags.intersection(extra).isEmpty {
                     cancelHotkey()
                     return

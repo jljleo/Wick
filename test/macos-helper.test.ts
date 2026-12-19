@@ -1091,7 +1091,13 @@ test('Swift helper keeps dataPlayedBack callback, preserves attachment on engine
   assert.ok(finishBody.includes('stopOutsideClickGuard()'), 'finish() must tear down outsideClickMonitor');
 });
 
-test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 Option 掩码与尾音 flush', () => {
+test('JIS keyboard Option hotkeys use the layout-independent option flag', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+  assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/,
+    'left/right Option must use AppKit’s layout-independent option flag');
+});
+
+test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 Option 与尾音 flush', () => {
   const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
 
   // S06-6：跨引擎互停 + 只承认自己的 utterance
@@ -1114,9 +1120,10 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   assert.ok(configBody.includes('audioEngine.reset()'), '必须 reset 引擎');
   assert.equal(/guard captureMode != "none" else \{ return \}/.test(configBody), false, '不得在 reset 之前提前返回');
 
-  // S06-9：设备掩码区分左右 Option，tap 异步写 stdout，正常停麦 flush 尾音，死字段已删
-  assert.ok(swift.includes('NSEvent.ModifierFlags(rawValue: 0x20)'), '缺少左 Option 设备掩码');
-  assert.ok(swift.includes('NSEvent.ModifierFlags(rawValue: 0x40)'), '缺少右 Option 设备掩码');
+  // S06-9：物理 keyCode 区分左右 Option，布局无关标志判断按下，tap 异步写 stdout，正常停麦 flush 尾音，死字段已删
+  assert.ok(swift.includes('case "left_option": return 58'), '缺少左 Option keyCode');
+  assert.ok(swift.includes('case "right_option": return 61'), '缺少右 Option keyCode');
+  assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/, 'Option 必须使用布局无关标志');
   assert.equal(/audioConverter/.test(swift), false, '死字段 audioConverter 必须删除');
   const drainBody = swift.match(/private func drainPcm\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(drainBody, 'drainPcm not found');

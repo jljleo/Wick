@@ -164,7 +164,7 @@ export class MacosHelperSupervisor {
   readonly #playbackEndedListeners = new Set<(reason: HelperPlaybackEndedReason) => void>();
   readonly #userTakeoverListeners = new Set<(event: HelperUserTakeoverEvent['data']) => void>();
   readonly #outsideClickListeners = new Set<(cursor: { x: number; y: number }) => void>();
-  #voiceHotkey: { key: HelperVoiceKey; holdMs: number } | null = null;
+  #voiceHotkey: { key: HelperVoiceKey; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' } | null = null;
   readonly #logger: MacosHelperLogger;
 
   #status: HelperStatus;
@@ -349,7 +349,7 @@ export class MacosHelperSupervisor {
     return parsed.data;
   }
 
-  async setVoiceHotkey(input: { key: HelperVoiceKey; holdMs: number }): Promise<void> {
+  async setVoiceHotkey(input: { key: HelperVoiceKey; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' }): Promise<void> {
     await this.#requireReady();
     await this.#request({
       v: HELPER_PROTOCOL_VERSION,
@@ -357,8 +357,10 @@ export class MacosHelperSupervisor {
       cmd: 'set_voice_hotkey',
       key: input.key,
       holdMs: input.holdMs,
+      ...(input.keyCode === undefined ? {} : { keyCode: input.keyCode }),
+      ...(input.modifier === undefined ? {} : { modifier: input.modifier }),
     });
-    this.#voiceHotkey = { key: input.key, holdMs: input.holdMs };
+    this.#voiceHotkey = { key: input.key, holdMs: input.holdMs, keyCode: input.keyCode, modifier: input.modifier };
   }
 
   async getSpeechPermissions(): Promise<HelperSpeechPermissions> {
@@ -718,6 +720,8 @@ export class MacosHelperSupervisor {
       cmd: 'set_voice_hotkey',
       key: config.key,
       holdMs: config.holdMs,
+      ...(config.keyCode === undefined ? {} : { keyCode: config.keyCode }),
+      ...(config.modifier === undefined ? {} : { modifier: config.modifier }),
     }).catch(() => {
       this.#log('warn', 'macOS helper voice hotkey could not be restored', { key: config.key });
     });
