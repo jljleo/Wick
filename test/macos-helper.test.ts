@@ -1124,6 +1124,8 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   assert.ok(swift.includes('case "left_option": return 58'), '缺少左 Option keyCode');
   assert.ok(swift.includes('case "right_option": return 61'), '缺少右 Option keyCode');
   assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/, 'Option 必须使用布局无关标志');
+  assert.match(swift, /isOptionPreset && \(event\.keyCode == 58 \|\| event\.keyCode == 61\)/, 'JIS Option 必须兼容两种物理 keyCode');
+  assert.match(swift, /addLocalMonitorForEvents\(matching: \[\.flagsChanged\]\)/, '前台 Wick 窗口也必须接收修饰键事件');
   assert.equal(/audioConverter/.test(swift), false, '死字段 audioConverter 必须删除');
   const drainBody = swift.match(/private func drainPcm\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(drainBody, 'drainPcm not found');

@@ -29,7 +29,11 @@ private final class WallaHelper: NSObject {
     private var lastDragState = ""
     private var eventMonitor: Any?
     private var hotkeyMonitor: Any?
+    private var localHotkeyMonitor: Any?
     private var keyMonitor: Any?
+    private var localKeyMonitor: Any?
+    private var voiceEventTap: CFMachPort?
+    private var voiceEventTapSource: CFRunLoopSource?
     private var outsideClickMonitor: Any?
     private var outsideClickExcludeRect: HelperRect?
     private var screenObserver: NSObjectProtocol?
@@ -605,11 +609,43 @@ extension WallaHelper {
     }
 
     private func ensureHotkeyMonitors() {
+        if voiceEventTap == nil {
+            let mask = CGEventMask(1) << CGEventType.flagsChanged.rawValue
+            voiceEventTap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .listenOnly,
+                eventsOfInterest: mask,
+                callback: { _, type, event, refcon in
+                    guard let refcon else { return Unmanaged.passUnretained(event) }
+                    let helper = Unmanaged<WallaHelper>.fromOpaque(refcon).takeUnretainedValue()
+                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                        if let tap = helper.voiceEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                    } else if type == .flagsChanged, let nsEvent = NSEvent(cgEvent: event) {
+                        DispatchQueue.main.async { helper.handleFlagsChanged(nsEvent) }
+                    }
+                    return Unmanaged.passUnretained(event)
+                },
+                userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
+            )
+            if let voiceEventTap {
+                voiceEventTapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, voiceEventTap, 0)
+                if let voiceEventTapSource {
+                    CFRunLoopAddSource(CFRunLoopGetMain(), voiceEventTapSource, .commonModes)
+                }
+            }
+        }
         if hotkeyMonitor == nil {
             hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
                 DispatchQueue.main.async {
                     self?.handleFlagsChanged(event)
                 }
+            }
+        }
+        if localHotkeyMonitor == nil {
+            localHotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
+                self?.handleFlagsChanged(event)
+                return event
             }
         }
         if keyMonitor == nil {
@@ -619,16 +655,38 @@ extension WallaHelper {
                 }
             }
         }
+        if localKeyMonitor == nil {
+            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+                self?.cancelHotkeyIfActive()
+                return event
+            }
+        }
     }
 
     private func removeHotkeyMonitors() {
+        if let voiceEventTapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), voiceEventTapSource, .commonModes)
+            self.voiceEventTapSource = nil
+        }
+        if let voiceEventTap {
+            CGEvent.tapEnable(tap: voiceEventTap, enable: false)
+            self.voiceEventTap = nil
+        }
         if let hotkeyMonitor {
             NSEvent.removeMonitor(hotkeyMonitor)
             self.hotkeyMonitor = nil
         }
+        if let localHotkeyMonitor {
+            NSEvent.removeMonitor(localHotkeyMonitor)
+            self.localHotkeyMonitor = nil
+        }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
+        }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
         }
     }
 
@@ -643,7 +701,10 @@ extension WallaHelper {
     private func handleFlagsChanged(_ event: NSEvent) {
         guard voiceKey != "none" else { return }
         let flags = event.modifierFlags
-        if event.keyCode == configuredKeyCode {
+        // Some JIS firmware reports both physical Option keys with the same keyCode.
+        // Keep the preset usable by accepting either physical Option code.
+        let isOptionPreset = voiceKey == "left_option" || voiceKey == "right_option"
+        if event.keyCode == configuredKeyCode || (isOptionPreset && (event.keyCode == 58 || event.keyCode == 61)) {
             let isDown: Bool
             switch voiceKey {
             case "fn": isDown = flags.contains(.function)

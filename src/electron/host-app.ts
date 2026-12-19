@@ -1132,7 +1132,11 @@ export class HostApp {
     this.#voice = voice;
     this.#voiceModels = voiceModels;
     // Helper permission probing waits for the native handshake; never block app startup on it.
-    void voice.load().catch(error => {
+    void voice.load().then(() => {
+      // Apply the persisted preset after the async preferences read, rather than leaving
+      // the helper on the startup default when the UI later shows a different key.
+      this.#syncVoiceHotkey();
+    }).catch(error => {
       this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
     });
     const helper = this.#helper;
