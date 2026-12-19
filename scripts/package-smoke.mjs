@@ -4,8 +4,10 @@ import { randomUUID } from 'node:crypto';
 import { access, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { _electron as electron } from 'playwright';
+import { inspectRunningProfile } from './profile-preflight.mjs';
 
 if (process.platform !== 'darwin') throw new Error('package:smoke 目前只验证 macOS 产物。');
 
@@ -89,6 +91,15 @@ try {
   while (app.windows().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
   const pages = app.windows();
   assert.equal(pages.length, 2);
+  const appProcess = app.process();
+  assert.ok(appProcess?.pid, '打包产物主进程必须暴露有效 PID，才能检查子进程 profile 隔离。');
+  const profileReport = inspectRunningProfile({
+    rootPid: appProcess.pid,
+    appBundle,
+    userData,
+    forbiddenProfiles: [join(homedir(), 'Library', 'Application Support', 'Wick')],
+  });
+  assert.equal(profileReport.ok, true, `打包产物子进程必须全部使用隔离 profile: ${JSON.stringify(profileReport)}`);
   await Promise.all(pages.map(page => page.waitForURL(/^wick:\/\/app\/index\.html\?window=(companion|main)$/, { waitUntil: 'domcontentloaded' })));
   assert.deepEqual(pages.map(page => page.url()).sort(), [
     'wick://app/index.html?window=companion',
