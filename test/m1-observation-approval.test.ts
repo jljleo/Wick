@@ -7,7 +7,8 @@ import { createProactivityHostHarness, waitUntil } from './proactivity-host-harn
 
 const input = () => ({ dispatchId: randomUUID(), homeRunId: randomUUID(), projectPath: '/tmp/demo', title: '检查', userRawText: '测试' });
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-async function fixture(profile?: string) {
+async function fixture(profile?: string, interruptedReads = 0) {
+  const firstRead = Promise.withResolvers<void>();
   let emit!: (event: unknown) => void;
   let drop!: () => void;
   const calls = { starts: 0, sends: 0, reads: [] as unknown[], decisions: [] as unknown[], abort: false, cancel: undefined as AbortController | undefined };
@@ -25,7 +26,13 @@ async function fixture(profile?: string) {
         },
         async request(method, params) {
           if (method === 'thread/resume') calls.cancel?.abort();
-          if (method === 'thread/read') calls.reads.push(params);
+          if (method === 'thread/read') {
+            calls.reads.push(params);
+            firstRead.resolve();
+            if (calls.reads.length <= interruptedReads) {
+              return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'interrupted', completedAt: null }] } };
+            }
+          }
           return { thread: { id: params.threadId, turns: [{ id: 'same', status: 'completed' }] } };
         },
         respondApproval(id, result) { calls.decisions.push([id, result]); },
@@ -36,7 +43,7 @@ async function fixture(profile?: string) {
   const h = await createProactivityHostHarness(() => port, profile);
   if (!profile) await h.value('externalAgentsUpdateSettings', { codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } });
   const sessions = h.hostApp.app.externalSessions;
-  return { ...h, sessions, calls, drop: () => drop(),
+  return { ...h, sessions, calls, firstRead: firstRead.promise, drop: () => drop(),
     projection: async () => (await h.value('getCompanionState') as { projection: IslandProjection }).projection,
     event: async (method: string, params: unknown, id?: number) => { emit({ method, params, id }); await tick(); },
   };
@@ -162,4 +169,63 @@ test('等待建会话或恢复期间取消，零投递', async t => {
   h.calls.cancel = new AbortController();
   await assert.rejects(h.sessions.supplement({ ...input(), externalSessionId, signal: h.calls.cancel.signal }), { name: 'AbortError' });
   assert.equal(h.calls.sends, 1);
+});
+
+test('重启看到尚无结束时间的 interrupted 时只读复核原轮次，不误判终止或重发', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  await h.hostApp.shutdown();
+  const restart = await fixture(h.profile, 1);
+  t.after(restart.cleanup);
+  await waitUntil(() => restart.calls.reads.length > 0, '首次对账');
+  assert.equal((await restart.sessions.list())[0]?.lastKnownStatus, 'running');
+  await waitUntil(() => restart.calls.reads.length === 2, '读取原生终态');
+  assert.equal((await restart.sessions.list())[0]?.lastKnownStatus, 'completed');
+  assert.equal(restart.calls.starts + restart.calls.sends, 0);
+});
+
+test('恢复期间补充未投递且不入队，原轮结束后可以明确重试', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  const { externalSessionId } = await h.sessions.start(input());
+  await h.hostApp.shutdown();
+  const restart = await fixture(h.profile, 1);
+  t.after(restart.cleanup);
+  await waitUntil(() => restart.calls.reads.length > 0);
+  const supplement = { ...input(), externalSessionId };
+  await assert.rejects(restart.sessions.supplement(supplement), /未投递/);
+  assert.equal(restart.calls.sends, 0);
+  assert.equal((await restart.sessions.list())[0]?.dispatches.length, 1);
+  await waitUntil(async () => (await restart.sessions.list())[0]?.lastKnownStatus === 'completed');
+  assert.equal(restart.calls.sends, 0);
+  assert.equal((await restart.sessions.supplement(supplement)).receiptState, 'running');
+  assert.equal(restart.calls.sends, 1);
+});
+
+test('恢复最多退避 15 次，每次只读原轮，耗尽不重发也不猜测终态', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.sessions.start(input());
+  await h.hostApp.shutdown();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const restart = await fixture(h.profile, Infinity);
+  t.after(restart.cleanup);
+  await restart.firstRead;
+  await tick();
+  let reads = 1;
+  for (const ms of [1000,2000,4000,8000,16000,...Array(10).fill(30000)]) {
+    t.mock.timers.tick(ms - 1);
+    await tick();
+    assert.equal(restart.calls.reads.length, reads);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(restart.calls.reads.length, ++reads);
+  }
+  t.mock.timers.tick(60000);
+  await tick();
+  t.mock.timers.reset();
+  assert.equal(restart.calls.reads.length, 16);
+  assert.equal(restart.calls.starts + restart.calls.sends, 0);
+  assert.equal((await restart.sessions.list())[0]?.activeTurnId, 'same');
 });

@@ -1,4 +1,5 @@
 import { collectEvidence, evidence, verifyTurn } from './codex-verifier.ts';
+import timers from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { eventSchema, readSchema, threadId } from './codex-observer.ts';
 import { z } from 'zod';
@@ -20,6 +21,7 @@ export class CodexCoordinator {
   #changed: () => void;
   #connection?: CodexConnection;
   #generation = 0;
+  #ownedTurns = new Map<string, string>();
   #enabledForProjection = false;
   #releaseAtEnd = new Map<string, string | null>();
   #locks = new Map<string, Promise<unknown>>();
@@ -105,12 +107,24 @@ export class CodexCoordinator {
     this.#changed();
     const rpc = this.#connect();
     await Promise.allSettled(following.map(async ({ externalThreadId: threadId, activeTurnId }) => {
-      const result = await rpc.request('thread/read', { threadId, includeTurns: true });
-      const { thread } = readSchema.parse(result);
-      if (this.#connection !== rpc || thread.id !== threadId) return;
-      if (!activeTurnId) return;
-      const turn = thread.turns.find(t => t.id === activeTurnId);
-      if (!turn || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
+      const read = async () => {
+        const result = await rpc.request('thread/read', { threadId, includeTurns: true });
+        const { thread } = readSchema.parse(result);
+        if (this.#connection !== rpc || thread.id !== threadId || !activeTurnId ||
+            this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
+        const turn = thread.turns.find(t => t.id === activeTurnId);
+        if (turn) return { thread, turn };
+      };
+      let snapshot = await read();
+      // Another app-server sees a still-running turn as interrupted until the owner records its end.
+      for (let attempt = 0; snapshot?.turn.status === 'interrupted' && snapshot.turn.completedAt === null; attempt++) {
+        if (attempt >= 15) return;
+        await timers.setTimeout(Math.min(1000 * 2 ** attempt, 30000), undefined, { ref: false });
+        if (this.#connection !== rpc || this.#records.observing(threadId)?.activeTurnId !== activeTurnId) return;
+        snapshot = await read();
+      }
+      if (!snapshot) return;
+      const { thread, turn } = snapshot;
       if (turn.status !== 'inProgress') {
         // Recovery never drains the delivery queue or guesses which unknown dispatch a turn belongs to.
         const { status } = turn;
@@ -331,6 +345,7 @@ export class CodexCoordinator {
           return;
         }
         const { turn } = data.params;
+        if (this.#ownedTurns.get(threadId) === turn.id) this.#ownedTurns.delete(threadId);
         if (this.#releaseAtEnd.has(threadId)) {
           const active = this.#releaseAtEnd.get(threadId);
           if (!active || active === turn.id) {
@@ -358,6 +373,7 @@ export class CodexCoordinator {
         this.#releaseAtEnd.clear();
       }
     });
+    this.#ownedTurns.clear();
     this.#connection = rpc;
     return rpc;
   }
@@ -394,6 +410,10 @@ export class CodexCoordinator {
       }
       const session = this.#records.get(id);
       if (session.followState === 'stopped') throw new UserError('已停止跟进。', 409);
+      // A fresh app-server can read the old turn but cannot steer it or drain its queue.
+      if (session.activeTurnId && (!this.#connection || this.#ownedTurns.get(thread) !== session.activeTurnId)) {
+        throw new UserError('补充未投递。请打开 Codex 原会话补充，或等原轮次结束并同步后重试。', 409);
+      }
       for (const [fork, pending] of this.#forks) if (pending.parent === thread) this.#settle(fork);
       const rpc = this.#connect();
       if (!session.activeTurnId) {
@@ -441,6 +461,7 @@ export class CodexCoordinator {
       return d;
     }
     if (this.#connection !== rpc) return d;
+    this.#ownedTurns.set(threadId, accepted);
     const receipt = this.#records.receipt(d.dispatchId,'running',d.deliveryMode,accepted);
     this.#changed();
     return receipt;

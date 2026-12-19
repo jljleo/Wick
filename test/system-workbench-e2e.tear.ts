@@ -106,8 +106,7 @@ class WorkbenchHarness {
     });
   }
 
-  private getTaskState(slot: TaskSlot): { id: string; archived: boolean; paused: boolean } | null {
-    const id = this.slotIds[slot];
+  private getTaskState(id: string | null): { id: string; archived: boolean; paused: boolean } | null {
     if (!id) return null;
     try {
       const t = this.store.workspace.task(id);
@@ -165,7 +164,7 @@ class WorkbenchHarness {
         return { ok: true, op: action.op };
       }
 
-      const st = this.getTaskState(action.slot);
+      const st = this.getTaskState(this.slotIds[action.slot]);
       if (!st) return { ok: false, op: action.op, info: 'no_task' };
 
       if (action.op === 'send_msg') {
@@ -181,7 +180,10 @@ class WorkbenchHarness {
           });
           stagedImageIds = [view.id];
         }
-        const wasBlocked = st.archived || st.paused;
+        // Staging can overlap archive, pause or slot reuse. Check the original task at send time.
+        const current = action.withImage ? this.getTaskState(st.id) : st;
+        if (!current) return { ok: false, op: action.op, info: 'no_task' };
+        const wasBlocked = current.archived || current.paused;
         const reqKey = `${st.id}:${action.reqKey}:${text}:${action.withImage}`;
         const res = this.wb.sendTaskMessage({
           taskId: st.id,
@@ -195,11 +197,11 @@ class WorkbenchHarness {
             this.idempotencyViolation = `requestId ${action.reqKey} returned ${res.runId} instead of ${prev}`;
           }
           if (!prev && wasBlocked) {
-            this.writeGateViolation = `sendTaskMessage succeeded on archived=${st.archived}/paused=${st.paused} task`;
+            this.writeGateViolation = `sendTaskMessage succeeded on archived=${current.archived}/paused=${current.paused} task`;
           }
           this.reqRunMap.set(reqKey, res.runId);
         } else if (wasBlocked) {
-          this.writeGateViolation = `sendTaskMessage(withImage) succeeded on archived=${st.archived}/paused=${st.paused} task`;
+          this.writeGateViolation = `sendTaskMessage(withImage) succeeded on archived=${current.archived}/paused=${current.paused} task`;
         }
         return { ok: true, op: action.op, info: 'sent' };
       }
@@ -246,8 +248,8 @@ class WorkbenchHarness {
     if (totalUsageTokens > this.minObservedUsageTokens) {
       this.minObservedUsageTokens = totalUsageTokens;
     }
-    const t1 = this.getTaskState('t1');
-    const t2 = this.getTaskState('t2');
+    const t1 = this.getTaskState(this.slotIds.t1);
+    const t2 = this.getTaskState(this.slotIds.t2);
     return {
       homeExists: this.wb.getHome() !== null,
       taskCount: this.wb.workspace().tasks.length,

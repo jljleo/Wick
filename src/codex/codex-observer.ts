@@ -24,6 +24,6 @@ export const readSchema = z.object({ thread: z.object({
   id: threadId,
   status: z.unknown().optional(),
   turns: z.array(z.object({
-    id: z.string().min(1), items: z.array(z.unknown()).optional(), itemsView: z.string().optional(), status: z.enum(['inProgress','completed','failed','interrupted']),
+    id: z.string().min(1), completedAt: z.number().nullish(), items: z.array(z.unknown()).optional(), itemsView: z.string().optional(), status: z.enum(['inProgress','completed','failed','interrupted']),
   })),
 }) });
