@@ -57,7 +57,6 @@ import './island-drawer.css';
 
 const HOME_VALUE = '__home__';
 const NEW_TASK_VALUE = '__new_task__';
-const ESCAPE_HINT_MS = 1800;
 const HANDOFF_TIMEOUT_MS = 10_000;
 const LATE_HANDOFF_LIMIT = 5;
 const BLUR_COLLAPSE_DELAY_MS = 120;
@@ -219,14 +218,11 @@ export function IslandDrawer({
 }: IslandDrawerProps): JSX.Element {
   const sectionRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const escapeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const escapeArmedUntil = useRef(0);
   const escapeFromLayer = useRef(false);
   const pendingHandoff = useRef<PendingHandoff | null>(null);
   // 超时后才到达的 ACK 仍然有效：留着内容，成功时只在草稿原样未变的情况下精确清理。
   const lateHandoffs = useRef(new Map<string, PendingHandoff>());
   const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dirtyRef = useRef(false);
   const pointerInside = useRef(false);
 
   const companionState = useAppStore(state => state.companionState);
@@ -284,8 +280,8 @@ export function IslandDrawer({
       })();
     },
   });
-  const [escapeHint, setEscapeHint] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceDraftReview, setVoiceDraftReview] = useState(false);
   // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
   const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
@@ -303,8 +299,9 @@ export function IslandDrawer({
   )?.model;
   const activeModel = attachedModel?.provider && attachedModel.model ? attachedModel : agent?.settings.agent;
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
-  const dirty = Boolean(draft.length || stagedImages.length || stagedFileContextIds.length || browserTarget);
-  dirtyRef.current = dirty;
+  // A freshly transcribed draft is already visible for review. It may collapse on outside blur
+  // while remaining in renderer state, then becomes protected again as soon as the user edits it.
+  const dirty = !voiceDraftReview && Boolean(draft.length || stagedImages.length || stagedFileContextIds.length || browserTarget);
   const draftLimit = selectedTask?.status === 'paused' ? PAUSED_INTERVENTION_LIMIT : MESSAGE_LIMIT;
 
   const voicePhase = voiceState?.phase ?? 'idle';
@@ -393,6 +390,13 @@ export function IslandDrawer({
     if (!consumed) return;
     const merged = appendVoiceTranscript(stateRef.current.draft, consumed.text);
     setDraft(merged);
+    // Never weaken protection for an existing manual draft or attachment bundle.
+    setVoiceDraftReview(
+      !stateRef.current.draft
+      && stateRef.current.imageIds.length === 0
+      && stateRef.current.fileContextIds.length === 0
+      && !stateRef.current.browserTarget,
+    );
     setBrowserTarget(draftTarget.kind === 'home' ? consumed.browserTarget ?? null : null);
     // 自动发送失败后原样重试：沿用失败投递的 requestId，避免同一句话被当成新消息。
     const failedRequestId = consumed.reason === 'send_failed' ? consumed.requestId : undefined;
@@ -411,10 +415,16 @@ export function IslandDrawer({
         stagedImageIds: stateRef.current.imageIds,
       }
       : null;
-    setError(null);
-    void getDesktopApi().setCompanionDraftDirty({ dirty: true }).catch(() => {});
+    const needsModelSetup = consumed.reason === 'send_failed'
+      && /尚未配置可用模型/.test(consumed.error ?? '');
+    setError(needsModelSetup ? {
+      message: consumed.error ?? '尚未配置可用模型，请先配置模型后再发送。',
+      settings: true,
+    } : null);
+    setVoiceDraftReview(needsModelSetup || stateRef.current.draft.length === 0);
+    void getDesktopApi().setCompanionDraftDirty({ dirty: !needsModelSetup }).catch(() => {});
     setVoiceNoticeFailed(consumed.reason === 'send_failed');
-    setVoiceNotice(consumed.reason === 'send_failed'
+    setVoiceNotice(needsModelSetup ? null : consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
     inputRef.current?.focus();
@@ -446,21 +456,9 @@ export function IslandDrawer({
       .catch(caught => setError({ message: formatUiError(caught).message, settings: true }));
   };
 
-  const clearEscapeTimer = useCallback(() => {
-    if (escapeTimer.current) clearTimeout(escapeTimer.current);
-    escapeTimer.current = null;
-  }, []);
-
-  const clearEscapeHint = useCallback(() => {
-    clearEscapeTimer();
-    escapeArmedUntil.current = 0;
-    setEscapeHint(false);
-  }, [clearEscapeTimer]);
-
   const collapse = useCallback(() => {
-    clearEscapeHint();
     void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
-  }, [clearEscapeHint]);
+  }, []);
 
   const scheduleBlurCollapse = useCallback(() => {
     const section = sectionRef.current;
@@ -469,23 +467,11 @@ export function IslandDrawer({
     blurTimer.current = setTimeout(() => {
       blurTimer.current = null;
       const active = document.activeElement;
-      // 定时器里必须读最新的草稿状态，否则 blur 之后才输入的草稿会被直接收起。
-      if (dirtyRef.current || pointerInside.current || (active instanceof Node && section.contains(active))) return;
+      if (pointerInside.current || (active instanceof Node && section.contains(active))) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
       collapse();
     }, BLUR_COLLAPSE_DELAY_MS);
   }, [collapse]);
-
-  const armEscapeHint = useCallback(() => {
-    escapeArmedUntil.current = Date.now() + ESCAPE_HINT_MS;
-    setEscapeHint(true);
-    clearEscapeTimer();
-    escapeTimer.current = setTimeout(() => {
-      escapeTimer.current = null;
-      escapeArmedUntil.current = 0;
-      setEscapeHint(false);
-    }, ESCAPE_HINT_MS);
-  }, [clearEscapeTimer]);
 
   const resetPendingHandoff = useCallback(() => {
     if (pendingHandoff.current) clearTimeout(pendingHandoff.current.timeout);
@@ -571,12 +557,9 @@ export function IslandDrawer({
       unsubscribe();
       resetPendingHandoff();
       lateHandoffs.current.clear();
-      clearEscapeTimer();
       if (blurTimer.current) clearTimeout(blurTimer.current);
     };
   }, [
-    armEscapeHint,
-    clearEscapeTimer,
     clearFileContextsForScope,
     clearHandedOffContent,
     clearStagedImagesForScope,
@@ -777,15 +760,7 @@ export function IslandDrawer({
     if (escapeFromLayer.current || modelPickerOpen || windowPickerOpen || browserPickerOpen || previewOpen
       || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
     event.preventDefault();
-    if (!dirty) {
-      collapse();
-      return;
-    }
-    if (Date.now() <= escapeArmedUntil.current) {
-      collapse();
-      return;
-    }
-    armEscapeHint();
+    collapse();
   };
 
   const openHandoff = () => {
@@ -1062,8 +1037,8 @@ export function IslandDrawer({
         )}
       </div>
 
-      {(error || voiceNotice || escapeHint) && (
-        <div className="island-drawer-status" aria-live="polite">
+      {(error || voiceNotice) && (
+        <div className={`island-drawer-status${error?.settings ? ' island-model-auth-card' : ''}`} aria-live="polite">
           {error ? (
             <div className="island-error" role="alert">
               <span className="island-error-text">{error.message}</span>
@@ -1080,7 +1055,7 @@ export function IslandDrawer({
                       ).catch(() => {});
                     }}
                   >
-                    {error.settings ? '配置模型' : '打开工作台'}
+                    {error.settings ? '去认证模型' : '打开工作台'}
                   </button>
                 )}
                 <button
@@ -1095,9 +1070,7 @@ export function IslandDrawer({
             </div>
           ) : voiceNotice ? (
             <span role={voiceNoticeFailed ? 'alert' : 'status'}>{voiceNotice}</span>
-          ) : (
-            <span role="status">再按一次 Esc 收起（草稿已保留）</span>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -1166,6 +1139,7 @@ export function IslandDrawer({
               value={draft}
               onChange={event => {
                 const value = event.target.value;
+                setVoiceDraftReview(false);
                 setDraft(value);
                 if (request.current?.taskId) {
                   request.current = {

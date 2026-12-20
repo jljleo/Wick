@@ -1126,6 +1126,9 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/, 'Option 必须使用布局无关标志');
   assert.match(swift, /isOptionPreset && \(event\.keyCode == 58 \|\| event\.keyCode == 61\)/, 'JIS Option 必须兼容两种物理 keyCode');
   assert.match(swift, /addLocalMonitorForEvents\(matching: \[\.flagsChanged\]\)/, '前台 Wick 窗口也必须接收修饰键事件');
+  const hotkeyEndBody = swift.match(/private func endHotkeyPress\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(hotkeyEndBody, 'endHotkeyPress not found');
+  assert.equal(hotkeyEndBody.includes('hands_free_toggle'), false, '全局快捷键短按不得切换常驻收音');
   assert.equal(/audioConverter/.test(swift), false, '死字段 audioConverter 必须删除');
   const drainBody = swift.match(/private func drainPcm\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(drainBody, 'drainPcm not found');

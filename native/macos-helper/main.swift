@@ -758,6 +758,9 @@ extension WallaHelper {
         hotkeyPressed = true
         hotkeyCancelled = false
         pttStarted = false
+        // Give the UI an immediate preparation signal. Audio capture still waits
+        // for the hold threshold so a short tap does not submit speech.
+        emitVoiceHotkey("ptt_prepare")
         hotkeyPressUptime = ProcessInfo.processInfo.systemUptime
         hotkeyPressSinceKeyDown = CGEventSource.secondsSinceLastEventType(
             .combinedSessionState,
@@ -796,15 +799,13 @@ extension WallaHelper {
         holdTimer?.invalidate()
         holdTimer = nil
         let wasPtt = pttStarted
-        let wasCancelled = hotkeyCancelled
         hotkeyPressed = false
         hotkeyCancelled = false
         pttStarted = false
         if wasPtt {
             emitVoiceHotkey("ptt_end")
-        } else if !wasCancelled {
-            if otherKeyPressedSinceHotkeyDown() { return }
-            emitVoiceHotkey("hands_free_toggle")
+        } else {
+            emitVoiceHotkey("cancel")
         }
     }
 

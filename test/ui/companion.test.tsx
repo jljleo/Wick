@@ -193,7 +193,7 @@ describe('Wick companion', () => {
     expect(screen.getByTestId('buddy-pupil-0')).toHaveAttribute('transform', 'translate(0 0)');
   });
 
-  test('command focuses on summon, protects drafts and respects escape', async () => {
+  test('command focuses on summon, closes on escape and preserves drafts', async () => {
     const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
@@ -203,8 +203,10 @@ describe('Wick companion', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]));
     await userEvent.keyboard('{Escape}');
     expect(input).toHaveValue('查一下百度首页');
-    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
-    await userEvent.clear(input);
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
+    const reopenedInput = screen.getByTestId('companion-command-input');
+    await userEvent.clear(reopenedInput);
     await waitFor(() => expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: false }]));
   });
 
@@ -236,7 +238,8 @@ describe('Wick companion', () => {
 
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('listbox', { name: '示例供应商 的模型' })).not.toBeInTheDocument());
-    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    await userEvent.keyboard('{Escape}');
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
 
   test('Esc 在内层 Radix 弹层先卸载时仍不收起小窗', async () => {
@@ -295,7 +298,7 @@ describe('Wick companion', () => {
     await mount(fakeBg);
     await userEvent.type(screen.getByTestId('companion-command-input'), '不被后台误归因{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('请先选择默认 Agent 模型。');
-    expect(screen.getByRole('button', { name: '配置模型' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '去认证模型' })).toBeInTheDocument();
   });
 
   test('unconfigured provider failure links to settings without clearing draft', async () => {
@@ -306,8 +309,58 @@ describe('Wick companion', () => {
     await userEvent.type(input, '保留这一条{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('请先选择默认 Agent 模型。');
     expect(input).toHaveValue('保留这一条');
-    await userEvent.click(screen.getByRole('button', { name: '配置模型' }));
+    await userEvent.click(screen.getByRole('button', { name: '去认证模型' }));
     expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'settings', settingsSection: 'model-usage' }]);
+  });
+
+  test('无模型的语音草稿只显示认证卡，不自动打开工作台且可立即收起', async () => {
+    const fake = new FakeWickBridge();
+    await mount(fake);
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: 'voice-no-model',
+        text: '保留这句语音',
+        target: { kind: 'home' },
+        reason: 'send_failed',
+        error: '尚未配置可用模型。语音内容已保留，请先配置模型后再发送。',
+      });
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('未配置可用模型');
+    expect(screen.getByRole('button', { name: '去认证模型' })).toBeInTheDocument();
+    expect(screen.queryByTestId('companion-command-input')).not.toBeInTheDocument();
+    const shell = screen.getByTestId('island-shell');
+    expect(shell).toHaveAttribute('data-island-surface', 'voice_listening');
+    expect(shell).toHaveStyle({ paddingTop: 'max(8px, var(--island-safe-top))' });
+    expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: '关闭认证提示' }));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+  });
+
+  test('认证状态同步到灵动岛，模型可用后自动清理旧提示', async () => {
+    const fake = new FakeWickBridge();
+    await mount(fake);
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: 'voice-auth-live',
+        text: '需要认证',
+        target: { kind: 'home' },
+        reason: 'send_failed',
+        error: '尚未配置可用模型。语音内容已保留，请先配置模型后再发送。',
+      });
+    });
+    await userEvent.click(screen.getByRole('button', { name: '去认证模型' }));
+    expect(screen.getByText('已打开模型设置，请完成认证')).toBeInTheDocument();
+    await act(async () => {
+      fake.setAgentState({ auth: { state: 'running', message: '等待浏览器认证' } as never });
+      fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+    });
+    expect(await screen.findByText('等待浏览器认证')).toBeInTheDocument();
+    await act(async () => {
+      fake.setAgentState({ available: true, auth: { state: 'succeeded', message: '认证完成' } as never });
+      fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+    });
+    await waitFor(() => expect(screen.queryByText('等待浏览器认证')).not.toBeInTheDocument());
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
 
   test('未配置模型时发送按钮保持 secondary 而非 Primary', async () => {
@@ -404,17 +457,16 @@ describe('Wick companion', () => {
     expect(reviewed.browserOutcomeReviewedRunId).toBe(reviewed.latestRun?.id);
   });
 
-  test('空草稿受保护且 Shift+Enter 插入换行', async () => {
+  test('Shift+Enter 插入换行且 Esc 立即收回抽屉', async () => {
     const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
     await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '第一行{Shift>}{Enter}{/Shift}第二行');
     input.focus();
     await userEvent.keyboard('{Escape}');
-    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
     expect(input).toHaveValue('第一行\n第二行');
     expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
-    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
   });
 
   test('retry after a rejected send reuses task and request identity', async () => {
@@ -991,7 +1043,7 @@ describe('Wick dynamic island shell', () => {
     const fake = new FakeWickBridge();
     fake.companionState.surface = 'voice_listening';
     await mount(fake);
-    expect(screen.getByLabelText('语音聆听')).toBeInTheDocument();
+    expect(screen.getByLabelText('聆听中')).toBeInTheDocument();
     expect(screen.getByLabelText('取消语音')).toBeInTheDocument();
     expect(screen.queryByLabelText('语音聆听预留')).not.toBeInTheDocument();
 

@@ -98,8 +98,12 @@ export function CompanionRoot(): JSX.Element {
   const details = useAppStore(state => state.taskDetails);
   const refreshTask = useAppStore(state => state.refreshTask);
   const lastError = useAppStore(state => state.lastError);
-  const voiceState = useAppStore(state => state.voiceState);
+  // The island meter updates several times per second. Keep those updates inside
+  // IslandVoiceListening instead of rerendering the whole companion tree.
+  const voicePhase = useAppStore(state => state.voiceState?.phase ?? null);
+  const voiceErrorMessage = useAppStore(state => state.voiceState?.error ?? null);
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
+  const agentState = useAppStore(state => state.agentState);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
@@ -108,6 +112,7 @@ export function CompanionRoot(): JSX.Element {
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
   const [offerHovered, setOfferHovered] = useState(false);
   const [offerMenuOpen, setOfferMenuOpen] = useState(false);
+  const [voiceAuthOpened, setVoiceAuthOpened] = useState(false);
   const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
   const passthroughRef = useRef<boolean | null>(null);
   const overIslandRef = useRef(false);
@@ -127,7 +132,7 @@ export function CompanionRoot(): JSX.Element {
   const pendingCount = projection?.pendingCount ?? 0;
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
   const renderedSurface = surface;
-  const voiceError = renderedSurface === 'voice_listening' && voiceState?.phase === 'error' && Boolean(voiceState.error);
+  const voiceError = renderedSurface === 'voice_listening' && voicePhase === 'error' && Boolean(voiceErrorMessage);
   const quickLookTaskId = state?.previewTaskId ?? null;
   const showQuickLook = renderedSurface === 'input' && Boolean(quickLookTaskId);
   const renderedSurfaceRef = useRef(renderedSurface);
@@ -151,7 +156,8 @@ export function CompanionRoot(): JSX.Element {
   // 自动轻收只属于 `offer` 自动弹出层：悬停卡片或打开 `···` 菜单时暂停，离开后重新计时。
   // 轻收只调用 `companion:offer:collapse`，绝不写静音、也不把条目从 groupedQueue.offers 里移除。
   useEffect(() => {
-    const draft = voiceDrafts.find(item => item.target.kind === 'home');
+    const draft = voiceDrafts.find(item => item.target.kind === 'home'
+      && !(item.reason === 'send_failed' && /尚未配置可用模型/.test(item.error ?? '')));
     if (!draft) return;
     const consumed = consumeVoiceDraft(item => item.draftId === draft.draftId);
     if (!consumed) return;
@@ -305,6 +311,41 @@ export function CompanionRoot(): JSX.Element {
   };
   const showQuietCount = pendingCount > 0
     && (renderedSurface === 'idle' || renderedSurface === 'live_tasks' || renderedSurface === 'hover_peek');
+  const voiceAuthDraft = voiceDrafts.find(item => item.target.kind === 'home'
+    && item.reason === 'send_failed' && /尚未配置可用模型/.test(item.error ?? ''));
+  useEffect(() => {
+    if (!voiceAuthDraft) {
+      setVoiceAuthOpened(false);
+      return;
+    }
+    if (!agentState?.available) return;
+    consumeVoiceDraft(item => item.draftId === voiceAuthDraft.draftId);
+    setVoiceAuthOpened(false);
+    void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
+  }, [agentState?.available, consumeVoiceDraft, voiceAuthDraft?.draftId]);
+  const dismissVoiceAuth = () => {
+    if (voiceAuthDraft) consumeVoiceDraft(item => item.draftId === voiceAuthDraft.draftId);
+    void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
+  };
+  const openVoiceAuth = () => {
+    setVoiceAuthOpened(true);
+    void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'model-usage' }).catch(() => {});
+  };
+  const voiceAuthState = agentState?.auth.state;
+  const voiceAuthDetailMessage = agentState && 'message' in agentState.auth ? agentState.auth.message : undefined;
+  const voiceAuthMessage = agentState?.available
+    ? '模型已认证，提示即将关闭'
+    : voiceAuthState === 'running'
+      ? voiceAuthDetailMessage ?? '正在认证模型…'
+      : voiceAuthState === 'cancelling'
+        ? voiceAuthDetailMessage ?? '正在取消认证…'
+        : voiceAuthState === 'succeeded'
+          ? '认证完成，请在设置中选择默认模型'
+          : voiceAuthState === 'failed' || voiceAuthState === 'cancelled'
+            ? voiceAuthDetailMessage ?? '认证未完成，请重试'
+            : voiceAuthOpened
+              ? '已打开模型设置，请完成认证'
+              : '未配置可用模型，语音内容已保留';
   const rootStyle = {
     background: 'transparent',
     '--island-notch-width': `${geometry.notchWidth}px`,
@@ -339,7 +380,23 @@ export function CompanionRoot(): JSX.Element {
             </button>
           </div>
         </section>
-      ) : renderedSurface === 'stealth' ? null : renderedSurface === 'idle' ? (
+      ) : renderedSurface === 'stealth' ? null : voiceAuthDraft && renderedSurface !== 'input' ? (
+        <IslandFrame
+          surface="voice_listening"
+          form={geometry.form}
+          expanded={geometry.form === 'notch'}
+          modifier="is-voice-auth"
+        >
+          <div className="island-voice-auth-card" role="alert">
+            <span className="island-voice-auth-dot" aria-hidden="true" />
+            <span className="island-voice-auth-message">{voiceAuthMessage}</span>
+            <button type="button" className="island-voice-auth-action" onClick={openVoiceAuth}>
+              {voiceAuthState === 'running' ? '查看认证' : '去认证模型'}
+            </button>
+            <button type="button" className="island-voice-auth-close" aria-label="关闭认证提示" onClick={dismissVoiceAuth}>×</button>
+          </div>
+        </IslandFrame>
+      ) : renderedSurface === 'idle' ? (
         <IslandFrame surface="idle" form={geometry.form}>
           {geometry.form === 'pill' && (
             <span className="island-idle-pill" aria-hidden="true">

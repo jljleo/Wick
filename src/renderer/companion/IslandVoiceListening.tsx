@@ -8,9 +8,10 @@ import { useAppStore } from '../store/app-store.ts';
 const BAR_WEIGHTS = [0.35, 0.62, 1, 0.7, 0.42];
 const TITLES: Record<VoicePhase, string> = {
   idle: '语音待命',
-  starting: '正在准备麦克风',
-  listening: '正在聆听',
+  starting: '聆听中…',
+  listening: '聆听中…',
   transcribing: '正在转写…',
+  replying: '正在准备回复…',
   speaking: '正在播报',
   error: '语音出错',
 };
@@ -39,8 +40,10 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
   const level = Math.max(0, Math.min(1, voiceState?.audioLevel ?? 0));
   const error = phase === 'error' ? voiceState?.error ?? null : null;
   const staticBars = reduceMotion || systemReduced || phase === 'transcribing' || phase === 'error';
-  const meta = phase === 'listening' && voiceState?.partialTranscript
-    ? voiceState.partialTranscript
+  // Keep one stable text slot across microphone preparation and listening. Removing
+  // the hint on the phase boundary makes the whole wing reflow for one frame.
+  const meta = phase === 'listening'
+    ? voiceState?.partialTranscript || '说完即可松开'
     : phase === 'starting' ? '说完即可松开' : '';
 
   useEffect(() => {
@@ -62,6 +65,12 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
       }).catch(() => {});
     }
     void getDesktopApi().cancelVoiceCapture().catch(() => {});
+  };
+
+  const interrupt = () => {
+    if (phase === 'speaking') void getDesktopApi().stopVoicePlayback().catch(() => {});
+    else if (phase === 'replying') void getDesktopApi().cancelVoiceCapture().catch(() => {});
+    else void getDesktopApi().stopVoiceCapture().catch(() => {});
   };
 
   if (error) {
@@ -90,7 +99,7 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
   }
 
   return (
-    <div className="island-wings-grid" aria-label="语音聆听" aria-live="polite">
+    <div className="island-wings-grid" aria-label={phase === 'speaking' ? '语音播报中' : phase === 'replying' ? '正在准备回复' : '聆听中'} aria-live="polite">
       <div className="island-reserved-left">
         <span className="island-voice-dot" aria-hidden="true" />
         <span className="island-voice-meter" data-testid="island-voice-meter" aria-hidden="true">
@@ -103,7 +112,14 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
         </span>
         <span className="island-wing-copy">
           <span className="island-wing-title">{TITLES[phase]}</span>
-          {meta ? <span className="island-wing-meta">{meta}</span> : null}
+          {meta ? (
+            <span
+              className="island-wing-meta island-voice-transcript"
+              title={meta}
+            >
+              {meta}
+            </span>
+          ) : null}
         </span>
       </div>
       <div
@@ -119,11 +135,11 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
         <button
           type="button"
           className="island-voice-action"
-          aria-label="停止并识别"
-          title="停止并识别"
+          aria-label={phase === 'speaking' || phase === 'replying' ? '停止播报' : '停止并识别'}
+          title={phase === 'speaking' || phase === 'replying' ? '停止播报' : '停止并识别'}
           // 麦克风还没就绪时不能提前收尾，否则会拿到空录音。
-          disabled={phase !== 'listening'}
-          onClick={() => void getDesktopApi().stopVoiceCapture().catch(() => {})}
+          disabled={phase !== 'listening' && phase !== 'replying' && phase !== 'speaking'}
+          onClick={interrupt}
         >
           <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
         </button>

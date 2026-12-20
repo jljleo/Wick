@@ -32,6 +32,7 @@ export class VoiceCoordinator {
   readonly #submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
   readonly #autoContext: AutoContextSubmitter | undefined;
   readonly #resolveBrowserTarget: ((target: FocusBrowserTabInput) => BrowserTargetContext) | undefined;
+  readonly #canAutoSend: (() => boolean) | undefined;
   readonly #runs = new Map<string, { scope: 'home' | 'task'; taskId: string }>();
   #pendingContext: { stagedImageIds?: string[]; browserTarget?: FocusBrowserTabInput } | null = null;
   #pendingOrigin: VoiceOrigin = { window: 'companion', scope: 'companion' };
@@ -46,6 +47,7 @@ export class VoiceCoordinator {
     submitted: (input: { scope: string; taskId: string; runId: string; imageIds: string[] }) => void;
     autoContext?: AutoContextSubmitter;
     resolveBrowserTarget?: (target: FocusBrowserTabInput) => BrowserTargetContext;
+    canAutoSend?: () => boolean;
   }) {
     this.#voice = input.voice;
     this.#home = input.home;
@@ -55,6 +57,7 @@ export class VoiceCoordinator {
     this.#submitted = input.submitted;
     this.#autoContext = input.autoContext;
     this.#resolveBrowserTarget = input.resolveBrowserTarget;
+    this.#canAutoSend = input.canAutoSend;
   }
 
   async startCapture(input: {
@@ -126,11 +129,23 @@ export class VoiceCoordinator {
       }, origin);
       return;
     }
+    if (this.#canAutoSend && !this.#canAutoSend()) {
+      this.#draft({
+        draftId: crypto.randomUUID(),
+        text: delivery.text,
+        target: delivery.target,
+        reason: 'send_failed',
+        error: '尚未配置可用模型。语音内容已保留，请先配置模型后再发送。',
+        ...(context?.browserTarget ? { browserTarget: context.browserTarget } : {}),
+      }, origin);
+      return;
+    }
     const surface: AutoContextEntrySurface = origin.window === 'main' ? 'workbench' : 'global_voice';
     let createdTaskId: string | undefined;
     // 自动发送失败后输入框会接手这条文本；原样重试必须复用这次投递的 requestId 与附件。
     const requestId = crypto.randomUUID();
     let stagedImageIds = context?.stagedImageIds;
+    voice.beginReply?.();
     try {
       if (delivery.target.kind === 'home') {
         const result = await this.#home.sendHomeMessage({
@@ -177,6 +192,7 @@ export class VoiceCoordinator {
         this.#submitted({ scope: origin.scope, taskId, runId: result.runId, imageIds: stagedImageIds });
       }
     } catch (error) {
+      voice.endReply?.();
       this.#draft({
         draftId: crypto.randomUUID(),
         text: delivery.text,
@@ -196,7 +212,8 @@ export class VoiceCoordinator {
     if (tracked) this.#runs.delete(turn.runId);
     if (this.#disposed) return;
     const text = turn.scope === 'home' || tracked ? turn.text : null;
-    if (text) void this.#voice()?.speakReply(text).catch(() => {});
+    const voice = this.#voice();
+    if (text && voice?.getState().phase === 'replying') void voice.speakReply(text).catch(() => {});
   }
 
   forgetRun(runId: string): void {

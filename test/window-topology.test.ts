@@ -146,13 +146,14 @@ test('voice_listening wins priority 2, stays clickable and releases the previous
       'voice_listening');
     assert.equal(f.controller.handleSurface({ action: 'open_preview', taskId: '11111111-1111-4111-8111-111111111111' }).surface,
       'voice_listening');
+    assert.equal(f.controller.getState().drawerOpen, false);
 
-    assert.equal(f.controller.setVoiceListeningActive(false).surface, 'input');
-    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    assert.equal(f.controller.setVoiceListeningActive(false).surface, 'approval');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
   } finally { await f.cleanup(); }
 });
 
-test('voice end without an open drawer returns the island to click-through', async () => {
+test('voice activity owns the compact island and keeps the drawer closed', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
@@ -161,10 +162,14 @@ test('voice end without an open drawer returns the island to click-through', asy
     f.controller.setVoiceListeningActive(false);
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } }, 'S05-3：语音结束必须主动恢复穿透');
 
-    f.controller.setVoiceListeningActive(true);
     f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    assert.equal(f.controller.getState().drawerOpen, true);
+    f.controller.setVoiceListeningActive(true);
+    assert.equal(f.controller.getState().drawerOpen, false);
+    assert.equal(f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' }).surface, 'voice_listening');
     f.controller.setVoiceListeningActive(false);
-    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false }, 'S05-3：抽屉展开时保持可点击');
+    assert.equal(f.controller.getState().surface, 'idle');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } }, '语音结束必须恢复穿透');
   } finally { await f.cleanup(); }
 });
 
@@ -1249,7 +1254,7 @@ test('drawer, unread delivery and draft-protected collapse use surface state', a
     const command = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true, taskId });
     assert.equal(command.commandTaskId, taskId);
     f.controller.setDraftDirty(true);
-    assert.equal(f.controller.handleCompanionBlur().surface, 'input');
+    assert.equal(f.controller.handleCompanionBlur().surface, 'idle');
     f.controller.setDraftDirty(false);
     assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
     assert.equal(f.controller.getState().commandTaskId, undefined);
@@ -1671,15 +1676,15 @@ test('blur and main focus invoke onCompanionDismiss for voice listening without 
     controller.handleMainBlur();
     assert.equal(dismissCalls, 0);
 
-    // 即使底层抽屉存在未保存草稿，blur 仍触发 onCompanionDismiss 清理语音错误并保留草稿抽屉。
+    // 语音活动态和抽屉状态分离，失焦应停止语音并收回抽屉，草稿由 renderer 父层保留。
     controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     controller.setDraftDirty(true);
     controller.setVoiceListeningActive(true);
     assert.equal(controller.getState().surface, 'voice_listening');
     const afterBlur = controller.handleCompanionBlur();
     assert.equal(dismissCalls, 1);
-    assert.equal(afterBlur.surface, 'input');
-    assert.equal(afterBlur.drawerOpen, true);
+    assert.equal(afterBlur.surface, 'idle');
+    assert.equal(afterBlur.drawerOpen, false);
 
     controller.setDraftDirty(false);
     controller.handleSurface({ action: 'collapse' });

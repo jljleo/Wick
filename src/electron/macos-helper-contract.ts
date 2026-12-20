@@ -59,7 +59,7 @@ export type HelperDragZone = z.infer<typeof helperDragZoneSchema>;
 export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'custom', 'none']);
 export type HelperVoiceKey = z.infer<typeof helperVoiceKeySchema>;
 
-export const helperVoiceHotkeyActionSchema = z.enum(['ptt_start', 'ptt_end', 'hands_free_toggle', 'cancel']);
+export const helperVoiceHotkeyActionSchema = z.enum(['ptt_prepare', 'ptt_start', 'ptt_end', 'hands_free_toggle', 'cancel']);
 export type HelperVoiceHotkeyAction = z.infer<typeof helperVoiceHotkeyActionSchema>;
 
 export const helperPermissionStateSchema = z.enum([

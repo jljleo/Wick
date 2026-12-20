@@ -146,7 +146,7 @@ export class VoiceService {
   }
 
   async load(): Promise<VoiceStateSnapshot> {
-    this.#settings = await this.#preferences.get();
+    await this.loadPreferences();
     try {
       this.#permissions = await this.#audioPort.getPermissions();
     } catch {
@@ -157,6 +157,12 @@ export class VoiceService {
     this.#helperSpeechAvailable = this.#safeAvailable();
     this.#emit();
     return this.#snapshot();
+  }
+
+  async loadPreferences(): Promise<VoiceSettings> {
+    this.#settings = await this.#preferences.get();
+    this.#emit();
+    return { ...this.#settings };
   }
 
   async setSettings(input: VoiceSettings): Promise<VoiceSettings> {
@@ -188,6 +194,24 @@ export class VoiceService {
   /** Single source of truth for "a capture owns the microphone right now". */
   isCapturing(): boolean {
     return this.#phase === 'starting' || this.#phase === 'listening' || this.#phase === 'transcribing';
+  }
+
+  /** Keeps the island alive while the submitted voice turn waits for its reply. */
+  beginReply(): void {
+    if (this.isCapturing() || this.#phase === 'speaking') return;
+    this.#clearErrorClearTimer();
+    this.#phase = 'replying';
+    this.#triggerMode = null;
+    this.#target = null;
+    this.#activeTtsTier = null;
+    this.#error = null;
+    this.#emit();
+  }
+
+  endReply(): void {
+    if (this.#phase !== 'replying') return;
+    this.#phase = 'idle';
+    this.#emit();
   }
 
   async startCapture(input: { target: VoiceTarget; triggerMode?: VoiceTriggerMode }): Promise<void> {
@@ -358,9 +382,11 @@ export class VoiceService {
 
   async speakReply(markdown: string): Promise<void> {
     if (this.isCapturing()) return;
-    if (!this.#settings.ttsEnabled) return;
     const text = extractSpokenSummary(markdown);
-    if (!text) return;
+    if (!text || !this.#settings.ttsEnabled) {
+      this.endReply();
+      return;
+    }
     this.#clearErrorClearTimer();
     // 守住本次播报的代号：等待 stopPlayback 期间可能已经有新录音/新播报接管。
     const gen = ++this.#playbackGeneration;

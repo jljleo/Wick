@@ -206,7 +206,10 @@ export class FakeWickBridge implements WickApi {
   setVoiceListeningActive(active: boolean): void {
     if (this.voiceListeningActive === active) return;
     this.voiceListeningActive = active;
-    if (active) this.companionState.stealth = false;
+    if (active) {
+      this.companionState.stealth = false;
+      this.companionState.drawerOpen = false;
+    }
     this.syncCompanionSurface();
     this.state();
   }
@@ -292,7 +295,7 @@ export class FakeWickBridge implements WickApi {
   private patchVoiceState(patch: Partial<VoiceStateSnapshot>): VoiceStateSnapshot {
     Object.assign(this.voiceState, clone(patch));
     this.setVoiceListeningActive(
-      ['starting', 'listening', 'transcribing'].includes(this.voiceState.phase)
+      ['starting', 'listening', 'transcribing', 'replying', 'speaking'].includes(this.voiceState.phase)
       || (this.voiceState.phase === 'error' && Boolean(this.voiceState.error)),
     );
     return this.emitVoiceState();

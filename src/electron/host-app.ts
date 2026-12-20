@@ -407,6 +407,7 @@ export class HostApp {
   #voiceModels: VoiceModelManager | null = null;
   #voiceUnsubscribers: Array<() => void> = [];
   #voiceHotkeyApplied: string | null = null;
+  #voiceWakeTimer: ReturnType<typeof setTimeout> | null = null;
   #outsideClickGuardKey: string | null = null;
   #arbiter: HotkeyArbiter;
   externalSessions!: CodexCoordinator;
@@ -528,7 +529,7 @@ export class HostApp {
         if (active) void this.#autoContext?.noteSummonTarget?.();
         else this.#autoContext?.clearSummonTarget?.();
       },
-      onCompanionDismiss: () => { this.#dismissVoiceError(); },
+      onCompanionDismiss: () => { this.#dismissVoiceOnBlur(); },
     });
     await this.#companion.load();
     const hotkeyState = this.#companion.registerHotkey();
@@ -884,6 +885,7 @@ export class HostApp {
       wake: () => this.#wakeForVoice(),
       draft: (draft, origin) => this.#deliverVoiceDraft(draft, origin),
       submitted: event => this.#dispatchVoiceSubmitted(event),
+      canAutoSend: () => runtime.snapshot().available,
       autoContext: this.#autoContext ?? undefined,
       resolveBrowserTarget: target => resolveBrowserTargetContext(this.#browserBridge?.getTree(), target),
     });
@@ -1038,6 +1040,8 @@ export class HostApp {
     });
     await attempt('voice', async () => {
       this.#voiceHotkeyApplied = null;
+      if (this.#voiceWakeTimer) clearTimeout(this.#voiceWakeTimer);
+      this.#voiceWakeTimer = null;
       this.#outsideClickGuardKey = null;
       for (const unsubscribe of this.#voiceUnsubscribers) unsubscribe();
       this.#voiceUnsubscribers = [];
@@ -1131,22 +1135,27 @@ export class HostApp {
     });
     this.#voice = voice;
     this.#voiceModels = voiceModels;
-    // Helper permission probing waits for the native handshake; never block app startup on it.
-    void voice.load().then(() => {
-      // Apply the persisted preset after the async preferences read, rather than leaving
-      // the helper on the startup default when the UI later shows a different key.
-      this.#syncVoiceHotkey();
-    }).catch(error => {
+    // Load only the persisted preset before exposing the first interactive window. The remaining
+    // permission/model probing stays in the background, so startup remains responsive.
+    await voice.loadPreferences().catch(error => {
+      this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
+    });
+    void voice.load().catch(error => {
       this.#logger?.warn('voice.load.failed', { errorName: error instanceof Error ? error.name : typeof error });
     });
     const helper = this.#helper;
     if (helper) {
       this.#voiceUnsubscribers.push(
         helper.onVoiceHotkey(action => {
+          if (action === 'ptt_prepare') {
+            this.#wakeForVoice();
+            return;
+          }
           if (action === 'ptt_start' || action === 'hands_free_toggle') {
             this.#voiceCoordinator?.prepareHotkeyCapture();
             this.#wakeForVoice();
           }
+          if (action === 'cancel') this.#companion?.setVoiceListeningActive(false);
           voice.handleVoiceHotkey(action);
         }),
         helper.onAudioChunk(chunk => {
@@ -1160,8 +1169,7 @@ export class HostApp {
         helper.onNativeSttError(error => { voice.handleNativeSttError(error); }),
         helper.onPlaybackEnded(reason => { voice.handlePlaybackEnded(reason); }),
         helper.onOutsideClick(() => {
-          this.#outsideClickGuardKey = null;
-          this.#dismissVoiceError();
+          this.#dismissVoiceOnBlur();
         }),
       );
     }
@@ -1267,6 +1275,11 @@ export class HostApp {
 
    #wakeForVoice(): void {
     this.#companion?.setVoiceListeningActive(true);
+    if (this.#voiceWakeTimer) clearTimeout(this.#voiceWakeTimer);
+    this.#voiceWakeTimer = setTimeout(() => {
+      this.#voiceWakeTimer = null;
+      if (this.#voice?.getState().phase === 'idle') this.#companion?.setVoiceListeningActive(false);
+    }, 700);
   }
 
   #handleVoiceHotkey(): void {
@@ -1275,11 +1288,13 @@ export class HostApp {
     if (!voice) return;
     const phase = voice.getState().phase;
     const capturing = phase === 'starting' || phase === 'listening' || phase === 'transcribing';
-    this.#wakeForVoice();
     if (capturing) void voice.stopCapture();
     else {
       this.#voiceCoordinator?.prepareHotkeyCapture();
+      // startCapture publishes `starting` synchronously before its first await.
+      // Publish that phase before waking the island so the first frame is complete.
       void voice.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+      this.#wakeForVoice();
     }
   }
 
@@ -1314,14 +1329,16 @@ export class HostApp {
   }
 
   #broadcastVoiceState(snapshot: VoiceStateSnapshot): void {
-    // 语音错误短时在灵动岛展示引导（可自动收回或点按钮/×关闭），但绝不劫持全局 Escape。
+    // 语音错误短时在灵动岛展示引导，ESC 也必须能立即清掉错误态。
     const captureActive = snapshot.phase === 'starting'
       || snapshot.phase === 'listening'
       || snapshot.phase === 'transcribing';
-    const islandActive = captureActive || (snapshot.phase === 'error' && Boolean(snapshot.error));
+    const replyActive = snapshot.phase === 'replying' || snapshot.phase === 'speaking';
+    const errorActive = snapshot.phase === 'error' && Boolean(snapshot.error);
+    const islandActive = captureActive || replyActive || errorActive;
     this.#companion?.setVoiceListeningActive(islandActive && snapshot.target?.kind !== 'codex_answer');
     this.#syncOutsideClickGuard(snapshot);
-    this.#syncVoiceEscapeShortcut(captureActive);
+    this.#syncVoiceEscapeShortcut(captureActive, replyActive, errorActive);
     for (const window of [this.#windows.companion, this.#windows.main]) {
       if (window && !window.isDestroyed()) window.webContents.send(IPC_EVENTS.voiceState, snapshot);
     }
@@ -1335,6 +1352,33 @@ export class HostApp {
     return true;
   }
 
+  #cancelVoiceInteraction(): void {
+    const voice = this.#voice;
+    if (!voice) return;
+    const phase = voice.getState().phase;
+    if (phase === 'error') {
+      this.#dismissVoiceError();
+      return;
+    }
+    if (phase === 'starting' || phase === 'listening' || phase === 'transcribing'
+      || phase === 'replying' || phase === 'speaking') {
+      void voice.cancelCapture();
+    }
+  }
+
+  #dismissVoiceOnBlur(): void {
+    const voice = this.#voice;
+    if (!voice) return;
+    const phase = voice.getState().phase;
+    if (phase === 'error') {
+      this.#dismissVoiceError();
+      return;
+    }
+    if (phase === 'starting' || phase === 'listening' || phase === 'transcribing') {
+      void voice.cancelCapture();
+    }
+  }
+
   #syncOutsideClickGuard(snapshot = this.#voice?.getState()): void {
     const helper = this.#helper;
     if (!helper || helper.getStatus() !== 'ready') {
@@ -1342,11 +1386,13 @@ export class HostApp {
       return;
     }
     const state = this.#companion?.getState();
+    const captureActive = snapshot?.phase === 'starting'
+      || snapshot?.phase === 'listening'
+      || snapshot?.phase === 'transcribing';
     const shouldArm = Boolean(
       !this.#closed
       && !this.#closing
-      && snapshot?.phase === 'error'
-      && snapshot.error
+      && (captureActive || (snapshot?.phase === 'error' && snapshot.error))
       && state?.surface === 'voice_listening',
     );
     if (!shouldArm) {
@@ -1365,12 +1411,15 @@ export class HostApp {
     });
   }
 
-  #syncVoiceEscapeShortcut(active: boolean): void {
-    this.#arbiter.setEscapeLayer('voice_capture', active, () => { void this.#voice?.cancelCapture(); });
+  #syncVoiceEscapeShortcut(captureActive: boolean, replyActive: boolean, errorActive: boolean): void {
+    this.#arbiter.setEscapeLayer('voice_capture', captureActive || replyActive || errorActive, () => {
+      this.#cancelVoiceInteraction();
+    });
   }
 
   #deliverVoiceDraft(draft: VoiceTranscriptDraftEvent, origin: VoiceOrigin): void {
-    if (origin.window === 'companion' && draft.target.kind !== 'codex_answer') {
+    const needsModelSetup = draft.reason === 'send_failed' && /尚未配置可用模型/.test(draft.error ?? '');
+    if (origin.window === 'companion' && draft.target.kind !== 'codex_answer' && !needsModelSetup) {
       this.#companion?.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     }
     const owner = origin.window === 'companion' ? this.#windows.companion : this.#windows.main;

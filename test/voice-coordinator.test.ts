@@ -2,6 +2,69 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { VoiceCoordinator } from '../src/electron/voice-coordinator.ts';
 
+test('语音自动发送前无可用模型时保留草稿并给出明确提示', async () => {
+  const drafts: Array<{ reason: string; error?: string; text: string }> = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({ isCapturing: () => false, startCapture: async () => {}, getState: () => ({}) }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('不应自动发送'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'unused' }) } as never,
+    wake: () => {},
+    draft: draft => { drafts.push(draft); },
+    submitted: () => {},
+    canAutoSend: () => false,
+  });
+  await coordinator.handleTranscript({ autoSend: true, text: '你好 Wick', target: { kind: 'home' } } as never);
+  assert.equal(drafts[0]?.reason, 'send_failed');
+  assert.match(drafts[0]?.error ?? '', /尚未配置可用模型/);
+  assert.equal(drafts[0]?.text, '你好 Wick');
+  coordinator.dispose();
+});
+
+test('语音自动发送在等待模型回复期间进入回复准备态', async () => {
+  const phases: string[] = [];
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({}),
+      beginReply: () => { phases.push('replying'); },
+      endReply: () => { phases.push('idle'); },
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => {
+        assert.deepEqual(phases, ['replying']);
+        await pending;
+        return {
+          receipts: [], reply: '你好', runId: 'reply-run',
+          detail: { home: { id: 'home' }, messages: [], events: [], runs: [], taskRefs: [], messageCursor: 0 },
+          dispatchedTaskIds: [], continuedTaskId: null,
+        } as never;
+      },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: { getHome: () => null, getTask: () => null, sendTaskMessage: () => ({ runId: 'unused' }) } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+  });
+  const turn = coordinator.handleTranscript({ autoSend: true, text: '你好', target: { kind: 'home' } } as never);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(phases, ['replying']);
+  release();
+  await turn;
+  coordinator.dispose();
+});
+
 test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 run 隔离', async () => {
   const spoken: string[] = [];
   const submitted: string[] = [];
@@ -14,7 +77,7 @@ test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 ru
   const voice = {
     isCapturing: () => false,
     startCapture: async () => {},
-    getState: () => ({}),
+    getState: () => ({ phase: 'replying' }),
     speakReply: async (text: string) => { spoken.push(text); },
   };
   const coordinator = new VoiceCoordinator({
@@ -54,6 +117,34 @@ test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 ru
   coordinator.dispose();
   coordinator.handleCompletedTurn({ scope: 'task', taskId: 'task-1', runId: 'task-run', text: '不应播报' });
   assert.equal(spoken.at(-1), '任务完成');
+});
+
+test('取消回复准备态后迟到的完成事件不得重新开始播报', async () => {
+  let phase: 'replying' | 'idle' = 'replying';
+  let spoken = 0;
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      getState: () => ({ phase }),
+      speakReply: async () => { spoken += 1; },
+    }) as never,
+    home: {} as never,
+    lead: {
+      getHome: () => null,
+      getTask: () => ({ task: { id: 'task-1', title: '任务' } }),
+      sendTaskMessage: () => ({ runId: 'late-run' }),
+    } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+  });
+
+  await coordinator.handleTranscript({ autoSend: true, text: '你好', target: { kind: 'task', taskId: 'task-1' } } as never);
+  phase = 'idle';
+  coordinator.handleCompletedTurn({ scope: 'task', taskId: 'task-1', runId: 'late-run', text: '迟到回复' });
+  assert.equal(spoken, 0);
+  coordinator.dispose();
 });
 
 test('S05-5：语音复核草稿按来源窗口回填，主窗不再打开灵动岛', async () => {

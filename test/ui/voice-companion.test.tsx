@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
@@ -75,7 +75,7 @@ describe('island voice listening surface', () => {
     await setVoice(fake, { phase: 'listening', partialTranscript: '明天下午三点' });
     render(<IslandVoiceListening form="notch" reduceMotion={false} />);
 
-    const grid = screen.getByLabelText('语音聆听');
+    const grid = screen.getByLabelText('聆听中');
     const zone = screen.getByTestId('island-notch-safe-zone');
     expect(zone.style.width).toBe('var(--island-notch-width)');
     expect(zone.style.pointerEvents).toBe('none');
@@ -83,8 +83,9 @@ describe('island voice listening surface', () => {
     expect(grid.children[0]).toHaveClass('island-reserved-left');
     expect(grid.children[1]).toBe(zone);
     expect(grid.children[2]).toHaveClass('island-reserved-right');
-    expect(screen.getByText('正在聆听')).toBeInTheDocument();
+    expect(screen.getByText('聆听中…')).toBeInTheDocument();
     expect(screen.getByText('明天下午三点')).toBeInTheDocument();
+    expect(screen.getByTitle('明天下午三点')).toBeInTheDocument();
     expect(screen.getByTestId('island-voice-meter')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '停止并识别' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '取消语音' })).toBeInTheDocument();
@@ -97,7 +98,7 @@ describe('island voice listening surface', () => {
     render(<IslandVoiceListening form="pill" reduceMotion={false} />);
 
     expect(screen.getByTestId('island-notch-safe-zone')).toHaveAttribute('hidden');
-    expect(screen.getByText('正在准备麦克风')).toBeInTheDocument();
+    expect(screen.getByText('聆听中…')).toBeInTheDocument();
     expect(screen.getByText('说完即可松开')).toBeInTheDocument();
   });
 
@@ -125,6 +126,24 @@ describe('island voice listening surface', () => {
     const staticLoud = barHeights();
     await setVoice(fake, { audioLevel: 0.1 });
     expect(barHeights()).toEqual(staticLoud);
+  });
+
+  test('reply preparation and playback remain visible and cancellable on the island', async () => {
+    const fake = new FakeWickBridge();
+    await boot(fake);
+    await setVoice(fake, { phase: 'replying' });
+    render(<CompanionRoot />);
+
+    expect(screen.getByText('正在准备回复…')).toBeInTheDocument();
+    const island = document.querySelector('.island-surface-voice_listening');
+    expect(island).not.toBeNull();
+    await userEvent.click(within(island as HTMLElement).getByRole('button', { name: '停止播报' }));
+    expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
+
+    await setVoice(fake, { phase: 'speaking' });
+    expect(screen.getByText('正在播报')).toBeInTheDocument();
+    expect(within(document.querySelector('.island-surface-voice_listening') as HTMLElement)
+      .getByRole('button', { name: '停止播报' })).toBeInTheDocument();
   });
 
   test('submit and cancel wings call the capture controls and Esc cancels immediately', async () => {
@@ -298,7 +317,6 @@ describe('voice entrypoints outside the island wings', () => {
 
     await setVoice(fake, { phase: 'speaking', activeTtsTier: 'local' });
     const interrupt = screen.getByRole('button', { name: '停止播报' });
-    expect(interrupt).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(interrupt);
     expect(fake.recordCalls('stopVoicePlayback')).toHaveLength(1);
   });

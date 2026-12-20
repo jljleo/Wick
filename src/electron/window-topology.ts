@@ -487,6 +487,18 @@ export class DualWindowController {
     return this.buildProjection().surface;
   }
 
+  private closeDrawerForVoice(): void {
+    if (!this.drawerOpen) return;
+    this.drawerOpen = false;
+    this.previewTaskId = null;
+    this.commandTaskId = null;
+    this.draftDirty = false;
+    this.pendingHandoff = null;
+    this.setHoveringFlag(false);
+    this.dragInWakeZone = false;
+    this.options.onSummonTarget?.(false);
+  }
+
   getState(): CompanionWindowState {
     return {
       previewTaskId: this.previewTaskId, homeTaskId: this.homeTaskId, hotkey: this.hotkey, hotkeyConflict: this.hotkeyConflict,
@@ -688,6 +700,9 @@ export class DualWindowController {
 
   handleSurface(input: SetCompanionSurfaceInput): CompanionWindowState {
     const value = setCompanionSurfaceInputSchema.parse(input);
+    if (this.voiceListeningActive && (value.action === 'open_drawer' || value.action === 'open_preview')) {
+      return this.getState();
+    }
     if (value.clearUnreadTaskIds?.length) this.removeUnread(value.clearUnreadTaskIds);
     const focusBefore = this.buildProjection().focusCard;
     const explicitFocus = (value.action === 'open_drawer' || value.action === 'open_preview') && value.focus === true;
@@ -894,6 +909,7 @@ export class DualWindowController {
     if (this.voiceListeningActive === active) return this.getState();
     this.voiceListeningActive = active;
     if (active) {
+      this.closeDrawerForVoice();
       const wasStealth = this.stealth;
       this.stealth = false;
       this.setHoveringFlag(false);
@@ -906,8 +922,8 @@ export class DualWindowController {
       // 录音开始必须出现在用户注视的屏幕上，而不是上一次停留的屏。
       this.moveToDisplay(this.options.screen.getDisplayAtCursor());
       this.syncPanelVisibility();
-    } else if (!this.drawerOpen) {
-      // 语音结束且抽屉未展开时主动回到穿透，避免岛体吞掉桌面点击。
+    } else {
+      // 语音活动态结束后回到 idle，抽屉状态由独立的 surface 操作管理。
       this.passthroughRequested = true;
     }
     this.applyMousePassthrough();
@@ -1007,8 +1023,8 @@ export class DualWindowController {
   handleCompanionBlur(): CompanionWindowState {
     if (this.companion && !this.companion.isVisible()) return this.getState();
     if (this.voiceListeningActive) this.options.onCompanionDismiss?.();
-    if (this.draftDirty) return this.getState();
     if (this.drawerOpen && (this.drawerTab === 'chat' || !this.previewTaskId)) return this.handleSurface({ action: 'collapse' });
+    if (this.draftDirty) return this.getState();
     if (this.hovering) {
       this.setHoveringFlag(false);
       this.passthroughRequested = true;

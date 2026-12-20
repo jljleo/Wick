@@ -302,6 +302,15 @@
   font-size: 12px;
 }
 
+.island-drawer-status.island-model-auth-card {
+  margin: 8px 0 2px;
+  padding: 9px 10px;
+  border: 1px solid rgba(245, 190, 82, 0.35);
+  border-radius: 10px;
+  background: rgba(245, 190, 82, 0.08);
+  color: #F5BE52;
+}
+
 .island-error {
   display: flex;
   align-items: center;

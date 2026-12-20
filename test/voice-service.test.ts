@@ -713,6 +713,22 @@ test('TTS 仅在开启时播报，新采集与显式停止立即打断', async (
   }
 });
 
+test('提交后保持回复准备态，并允许取消后继续正常播报', async () => {
+  const fixture = await setup();
+  try {
+    fixture.service.beginReply();
+    assert.equal(fixture.service.getState().phase, 'replying');
+    await fixture.service.cancelCapture();
+    assert.equal(fixture.service.getState().phase, 'idle');
+
+    fixture.service.beginReply();
+    await fixture.service.speakReply('你好。');
+    assert.equal(fixture.service.getState().phase, 'speaking');
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('本地 TTS 模型就绪时走合成 PCM 并可在播放结束后回 idle', async () => {
   const fixture = await setup({ install: ['tts-kokoro-zh-en-int8'] });
   try {

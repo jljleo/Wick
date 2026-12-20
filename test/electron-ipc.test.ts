@@ -1350,14 +1350,14 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat' });
     await value('window:companion-draft-dirty', { dirty: true });
     window.emit('blur');
-    assert.equal((await value('window:companion-state') as typeof initialCompanion).drawerOpen, true);
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).drawerOpen, false);
     await value('window:companion-draft-dirty', { dirty: false });
     window.emit('blur');
     assert.equal((await value('window:companion-state') as typeof initialCompanion).surface, 'idle');
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat' });
     await value('window:companion-draft-dirty', { dirty: true });
     harness.app.emit('did-resign-active');
-    assert.equal((await value('window:companion-state') as typeof initialCompanion).drawerOpen, true);
+    assert.equal((await value('window:companion-state') as typeof initialCompanion).drawerOpen, false);
     await value('window:companion-draft-dirty', { dirty: false });
     harness.app.emit('did-resign-active');
     assert.equal((await value('window:companion-state') as typeof initialCompanion).surface, 'idle');
@@ -1459,8 +1459,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(failedCapture.phase, 'error', '无麦克风授权时必须降级为可见错误而不是抛出异常');
     assert.equal(failedCapture.error?.code, 'microphone_denied');
     assert.equal((await value('window:companion-state') as { surface: string }).surface, 'voice_listening', '语音错误须在灵动岛短时展示引导横幅');
-    assert.equal(harness.shortcuts.has('Escape'), false, '错误横幅期间不得劫持全局 Escape');
-    await value('voice:cancel-capture');
+    assert.equal(harness.shortcuts.has('Escape'), true, '错误横幅期间必须注册全局 Escape 以便立即收回');
+    harness.shortcuts.get('Escape')?.();
     await until(() => !harness.shortcuts.has('Escape'));
     assert.equal((await value('window:companion-state') as { surface: string }).surface, 'idle', '取消语音后灵动岛立即回到静息态');
     assert.equal((await value('voice:get-state') as VoiceSnapshot).phase, 'idle');
@@ -2189,7 +2189,7 @@ test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async
   await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x'.repeat(20001) }), /20000|too_big|too large/i);
 });
 
-test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦或主窗聚焦时立即收回（不影响正常录音）', async () => {
+test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦或主窗聚焦时立即收回', async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-voice-dismiss-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
@@ -2213,6 +2213,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     };
   }> = [];
   const guardCalls: Array<{ active: boolean; excludeRect?: unknown }> = [];
+  const shortcuts = new Map<string, () => void>();
   let speechRecognition: 'not-determined' | 'granted' = 'not-determined';
   let helperChild: {
     stdin: PassThrough;
@@ -2223,6 +2224,7 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     removeAllListeners(event?: string): unknown;
     kill(): boolean;
     emitOutsideClick(x: number, y: number): void;
+    emitVoiceHotkey(action: string): void;
   } | null = null;
   let helperHotkeyReceived = false;
 
@@ -2291,6 +2293,9 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
       emitOutsideClick: (x: number, y: number) => {
         send({ v: 1, kind: 'event', event: 'outside_click', cursor: { x, y } });
       },
+      emitVoiceHotkey: (action: string) => {
+        send({ v: 1, kind: 'event', event: 'voice_hotkey', action });
+      },
     });
     return helperChild;
   };
@@ -2357,7 +2362,10 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) } as unknown as HostOs['nativeImage'],
     menu: { build: () => ({}) as HostMenu, setApplicationMenu() {} },
     dialog: { showErrorBox() {} },
-    globalShortcut: { register: () => true, unregister() {} },
+    globalShortcut: {
+      register: (accelerator: string, callback: () => void) => { shortcuts.set(accelerator, callback); return true; },
+      unregister: (accelerator: string) => { shortcuts.delete(accelerator); },
+    },
     ipcMain: {
       handle: (channel: string, fn: (event: unknown, input: unknown) => Promise<{ ok: boolean; value?: unknown; error?: { code: string; message: string } }>) => {
         handlers.set(channel, fn);
@@ -2413,6 +2421,12 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
       return result.value;
     };
 
+    // 短按只触发预热时，语音服务没有新的 phase 事件，宿主也必须自动收回待命框。
+    helperChild!.emitVoiceHotkey('ptt_prepare');
+    await until(async () => (await callValue('window:companion-state') as { surface: string }).surface === 'voice_listening');
+    await new Promise(resolve => setTimeout(resolve, 760));
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+
     // 1. 开发模式未授权系统语音识别报错 -> 布防 outside_click 哨兵，然后被 helper outside_click 立即收回。
     const err1 = await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
     assert.equal(err1.phase, 'error');
@@ -2420,6 +2434,11 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
     await until(() => guardCalls.some(item => item.active === true));
     assert.deepEqual(guardCalls.at(-1), { active: true, excludeRect: { x: 486, y: 0, width: 468, height: 58 } });
+    assert.equal(shortcuts.has('Escape'), true, '错误横幅期间必须注册全局 Escape 以便立即收回');
+    shortcuts.get('Escape')?.();
+    await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+    await until(() => guardCalls.at(-1)?.active === false);
 
     helperChild!.emitOutsideClick(120, 480);
     await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
@@ -2457,19 +2476,16 @@ test('HostApp 为语音错误布防外部点击哨兵并在点击屏幕、失焦
     await callValue('voice:cancel-capture');
     await until(() => guardCalls.at(-1)?.active === false);
 
-    // 6. 正常 listening 期间不布防哨兵，且 outside_click / blur / main focus 均不得打断录音。
+    // 6. 正常 listening 期间同样布防哨兵，点击外部立即取消录音并恢复 idle。
     speechRecognition = 'granted';
     const guardCountBeforeListening = guardCalls.length;
     const listening = await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
     assert.equal(listening.phase, 'listening');
-    assert.equal(guardCalls.length, guardCountBeforeListening);
+    await until(() => guardCalls.length > guardCountBeforeListening && guardCalls.at(-1)?.active === true);
     helperChild!.emitOutsideClick(120, 480);
-    companion.emitter.emit('blur');
-    main.emitter.emit('focus');
-    await new Promise(resolve => setTimeout(resolve, 25));
-    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'listening');
-    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
-    await callValue('voice:cancel-capture');
+    await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+    await until(() => guardCalls.at(-1)?.active === false);
   } finally {
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });

@@ -36,7 +36,7 @@ export type VoiceTarget =
   | { kind: 'codex_answer'; interventionKey: string; index: number }
   | { kind: 'new_task' };
 export type VoiceTriggerMode = 'push_to_talk' | 'hands_free';
-export type VoicePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'speaking' | 'error';
+export type VoicePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'replying' | 'speaking' | 'error';
 export type VoiceEnginePreference = 'auto' | 'local' | 'native';
 export type VoiceMirrorPreference = 'auto' | 'global' | 'cn';
 export type VoiceLanguageHint = 'auto' | 'zh' | 'en';

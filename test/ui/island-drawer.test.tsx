@@ -379,8 +379,9 @@ describe('Wick island drawer', () => {
       { target: { kind: 'new_task' }, triggerMode: 'hands_free' },
     ]);
 
-    // 采集结束后岛窗回到抽屉，转写草稿才会填入输入框。
+    // 采集结束后临时语音表面收回，转写草稿到达后重新打开抽屉。
     await act(async () => { await fake.cancelVoiceCapture(); });
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     await act(async () => {
       fake.emitVoiceDraft({ draftId: crypto.randomUUID(), text: '语音新任务', target: { kind: 'new_task' }, reason: 'review' });
     });
@@ -498,6 +499,7 @@ describe('Wick island drawer', () => {
     expect(fake.companionState.surface).toBe('voice_listening');
 
     await act(async () => { await fake.cancelVoiceCapture(); });
+    await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     await waitFor(() => expect(screen.getByTestId('companion-command-input')).toHaveValue('保留草稿'));
   });
 
@@ -785,7 +787,7 @@ describe('Wick island drawer', () => {
     expect(screen.getByRole('combobox', { name: '发送目标' })).toHaveTextContent('追问：任务 B');
   });
 
-  test('IME 组合态忽略 Enter/Esc，脏草稿首次 Esc 提示、再次 Esc 收起', async () => {
+  test('IME 组合态忽略 Enter/Esc，脏草稿按 Esc 立即收起并保留内容', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
     await mountCompanion(fake);
@@ -798,10 +800,6 @@ describe('Wick island drawer', () => {
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
     expect(screen.queryByText('再按一次 Esc 收起（草稿已保留）')).not.toBeInTheDocument();
 
-    await userEvent.keyboard('{Escape}');
-    expect(screen.getByText('再按一次 Esc 收起（草稿已保留）')).toBeInTheDocument();
-    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
-    expect(input).toHaveValue('组合输入');
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
     const dirtyCalls = fake.recordCalls('setCompanionDraftDirty').map(call => call[0]);
@@ -854,6 +852,25 @@ describe('Wick island drawer', () => {
     await new Promise(resolve => setTimeout(resolve, 180));
     expect(input).toHaveValue('失焦也保留');
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+  });
+
+  test('语音回填草稿允许失焦收起，但保留可继续编辑的内容', async () => {
+    const fake = new FakeWickBridge();
+    configure(fake);
+    await mountCompanion(fake);
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: crypto.randomUUID(),
+        text: '语音回填内容',
+        target: { kind: 'home' },
+        reason: 'review',
+      });
+    });
+    const input = await screen.findByTestId('companion-command-input');
+    await waitFor(() => expect(input).toHaveValue('语音回填内容'));
+    act(() => { input.blur(); });
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+    expect(input).toHaveValue('语音回填内容');
   });
 
   test('+N 角标打开任务 Tab 的置顶三分组队列，任意条目可直达工作台', async () => {
