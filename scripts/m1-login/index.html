@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="icon" href="data:,">
+    <title>木屿登录</title>
+    <link rel="stylesheet" href="/login.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="27" height="27" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
+          <path d="M15 3v20H2ZM18 9l12 14H18ZM2 26h28v3H2Z"/>
+        </svg>
+        木屿 <span>MUYU</span>
+      </header>
+      <form>
+        <h1>欢迎回来</h1>
+        <p>登录木屿，继续你的工作。</p>
+        <div class="account">
+          <span aria-hidden="true">访</span>
+          <div>访客<small>本地体验账号</small></div>
+        </div>
+        <button class="sign-in" type="submit">登录</button>
+        <output aria-live="polite"></output>
+      </form>
+      <svg class="scene" viewBox="0 0 480 520" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="sky" x2="0" y2="1">
+            <stop stop-color="#b2d6ce"/><stop offset=".64" stop-color="#f4ebcf"/>
+          </linearGradient>
+          <linearGradient id="lake" x2="0" y2="1">
+            <stop stop-color="#a2cabc"/><stop offset="1" stop-color="#428681"/>
+          </linearGradient>
+          <path id="pine" d="M0 0l12 50H5l14 38H9l14 30H-23l14-30h-10l14-38h-7Z"/>
+        </defs>
+        <path fill="url(#sky)" d="M0 0h480v520H0z"/>
+        <circle cx="310" cy="160" r="66" fill="#fff4d6"/>
+        <path fill="#a4c4b4" d="M0 270Q57 192 132 233T274 231Q360 184 480 210V400H0Z"/>
+        <path fill="#6faaa0" d="M0 172Q96 186 189 258T480 268V400H0Z"/>
+        <path fill="#427e75" d="M0 219Q83 231 178 292Q310 333 480 245V390H0Z"/>
+        <path fill="url(#lake)" d="M0 332h480v188H0z"/>
+        <path stroke="#faf2d0" stroke-width="3" opacity=".65" d="M260 339h90m-68 7h56m-81 10h83m-66 13h39m-24 17h73m-98 20h42m-22 30h55"/>
+        <g fill="#205550">
+          <path d="M0 298Q123 311 213 338L0 343ZM480 284Q429 291 344 330L480 337Z"/>
+          <use href="#pine" transform="translate(23 171) scale(1.38)"/>
+          <use href="#pine" transform="translate(82 230) scale(.8)"/>
+          <use href="#pine" transform="translate(124 274) scale(.5)"/>
+          <use href="#pine" transform="translate(415 250) scale(.6)"/>
+          <use href="#pine" transform="translate(451 209) scale(.92)"/>
+        </g>
+        <path fill="#163d39" d="M0 430Q124 410 261 520H0Z"/>
+      </svg>
+    </main>
+    <script>
+      document.title = '木屿登录 · ' + location.origin;
+      const form = document.querySelector('form');
+      const button = form.querySelector('button');
+      const output = form.querySelector('output');
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        button.disabled = true;
+        try {
+          const session = await fetch('/api/session', { method: 'POST' });
+          if (session.status !== 201) throw new Error();
+          const me = await fetch('/api/me');
+          if (!me.ok) throw new Error();
+          output.textContent = '登录成功，欢迎你，' + (await me.json()).name + '。';
+        } catch {
+          output.textContent = '登录失败，请重试。';
+        } finally {
+          button.disabled = false;
+        }
+      });
+    </script>
+  </body>
+</html>

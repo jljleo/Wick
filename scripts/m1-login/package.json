@@ -1,0 +1,8 @@
+{
+  "name": "muyu-login",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test login.test.mjs"
+  }
+}
