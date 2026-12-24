@@ -1,6 +1,6 @@
 # Wick verification map
 
-This directory is the maintained source for verifying the user-facing behavior of Wick (the Electron desktop assistant: workbench main window + companion island window). Read this index before driving the app, then use the matching feature file as the recipe.
+This directory is the maintained source for verifying the user-facing behavior of Wick (the Electron desktop assistant: workbench, island and desktop materials). Read this index before driving the app, then use the matching feature file as the recipe.
 
 ## Baseline preconditions
 
@@ -44,12 +44,14 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [New task (onboarding)](./new-task.md) covers the empty workbench, opening the composer, draft enablement, and long-draft scrolling.
+- [Onboarding](./onboarding.md) covers the empty Wick conversation, keyboard focus, attachments and long drafts.
 - [Workbench Home](./workbench-home.md) covers the permanent Home conversation, work brief and dispatch reference cards.
-- [Companion island drawer](./island-drawer.md) covers island idle, the chat/tasks drawer, the model picker, and image handoff to the workbench.
+- [Companion island drawer](./island-drawer.md) covers island idle, the chat/tasks drawer (single-`Escape` / focus-loss collapse with draft preservation), the model picker, the `未配置可用模型` voice auth card, and image handoff to the workbench.
+- [Permission setup](./permission-setup.md) covers the island’s Accessibility, Screen Recording, Microphone, and default model steps. It includes waiting, restart, dismissal, completion, priority, and checks that the workbench has no setup banners.
 - [Approval, delivery, and desktop emergency](./approval-delivery.md) covers plan/desktop/Folder-Grant/command/MCP approvals, the delivery card, the desktop-control stop banner, and Stage C offer cards / merged delivery+offer composite / pinned three-group queue.
+- [Desktop materials](./materials.md) covers opening answers, screenshots and Codex briefs, preserving drafts, focus, annotation, export and recovery.
 - [Codex](./codex.md) covers uncertain delivery, manual retry and external briefs in both windows.
-- [Settings](./settings.md) covers all nine settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, and the no-horizontal-overflow proof.
+- [Settings](./settings.md) covers all nine settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, model/MCP/voice readiness controls, and the no-horizontal-overflow proof.
 - [Task artifacts](./task-artifacts.md) covers screenshots, managed files, modified grant files, preview/reveal, and restore.
-- [File Context](./file-context.md) covers read-only local file/folder chips in composers, the cumulative 20-item limit, and island handoff.
+- [File Context](./file-context.md) covers read-only file and folder tiles, the cumulative 20-item limit and island handoff.
 - [Wick in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / source switches / read-only MCP signal-source section.

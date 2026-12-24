@@ -24,7 +24,7 @@ RUN_ID=$(date +%Y%m%d-%H%M%S)
 npm run smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID
 ```
 
-The harness (`scripts/ui-smoke.mjs`) creates a disposable `wick-smoke-work-*` temp profile with fixture auth, ephemeral bridge port, and deterministic voice/desktop mocks, asserts both windows + `[data-testid=create-task]` + `surface === 'idle'` readiness before driving, and tears down both Electron and the temp profile in `finally`. Run **serially** on macOS (concurrent real Electron windows steal focus).
+The harness (`scripts/ui-smoke.mjs`) creates a disposable `wick-smoke-work-*` temp profile with fixture auth, ephemeral bridge port, and deterministic voice/desktop mocks, asserts both windows + the `Wick · 专属对话` sidebar button + `surface === 'idle'` readiness before driving, and tears down both Electron and the temp profile in `finally`. Run **serially** on macOS (concurrent real Electron windows steal focus).
 
 ## Doctor
 
@@ -37,9 +37,10 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
 
 ## Drive
 
-- Command: `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out <evidence-dir>` (`--preset`: `onboarding | workbench | settings | cognition | codex | all`; `--theme`: `dark | light | both`).
-- For full coverage run `onboarding`, `all`, then [`codex`](features/codex.md) serially with separate output directories. Empty, normal and external-session fixtures require distinct profiles.
-- Preset → feature map: `onboarding` → [new-task](features/new-task.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [approval-delivery](features/approval-delivery.md), [task-artifacts](features/task-artifacts.md), [file-context](features/file-context.md); `settings`/`all` → [settings](features/settings.md) (also runs the Home reference-card block); `cognition`/`all` → [cognition](features/cognition.md).
+- Command: `npm run smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out <evidence-dir>` (`--preset`: `onboarding | workbench | settings | cognition | codex | materials | all`; `--theme`: `dark | light | both`).
+- For full coverage run `onboarding`, `all`, [`codex`](features/codex.md) and [`materials`](features/materials.md) serially with separate output directories. Each fixture needs a distinct profile. The materials preset also relaunches its own profile to check drafts after restart.
+- Preset → feature map: `onboarding` → [onboarding](features/onboarding.md); `workbench`/`all` → [workbench-home](features/workbench-home.md), [island-drawer](features/island-drawer.md), [permission-setup](features/permission-setup.md), [approval-delivery](features/approval-delivery.md), [task-artifacts](features/task-artifacts.md), [file-context](features/file-context.md); `settings`/`all` → [settings](features/settings.md) (also runs the Home reference-card block); `cognition`/`all` → [cognition](features/cognition.md).
+- `permission-setup` is only partly observed in `smoke:ui`: the harness runs with mocked voice permissions (`WICK_VOICE_SMOKE_MOCK=1`) and `WICK_DESKTOP_SMOKE_MOCK=1`, so missing-permission / waiting / restart / dismiss states are proven by the unit/RTL tests named in that feature file, while the `workbench` journey asserts zero workbench permission banners in both themes.
 - Driving handles, arrangement vs proof, and skip rules live in [features/README.md](features/README.md).
 
 ## Evidence
@@ -49,7 +50,9 @@ Run `npm run doctor` first whenever anything looks off (helper missing, permissi
   `npm run --silent smoke:ui -- --preset onboarding --theme dark --size 960x640 --out work/verify-evidence/$RUN_ID > work/verify-evidence/$RUN_ID-smoke-stdout.json 2> work/verify-evidence/$RUN_ID-smoke-stderr.log`
 - On failure the harness writes `failure-<theme>.json`, `failure-<theme>-main.png/.html/.txt` and the same for the island before closing Electron; read those first instead of re-running blindly.
 - Valid proof requires exit code 0, stdout JSON `ok: true` with non-empty `shots` and empty `consoleErrors`/`pageErrors`, and surviving `<surface>-<theme>.png` files.
-- Visually inspect full-resolution `*-dark.png` and `*-light.png` screenshots (delegate to a read-only sub-agent when >3 images, per `CODING_STANDARDS.md`) and cite the preset + feature file in your verification report.
+- Inspect each full-resolution `*-dark.png` and `*-light.png` screenshot. Delegate to a read-only sub-agent for more than three images. Cite the preset and feature file in your report.
+
+For dictation on macOS, use `npm run smoke:dictation` with existing Accessibility permission. The controlled AppKit editors verify selection guards and insertion. This does not cover a physical key or microphone. Run it separately from all other desktop tests.
 
 ## Cleanup
 

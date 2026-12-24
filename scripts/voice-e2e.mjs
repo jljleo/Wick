@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { expect } from 'playwright/test';
+import { assertIslandBlack } from './assert-island-black.mjs';
 import { execFileSync, fork, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -61,6 +63,16 @@ const dataDir = join(userData, 'data');
 let app;
 
 try {
+  // Seed a fixture model config so voice E2E tests unlock past the model-readiness gate.
+  const piDir = join(dataDir, 'pi');
+  await mkdir(piDir, { recursive: true });
+  await writeFile(join(piDir, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'sk-fixture-only' } }));
+  await writeFile(join(piDir, 'settings.json'), JSON.stringify({
+    version: 3,
+    agent: { provider: 'openai', model: 'gpt-5.4-mini', thinkingLevel: 'medium' },
+    timeoutMinutes: 5,
+    maxTurns: 16,
+  }));
   // Pre-seed one regular work task in isolated SQLite so we can test Task vs Home routing cleanly
   const seedStore = new Store(join(dataDir, TASK_DATABASE));
   seedStore.workspace.createTask({
@@ -85,7 +97,10 @@ try {
     timeout: 30_000,
   });
 
-  await app.firstWindow({ timeout: 30_000 });
+  const initialCompanion = await app.firstWindow({ timeout: 30_000 });
+  await initialCompanion.waitForURL('wick://app/index.html?window=companion', { waitUntil: 'domcontentloaded' });
+  assert.equal(app.windows().length, 1, '语音 E2E 冷启动只应拉起灵动岛，不得弹出工作台');
+  await initialCompanion.evaluate(() => window.wick.openMainWindow({ view: 'workbench' }));
   const deadline = Date.now() + 30_000;
   while (app.windows().length < 2 && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -107,12 +122,19 @@ try {
   await main.getByTestId('nav-workbench').waitFor({ state: 'visible', timeout: 15_000 });
   await companion.getByTestId('companion-root').waitFor({ state: 'attached', timeout: 15_000 });
 
-  const waitForSurface = (expected, timeout = 8000) =>
-    companion.waitForFunction(
+  const waitForSurface = async (expected, timeout = 8000) => {
+    await companion.waitForFunction(
       target => document.querySelector('[data-testid="companion-root"]')?.getAttribute('data-surface') === target,
       expected,
       { timeout },
     );
+    if (expected !== 'stealth') await assertIslandBlack(companion);
+  };
+
+  const waitForSpeech = (page, partial = true) => expect.poll(() => page.evaluate(async requireText => {
+    const state = await window.wick.getVoiceState();
+    return state.phase === 'listening' && (!requireText || state.partialTranscript.length > 0);
+  }, partial), { intervals: [50], timeout: partial ? 5000 : 30_000 }).toBe(true);
 
   // --- Scenario 1: Voice Settings + Hotkey Cross-Link + 0o600 Persistence ---
   await main.getByTestId('nav-settings').click();
@@ -153,14 +175,23 @@ try {
   assert.equal(savedSettings.ttsSpeed, 1.2);
   record('S1: Voice Settings + Cross-Link + 0600 Persistence', true, 'mode=0600, autoSend=false, ttsSpeed=1.2');
 
-  // --- Scenario 2: Main Window Home Mic -> Island voice_listening -> Submit -> Home Draft ONLY ---
+  // --- Scenario 2: Main Window Home Mic -> Workbench-origin listening (island stays idle) -> Stop in Main -> Home Draft ONLY ---
   await main.getByTestId('nav-workbench').click();
   await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
   await main.getByRole('button', { name: '语音输入' }).click();
-  await waitForSurface('voice_listening');
-  await companion.getByTestId('island-voice-meter').waitFor({ state: 'visible', timeout: 5000 });
-  await companion.waitForTimeout(500);
-  await companion.getByRole('button', { name: '停止并识别' }).click();
+  await waitForSpeech(main, false);
+  assert.equal(
+    await companion.getByTestId('companion-root').getAttribute('data-surface'),
+    'idle',
+    'Main-window-initiated voice capture must NOT wake the companion island into voice_listening',
+  );
+  await waitForSpeech(main);
+  assert.equal(
+    await companion.getByTestId('companion-root').getAttribute('data-surface'),
+    'idle',
+    'Companion island must stay idle for the duration of main-window voice capture',
+  );
+  await main.getByRole('button', { name: '停止并识别' }).click();
   await main.waitForFunction(() => {
     const el = document.querySelector('textarea[aria-label="Wick 消息"]');
     return el instanceof HTMLTextAreaElement && el.value.includes('你好，Wick');
@@ -169,9 +200,8 @@ try {
   assert.ok(homeVal.includes('你好，Wick'), `Expected Home draft transcript, got: ${homeVal}`);
   await main.getByText('已填入语音转写，请核对后发送。').waitFor({ state: 'visible', timeout: 5000 });
   const compSurfaceAfterMain = await companion.getByTestId('companion-root').getAttribute('data-surface');
-  assert.notEqual(compSurfaceAfterMain, 'voice_listening');
-  assert.notEqual(compSurfaceAfterMain, 'input', `Main-initiated review draft must NOT also open companion drawer (got ${compSurfaceAfterMain})`);
-  record('S2: Main Home Mic -> voice_listening -> Review Draft ONLY in Main Home', true, `surface=${compSurfaceAfterMain}`);
+  assert.equal(compSurfaceAfterMain, 'idle', `Main-initiated review draft must NOT wake companion (got ${compSurfaceAfterMain})`);
+  record('S2: Main Home Mic -> Workbench Listening (Island Idle) -> Stop in Main -> Review Draft ONLY in Main Home', true, `surface=${compSurfaceAfterMain}`);
 
   await main.getByLabel('Wick 消息').fill('');
 
@@ -181,13 +211,28 @@ try {
   await taskTextarea.waitFor({ state: 'visible', timeout: 8000 });
   await taskTextarea.fill('请补充：');
   await main.getByRole('button', { name: '语音输入' }).click();
-  await waitForSurface('voice_listening');
-  await companion.waitForTimeout(450);
-  await companion.getByRole('button', { name: '停止并识别' }).click();
+  await waitForSpeech(main, false);
+  assert.equal(
+    await companion.getByTestId('companion-root').getAttribute('data-surface'),
+    'idle',
+    'Task-composer-initiated voice capture must NOT wake the companion island into voice_listening',
+  );
+  await waitForSpeech(main);
+  assert.equal(
+    await companion.getByTestId('companion-root').getAttribute('data-surface'),
+    'idle',
+    'Companion island must stay idle during task-composer voice capture',
+  );
+  await main.getByRole('button', { name: '停止并识别' }).click();
   await main.waitForFunction(() => {
     const el = document.querySelector('textarea');
     return Boolean(el && el.value.includes('请补充：') && el.value.includes('你好，Wick'));
   }, null, { timeout: 8000 });
+  assert.equal(
+    await companion.getByTestId('companion-root').getAttribute('data-surface'),
+    'idle',
+    'Task-composer review draft must stay in main window without waking companion',
+  );
   const taskVal = await taskTextarea.inputValue();
   assert.ok(taskVal.startsWith('请补充：') && taskVal.includes('你好，Wick'), `Task draft should append cleanly, got: ${taskVal}`);
   await main.getByRole('button', { name: '返回专属对话' }).click();
@@ -201,7 +246,19 @@ try {
   const taskValBefore = await taskTextarea.inputValue();
   await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening');
-  await companion.waitForTimeout(450);
+  await waitForSpeech(companion);
+  if ((await companion.evaluate(() => window.wick.getCompanionState())).displayGeometry.form === 'notch') {
+    const notch = companion.locator('.island-form-notch.island-surface-voice_listening');
+    await notch.scrollIntoViewIfNeeded();
+    const { x, width } = await notch.boundingBox();
+    // The SVG can compute as opaque black while its parent clips everything outside the shell.
+    const png = await companion.screenshot({ omitBackground: true, scale: 'css' });
+    const corners = await app.evaluate(({ nativeImage }, { data, positions }) => {
+      const pixels = nativeImage.createFromBuffer(Buffer.from(data, 'base64')).toBitmap();
+      return positions.map(left => pixels.readUInt32LE(Math.floor(left) * 4));
+    }, { data: png.toString('base64'), positions: [x - 3, x + width + 3] });
+    assert.deepEqual(corners, [0xff000000, 0xff000000], '聆听时刘海两侧外伸的弧角必须贴顶且不透明');
+  }
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await waitForSurface('input', 8000);
   await companion.waitForFunction(() => {
@@ -244,12 +301,49 @@ try {
   await waitForSurface('idle', 5000);
   record('S7: Explicit Voice Wake Exits Stealth Mode', true);
 
-  // --- Scenario 8: Auto-Send ON + Missing Model -> Graceful send_failed Draft Preservation ---
+  // --- Scenario 8: Auto-Send ON + model rejects credentials -> send_failed draft ---
+  await app.evaluate((_, fixture) => {
+    process.env.NODE_OPTIONS = `--import=${fixture}`;
+  }, new URL('../test/fixtures/voice-model-failure.mjs', import.meta.url).href);
   const currentVoice = await main.evaluate(() => window.wick.getVoiceState());
   await main.evaluate(settings => window.wick.setVoiceSettings({ ...settings, autoSendAfterTranscription: true }), currentVoice.settings);
+
+  // Explicit attachments stay in the composer even when bare speech normally sends immediately.
+  const picked = join(userData, 'voice-image.png');
+  await writeFile(picked, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+  await app.evaluate(({ dialog }, path) => {
+    const original = dialog.showOpenDialog;
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = original;
+      return { canceled: false, filePaths: [path] };
+    };
+  }, picked);
+  await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+  const beforePhoto = await companion.evaluate(async () => (await window.wick.getHome()).messages.length);
+  await companion.getByRole('button', { name: '添加文件', exact: true }).click();
+  const photo = companion.getByRole('button', { name: '移除图片 voice-image.png' });
+  await photo.waitFor({ timeout: 5000 });
+  await companion.getByRole('button', { name: '语音输入', exact: true }).click();
+  await waitForSurface('voice_listening', 5000);
+  await waitForSpeech(companion);
+  await companion.getByRole('button', { name: '停止并识别' }).click();
+  await waitForSurface('input', 8000);
+  await companion.getByText('已填入语音转写，请核对后发送。', { exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await companion.evaluate(async () => (await window.wick.getHome()).messages.length), beforePhoto);
+  await assert.rejects(stat(join(userData, 'voice-model-status')), { code: 'ENOENT' });
+  assert.ok(await photo.isVisible());
+  const photoDraft = companion.getByTestId('companion-command-input');
+  assert.match(await photoDraft.inputValue(), /你好，Wick/);
+  await photo.click();
+  await photo.waitFor({ state: 'detached' });
+  await photoDraft.fill('');
+  await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
+  await waitForSurface('idle', 5000);
+  record('S7b: Picked Image + Auto-Send ON -> Review in Original Draft', true);
+
   await companion.evaluate(() => window.wick.startVoiceCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' }));
   await waitForSurface('voice_listening', 5000);
-  await companion.waitForTimeout(450);
+  await waitForSpeech(companion);
   await companion.getByRole('button', { name: '停止并识别' }).click();
   await waitForSurface('input', 8000);
   await companion.waitForFunction(() => {
@@ -260,6 +354,7 @@ try {
   const failureState = await companion.evaluate(() => window.wick.getVoiceState());
   const visibleFailure = alertText || (failureState.phase === 'error' ? failureState.error?.message ?? 'error' : '');
   assert.ok(visibleFailure, `自动发送失败必须给用户可见的错误提示，当前 phase=${failureState.phase}`);
+  assert.equal(await readFile(join(userData, 'voice-model-status'), 'utf8'), '401');
   record('S8: Auto-Send Failure Preserves Transcript in Draft (Zero Lost Speech)', true, `visibleError=${visibleFailure.slice(0, 40)}`);
 
   // --- Scenario 9: IslandDrawer Speaker Toggle Persists ttsEnabled ---
@@ -272,6 +367,22 @@ try {
   const ttsAfter = (await companion.evaluate(() => window.wick.getVoiceState())).settings.ttsEnabled;
   assert.equal(ttsAfter, !ttsBefore, 'Drawer speaker button must toggle ttsEnabled');
   assert.equal(await speakerBtn.getAttribute('aria-pressed'), String(ttsAfter));
+  if (!ttsAfter) await speakerBtn.click();
+  await companion.locator('[aria-label="语音播报"][aria-pressed="true"]').waitFor({ timeout: 3000 });
+  await companion.getByRole('combobox', { name: '发送目标' }).click({ timeout: 5000 });
+  await companion.getByRole('option', { name: '对话选项' }).click({ timeout: 5000 });
+  const modelPicker = companion.getByRole('button', { name: '选择模型' });
+  await modelPicker.waitFor({ state: 'visible', timeout: 3000 });
+  await speakerBtn.focus();
+  await companion.keyboard.press('Enter');
+  await companion.locator('[aria-label="语音播报"][aria-pressed="false"]').waitFor({ timeout: 3000 });
+  await companion.keyboard.press('Escape');
+  await modelPicker.waitFor({ state: 'hidden', timeout: 3000 });
+  assert.ok(await speakerBtn.isVisible(), '关闭对话选项后，输入框仍保留语音播报');
+  assert.ok(await companion.getByTestId('companion-command-input').evaluate(el => document.activeElement === el),
+    '键盘关闭对话选项后焦点应回到输入框');
+  await companion.keyboard.press('Escape');
+  await companion.getByTestId('companion-command-input').waitFor({ state: 'hidden', timeout: 3000 });
   record('S9: IslandDrawer Speaker Button Toggles ttsEnabled', true, `${ttsBefore} -> ${ttsAfter}`);
 
   // --- Scenario 9b: Combo Voice Hotkey Registration + Restore ---
@@ -465,7 +576,8 @@ try {
   assert.equal(await workerExited, 0);
   record('S13: Real Compiled dist/electron/voice-worker.mjs Process Protocol E2E', true);
 
-  console.log('\nALL 14 E2E SCENARIOS PASSED');
+  assert.ok(results.every(result => result.ok));
+  console.log(`\nALL ${results.length} E2E SCENARIOS PASSED`);
 } catch (error) {
   console.error('E2E FAILURE:', error);
   process.exitCode = 1;

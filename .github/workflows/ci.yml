@@ -56,6 +56,8 @@ jobs:
         run: node --test --test-concurrency=1 test/macos-helper.test.ts test/voice-worker.test.ts test/companion-window.test.ts test/seatbelt-sandbox.test.ts test/stage-b-integration.test.ts test/local-folder-grant.test.ts test/electron-ipc.test.ts
       - name: Native desktop helper capability smoke
         run: npm run smoke:desktop
+      - name: Voice E2E smoke
+        run: npm run smoke:voice
       - name: Package the app directory
         run: npm run package:dir
       - name: Smoke the packaged app
