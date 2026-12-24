@@ -2254,7 +2254,8 @@ test('S05-12：Home IPC 三通道精确校验并以独立协调器读写', async
   await assert.rejects(async () => handlers.get('sendHomeMessage')?.({ text: 'x'.repeat(20001) }), /20000|too_big|too large/i);
 });
 
-test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦或主窗聚焦时立即收回', async () => {
+for (const release of ['ptt_end', 'cancel'] as const)
+test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦或主窗聚焦时立即收回 · ' + release, async () => {
   const root = await mkdtemp(join(tmpdir(), 'goallead-voice-dismiss-'));
   await symlink(resolve('node_modules'), join(root, 'node_modules'), 'dir');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
@@ -2650,8 +2651,17 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
     assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle', '工作台转写期间游离 ptt_start 不得唤醒灵动岛或改回灵动岛来源');
     await callFromMain('voice:cancel-capture');
 
-    dictationAccess = 'granted';
     const getVoice = async () => await callValue('voice:get-state') as VoiceStateSnapshot;
+    helperChild!.emitVoiceHotkey('ptt_start');
+    await until(async () => (await getVoice()).phase === 'listening');
+    dictationAccess = 'granted';
+    helperChild!.stdout.write(JSON.stringify({ v: 1, kind: 'event', event: 'accessibility_changed',
+      accessibility: 'granted', tapActive: true }) + '\n');
+    await until(async () => Boolean((await callValue('window:companion-state') as { permissionSetup?: unknown }).permissionSetup));
+    helperChild!.emitVoiceHotkey(release);
+    assert.equal((await getVoice()).phase, release === 'cancel' ? 'idle' : 'transcribing', '出现权限引导也必须响应松键和取消');
+    await callValue('voice:cancel-capture');
+
     const settings = (await getVoice()).settings;
     assert.equal((await handlers.get('voice:start-capture')!(trusted, { target: { kind: 'dictation' } })).ok, false);
     assert.equal((await handlers.get('voice:set-settings')!(trusted, { ...settings, dictationHotkey: 'RightOption' })).ok, false);
@@ -2685,6 +2695,11 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
     start();
     assert.equal((await getVoice()).phase, 'idle');
     assert.equal(inserts.length, 1);
+
+    await callValue('voice:set-settings', { ...settings, voiceHotkey: 'Alt+Shift+V' });
+    await until(() => shortcuts.has('Alt+Shift+V'));
+    shortcuts.get('Alt+Shift+V')!();
+    assert.equal((await getVoice()).phase, 'idle', '组合键不能绕过权限引导开始录音');
   } finally {
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });

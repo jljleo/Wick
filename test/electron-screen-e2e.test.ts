@@ -635,6 +635,23 @@ test('Phase 2A Electron 多模态全链路：保图、落盘预览、删任务�
   }
 });
 
+test('灵动岛已有任务明确拒绝看屏时不抓帧，也不附带窗口或选中文本', async t => {
+  const harness = await createHarness();
+  t.after(() => harness.close());
+  const task = await harness.value<TaskSummary>('tasks:create', { title: '拒绝看屏' });
+  await harness.value('window:companion-surface', { action: 'open_drawer' });
+  let sent = '';
+  harness.runtime.faux!.setResponses([context => {
+    sent = JSON.stringify(context.messages);
+    return reply('好的。');
+  }]);
+  await harness.value('tasks:send', { taskId: task.id, text: '不要看屏，继续整理', requestId: randomUUID() });
+  await harness.settled(task.id);
+  assert.equal(harness.desktopCaptureCalls(), 0);
+  assert.match(sent, /继续整理/);
+  assert.doesNotMatch(sent, /untrusted_desktop_context|"type":"image"/);
+});
+
 test('Wave4-05 静默自动看屏：岛面提交抓一帧且零落盘，主窗提交绝不抓屏', async () => {
   const harness = await createHarness();
   try {

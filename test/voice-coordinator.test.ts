@@ -256,6 +256,13 @@ test('Wave4-05：热键唤起只记目标，停麦提交时装配自动看屏并
   assert.equal(sent[0]?.autoRuntimeContext, '<untrusted_desktop_context>\n应用：Safari\n</untrusted_desktop_context>');
   assert.deepEqual(sent[0]?.stagedImageIds, ['auto-frame']);
 
+  coordinator.prepareHotkeyCapture();
+  events.length = 0;
+  await coordinator.handleTranscript({ autoSend: true, text: '不要看屏，继续上一个问题', target: { kind: 'task', taskId: 'task-1' } } as never);
+  assert.equal(sent[1]?.autoRuntimeContext, undefined);
+  assert.equal(sent[1]?.stagedImageIds, undefined);
+  assert.deepEqual(events, ['clear']);
+
   await coordinator.handleTranscript({ autoSend: true, text: '你好', target: { kind: 'home' } } as never);
   assert.equal(homeInputs[0]?.surface, 'global_voice');
   coordinator.dispose();

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { DesktopPortError, type DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import {
-  AutoContextCoordinator, createAutoContextSubmitter, wrapUntrustedDesktopContext,
+  AutoContextCoordinator, createAutoContextSubmitter, forbidsScreenContext, wrapUntrustedDesktopContext,
 } from '../src/screen/auto-context.ts';
 import { ScreenCapability } from '../src/screen/screen-capability.ts';
 import { ScreenPreferences } from '../src/screen/screen-preferences.ts';
@@ -15,6 +15,14 @@ import type { ScreenOsPort } from '../src/screen/screen-contract.ts';
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z9ZkAAAAASUVORK5CYII=', 'base64');
 const IMAGE = { data: PNG.toString('base64'), mimeType: 'image/png' as const };
 const SELF_PID = 999;
+
+test('明确拒绝看屏或传图时不采集，普通否定不影响用户要求看屏', () => {
+  for (const text of ['请勿截图，继续整理', '不看屏，只回答问题', '不截屏', '截图请勿发送', '不读取当前窗口']) {
+    assert.equal(forbidsScreenContext(text), true, text);
+  }
+  assert.equal(forbidsScreenContext('看屏幕，按钮点不动'), false);
+  assert.equal(forbidsScreenContext('不确定，请看截图'), false);
+});
 
 function frontmostContext(overrides: Partial<{ appName: string; pid: number; windowTitle: string | null; selectedText: string | null; windowId: number | null }> = {}) {
   return {
