@@ -144,7 +144,7 @@ async function checkAdapterBoundary(rootDir, errors) {
     const rel = relative(rootDir, fullPath).split(sep).join('/');
     if (!ALLOWED_PI_IMPORT_FILES.has(rel)) {
       errors.push(
-        `Direct @earendil-works/pi-* import outside adapter layer: ${rel}. Move behind Pi adapter modules or update ALLOWED_PI_IMPORT_FILES and docs/architecture.md.`,
+        `Direct @earendil-works/pi-* import outside adapter layer: ${rel}. Move the import behind a Pi adapter. Check ALLOWED_PI_IMPORT_FILES in scripts/check-pi-sdk.mjs.`,
       );
     }
   }

@@ -5,25 +5,25 @@ description: Exhaustively model-check Wick's Stage C proactivity gate lifecycle 
 
 # Proactivity Gate Lifecycle Formal Verification
 
-Checks every interleaving of Wick's **one-off Commitment gate** (`ProactivityModule.evaluateTrigger` → `#commitmentDue`), user cancellation (`cancelCommitment`), matched `Mute Rule`, daily `proactivity:gate` attempt budget, `SystemUnlocked` sweep, `ProactivityScheduler` tick/queue, and suspend/disable/shutdown abort paths.
+Checks bounded interleavings of Wick's **one-off Commitment gate** (`ProactivityModule.evaluateTrigger` → `#commitmentDue`), user cancellation (`cancelCommitment`), matched `Mute Rule`, daily `proactivity:gate` attempt budget, `SystemUnlocked` sweep, `ProactivityScheduler` tick/queue, and suspend/disable/shutdown abort paths.
 
 ## Covered code & sync commit
 
-- **Sync commit:** `d68c496` (mute and expiry checked before unreadable evidence). If any covered file changes after this SHA, move the sync commit forward only after confirming the model still describes the code's exact atomic steps.
+- **Sync commit:** `33f80a5`. Recheck the covered steps whenever these files change.
 - **Covered files & functions:**
   - `src/core/proactivity-module.ts`: `evaluateTrigger` (enabled/suspended/sweep gates, `CommitmentDue` dispatch), `#commitmentDue` (mute, expiry, unreadable evidence, daily cap, `#recordAttempt`, `completeJson`, post-await re-read guard, verdict writes, offer insert, `offered` transition)
   - `src/storage/proactivity-store.ts`: `cancelCommitment`, `updateCommitmentStatus`, `insertOffer`, `listDueCommitments`, `listActiveOffers`
   - `src/electron/proactivity-scheduler.ts`: `tick`, `notifyUnlock`, `notifySuspend`, `stop`, `#enqueue`, `#ensureDrain`
-  - `src/electron/host-app.ts`: `proactivityUpdateSettings` (`enabled` true→false / false→true), `#closeResources` proactivity-first shutdown
+  - `src/electron/host-app.ts`: `proactivity.updateSettings` (`enabled` true→false / false→true), `#closeResources` proactivity-first shutdown
   - `src/electron/power-adapter.ts` / `src/core/cognition-contract.ts`: `suspend` / `unlock` / `user_active` surface (model treats `unlock` as wake, `suspend`/stop as abort)
   - `src/core/proactivity-evidence.ts`: evidence unreadable → `unverifiable` without a model call (modeled as the `Unreadable` action)
 
 Before trusting a pass, check whether any covered file changed since the sync commit:
 
 ```sh
-git diff d68c496 -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
+git diff 33f80a5 -- src/core/proactivity-module.ts src/storage/proactivity-store.ts \
   src/electron/proactivity-scheduler.ts src/electron/host-app.ts \
-  src/electron/power-adapter.ts src/core/proactivity-evidence.ts
+  src/electron/power-adapter.ts src/core/cognition-contract.ts src/core/proactivity-evidence.ts
 ```
 
 ## Properties checked (in plain words)
@@ -38,7 +38,7 @@ git diff d68c496 -- src/core/proactivity-module.ts src/storage/proactivity-store
 | `OffersOnlyForOffered` | An active Offer always belongs to a commitment in `offered`. | UI/sweep sees an offer with no owning commitment, breaking invalidation and cancellation. |
 | `NoDeadlock` | Every reachable state has a valid next step (structural). | The scheduler/module wedges and stops evaluating. |
 
-**Current status (2026-12-19):** TLC checked 290 states and 1,091 steps; all seven invariants held. The chart draws 12 states / 31 arrows. Re-run after any covered-file change.
+**Last run (2026-12-22):** TLC checked 290 states and 1,091 steps. All seven rules held. The chart draws 12 states and 31 arrows.
 
 ## Proven able to fail
 

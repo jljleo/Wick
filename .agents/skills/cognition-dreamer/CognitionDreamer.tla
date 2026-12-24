@@ -1,7 +1,7 @@
 ---------------------------- MODULE CognitionDreamer ----------------------------
 EXTENDS Naturals
 
-\* Bounded model of WALLA's Stage A Memory & Dreamer concurrency protocol:
+\* Bounded model of Wick's Stage A Memory & Dreamer concurrency protocol:
 \*   - src/core/cognition-module.ts (applyUserAction, consolidate, #commit, #recordFailure)
 \*   - src/storage/cognition-store.ts (upsertMemory, markMemoryRetractedWithTombstone, findTombstone)
 \*   - src/electron/cognition-scheduler.ts (check, triggerManual, notifyUserActive, notifySuspend, stop)
@@ -75,7 +75,7 @@ Init ==
   /\ committedWhileDisabled = FALSE
   /\ priorDayQuotaCarried = FALSE
 
-\* applyUserAction('remember') — src/core/cognition-module.ts:229-254
+\* src/core/cognition-module.ts — applyUserAction, case 'remember'
 \* Explicit user re-add clears any prior L1 tombstone for the same topic in one transaction.
 UserRemember ==
   /\ enabled = TRUE
@@ -88,7 +88,7 @@ UserRemember ==
                  day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* applyUserAction('correct') — src/core/cognition-module.ts:255-272
+\* src/core/cognition-module.ts — applyUserAction, case 'correct'
 \* Promotes inferred to explicit (or updates explicit) with CAS version bump.
 UserCorrect ==
   /\ enabled = TRUE
@@ -100,7 +100,7 @@ UserCorrect ==
                  day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* applyUserAction('retract') — src/core/cognition-module.ts:273-323
+\* src/core/cognition-module.ts — applyUserAction, case 'retract'
 \* Atomically marks memory retracted and writes tombstone (markMemoryRetractedWithTombstone).
 UserRetract ==
   /\ enabled = TRUE
@@ -113,7 +113,7 @@ UserRetract ==
                  day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* HostApp cognition.updateSettings — src/electron/host-app.ts:1134-1138
+\* src/electron/host-app.ts — cognition.updateSettings assigns #cognitionSettings
 \* Updates #cognitionSettings without aborting an in-flight CognitionIdleScheduler run.
 UserToggleEnabled ==
   /\ enabled' = ~enabled
@@ -122,7 +122,7 @@ UserToggleEnabled ==
   /\ ClearObservers
 
 \* CognitionIdleScheduler.check + consolidate(signal, {manual: false})
-\* src/electron/cognition-scheduler.ts:39-51 & src/core/cognition-module.ts:347-376
+\* src/electron/cognition-scheduler.ts check → src/core/cognition-module.ts consolidate
 StartAutoDream ==
   /\ dreamPhase = "idle"
   /\ enabled = TRUE
@@ -140,7 +140,7 @@ StartAutoDream ==
   /\ ClearObservers
 
 \* CognitionIdleScheduler.triggerManual + consolidate(signal, {manual: true})
-\* src/electron/cognition-scheduler.ts:54-60 (bypasses daily cap gate)
+\* src/electron/cognition-scheduler.ts — triggerManual bypasses the daily cap
 StartManualDream ==
   /\ dreamPhase = "idle"
   /\ enabled = TRUE
@@ -156,7 +156,7 @@ StartManualDream ==
   /\ UNCHANGED <<memState, memVersion, tombstone, enabled, day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* notifyUserActive / notifySuspend / stop — src/electron/cognition-scheduler.ts:63-84
+\* src/electron/cognition-scheduler.ts — notifyUserActive / notifySuspend / stop
 InterruptDream ==
   /\ dreamPhase = "inferring"
   /\ dreamAborted = FALSE
@@ -165,7 +165,7 @@ InterruptDream ==
                  dreamTarget, dreamSnapVersion, day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* consolidate() abort exit — src/core/cognition-module.ts:385-395
+\* src/core/cognition-module.ts — consolidate checks signal.aborted after completeJson
 DreamFinishAborted ==
   /\ dreamPhase = "inferring"
   /\ dreamAborted = TRUE
@@ -175,7 +175,7 @@ DreamFinishAborted ==
                  day, metaDay, dreamsToday, failedToday, watermark>>
   /\ ClearObservers
 
-\* #recordFailure — src/core/cognition-module.ts:141-152, 388-404
+\* src/core/cognition-module.ts — consolidate calls #recordFailure
 \* Mirrors exact code: sets day=today, resets dreamsToday to 0 on a new day,
 \* and sets failedAttemptsToday=(same day ? +1 : 1).
 DreamFinishFailed ==
@@ -193,7 +193,7 @@ DreamFinishFailed ==
   /\ UNCHANGED <<memState, memVersion, tombstone, enabled, dreamAborted, dreamManual,
                  dreamTarget, dreamSnapVersion, day, watermark>>
 
-\* #commit — src/core/cognition-module.ts:408-510
+\* src/core/cognition-module.ts — consolidate checks settings before #commit
 \* Mirrors exact code:
 \*   - re-reads settings after the await; a disabled toggle blocks the commit
 \*   - checks tombstone via indexed findTombstone(fp)

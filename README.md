@@ -1,58 +1,68 @@
 # Wick
 
-Wick 是一款[本地优先、以语音为主的桌面个人 AI 助手](PRODUCT.md)。你可以留在正在使用的应用里，问屏幕上的问题，交代一件后台任务，稍后再问结果。
+本地优先的 macOS 桌面 AI 助手。留在原应用里提问、看屏、交办，回到灵动岛查进度、审批和核对结果。工作台与设置从岛内打开。
 
-当前版本支持从灵动岛发起语音或文字对话、看屏提问、交办内置任务，在工作台处理审批、查看结果和管理个人偏好。无需连接外部编码工具。通过 Wick 交办给 Codex、跟进并跳回原会话是[首个里程碑](tasks/todo.md)的目标，尚未接入。
+[隔离登录样例](#隔离登录样例) · [开发与验证](#开发与验证)
 
-## 环境与常用命令
+## 从源码启动
 
-完整桌面体验以 macOS 为基线。开发需要 Node.js `>= 24.0.0`、npm 和可用的 Swift 编译器（Xcode 或 Command Line Tools）。首次启动会构建原生 `wick-helper`。模型测试另需 Bun。
+准备 Node.js 24 或更高版本、npm 和 Swift 编译器。在仓库根目录运行以下命令。
 
 ```sh
 npm install
 npm start
 ```
 
-| 命令 | 说明 |
+**日常启动和双击应用包会读取日常资料。** 验收请使用独立资料目录。已有本机验收包时，在交付目录运行 `启动演示.command`。只启动隔离应用用 `启动Wick.command`。
+
+1. 按灵动岛引导配置模型。录音需要麦克风，Apple 识别另需语音识别权限。单修饰键和桌面操控需要辅助功能，看屏需要屏幕录制权限。
+2. 默认按 `Alt+Space` 输入文字，按住右 `Option` 说话，轻点取消。已有设置优先。点「任务」看回执，点「放到桌面」查看资料。
+3. 如需 Codex，先登录本机 Codex CLI，读[共享范围](#看屏与交办)，再到「设置 → 开发工具」同意连接。确认项目目录不授予 Wick 读取差异的权限。
+
+## 看屏与交办
+
+自动看屏默认开启。岛上发送或全局语音提交时，Wick 按需捕获当轮目标窗口。无法匹配时最多带上应用名和标题。工作台、已附图、明确拒绝看屏或关闭开关时跳过自动捕获。画面可能发给所选模型。Wick 只在当轮使用自动截图，手动附图默认随会话保存。
+
+- **首次交办**　连接 Codex 前先确认共享范围。交办可以带当轮原话、窗口线索、选文、网址、显式文件引用和图片。不会附送个人记忆或无关历史。Codex 可自行保留这些记录。确认项目目录只决定工作位置，Wick 检查文件差异还需单独授权。
+- **追加要求**　默认只带原话和显式上下文。明确指向当前画面时才带新现场。区分本轮已收到、下一轮排队和投递未确认。断连后先查原会话，重投可能重复执行。
+- **核对结果**　分别查看执行者自报、命令记录、已授权目录的差异和证据缺口。桌面测试通过不能证明移动端可用。停止跟进会保留关联，外部任务仍可能继续运行。见[核对逻辑](src/codex/codex-verifier.ts)。
+
+## 隔离登录样例
+
+1. 在仓库根目录运行 `npm run demo:m1`。[生成器](scripts/m1-demo.mjs)创建独立的[故障项目](scripts/m1-login/)和本地 Git 基线，打印目录与回环网址。该命令只启动样例网页。
+2. 保留服务终端，另开终端进入打印出的目录，运行 `npm test`。初始状态下鼠标命中用例失败，接口用例通过。用鼠标点击登录按钮复现故障，键盘提交走另一条路径。
+3. 使用隔离的 Wick 完成交办。复验时运行 `npm test` 和 `git diff HEAD -- api.mjs server.mjs login.test.mjs`，再刷新网页点击登录。测试结果与实际点击分开记录。
+4. 用 `Ctrl+C` 停止网页。再次运行生成器会创建新目录并保留旧项目。使用固定路径的签名包时，先确认外部执行已结束，撤销本轮文件夹授权。再次运行启动器会把旧项目移入 `history/`。旧会话仍指向原路径，不要从旧会话改写新项目。
+
+## 开发与验证
+
+[脚本清单](package.json) · [隔离烟测预设](.agents/skills/verify/features/README.md) · [macOS 签名](scripts/mac-sign.mjs)
+
+| 目的 | 在仓库根目录运行 |
 | --- | --- |
-| `npm start` | 构建并启动 Electron 应用 |
-| `npm run dev` | 以 `electron-vite` 启动开发模式 |
-| `npm run build` | 安装 OAuth 回调页并构建主进程、preload 与前端到 `dist/`，macOS 同时构建原生 Helper |
-| `npm run check` | TypeScript 类型（含 `scripts/*.mjs`）、`check:contracts` 契约奇偶、`check:pi-sdk` 契约与 `check:ui` 界面护栏检查 |
-| `npm run check:pi-sdk` | 校验 Pi SDK 锁版、OAuth 回调页补丁、薄适配边界与关键运行时契约 |
-| `npm run check:ui` | 运行 [check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs) 机械护栏（UI 令牌、分层隔离、媒体/HTML/`app.hide()` 边界、核心文档链接与打包门禁） |
-| `npm run doctor` | 只读输出脱敏运行态诊断（含语音 Helper/权限/模型摘要与 `voice-worker.log` 告警） |
-| `npm run acceptance:preflight -- --profile <path> --app <Wick.app>` | 只读检查真实验收 profile、Wick 包和 Electron 子进程是否统一使用隔离目录，并输出当前 Git SHA |
-| `npm run test:ui` | Vitest 前端组件与交互测试（`CI=1 VITEST_SKIP_INSTALL_CHECKS=1`，避免沙箱内向上探查父目录 `package.json` 误报退出码） |
-| `npm run test:headless` | 先执行 `npm run build`，再动态运行 `test/` 顶层无头 Node 回归测试（CI 同款；不含真机/网络类 4 个套件：`browser-driver`、`browser-peer`、`cdp-relay`、`companion-window`，改相关模块请单跑或执行 `npm test`） |
-| `npm run test:tear` | 运行 TEAR 模型测试（300 trials）与 PBT；通过 Bun preload 适配 `node:sqlite` |
-| `npm run smoke:ui` | 在隔离临时目录中启动真实 Electron 并按主题与视口截取界面快照 |
-| `npm run smoke:voice` | 在隔离目录跑 14 场景语音端到端验证（默认离线校验 `doctor` 与 `voice-worker`；传 `-- --with-network` 额外验证真实 CN 镜像下载） |
-| `npm run smoke:desktop` | macOS 原生 Helper 握手、能力与权限探测、临时截图残留检查，随后运行深色设置页烟测（非 macOS 跳过）。急停条和审批卡见 [workbench 预设](.agents/skills/verify/features/approval-delivery.md) |
-| `npm test` | 构建后运行 Vitest 与全量 Node/Electron 引擎测试 |
-| `npm run test:all` | 在 `npm test` 之后追加 TEAR 模型测试与 PBT（需要 Bun） |
-| `npm run package:dir` | 打包本地免安装目录包（默认 `identity: null` 免签名，配合 `npm run package:smoke` 烟测；正式签名打包传 `-c.mac.identity=<cert>`） |
+| 开发或诊断 | `npm run dev` 或 `npm run doctor`（脱敏只读） |
+| 静态与契约检查 | `npm run check` |
+| 回归 | `npm run test:ui` 或 `npm test`。后者先构建，再跑 UI 和 Node/Electron。`npm run test:all` 另含模型与属性测试，需 Bun。 |
+| 无窗口测试 | `npm run build` 后执行 `npm run test:headless`。只扫顶层，[排除列表](scripts/run-headless-tests.mjs)中的套件需单跑。 |
+| 隔离烟测 | 构建后按需运行 `npm run smoke:ui`、`npm run smoke:voice`、`npm run smoke:desktop` 或 `npm run smoke:dictation`。听写烟测要辅助功能权限。macOS 上真实窗口测试与烟测须串行。 |
+| 本地包 | `npm run package:dir` 后用 `npm run package:smoke` 检查。指定证书时给打包命令追加 `-- -c.mac.identity="<证书标识>"`。 |
 
-### 本地构建与隔离测试
+- 隔离运行指定 `WICK_USER_DATA_DIR` 和 `WICK_BRIDGE_PORT`（默认 `37219`）。**禁止复制日常 `data/pi/auth.json` 到测试目录**，OAuth 刷新令牌只能用一次。
+- `SWIFTC` 可覆盖编译器路径。`WICK_FORCE_HELPER_BUILD=1 npm run build` 强制重编 Helper。沙箱可能拦截宿主 PID、回环端口或窗口访问，在获准环境单跑受影响的测试。
+- 可选用 `git config core.hooksPath .githooks` 启用提交前检查和推送前 UI 测试。
 
-- `WICK_USER_DATA_DIR` 指定隔离用户目录，`WICK_BRIDGE_PORT` 覆盖扩展回环端口（默认 `37219`）。
-- 真实验收启动后先运行 `npm run acceptance:preflight -- --profile <path> --app <Wick.app>`。命令只读，不会启动、停止或修改 Wick，也不会删除 profile。
-- `SWIFTC` 可指定 Swift 编译器路径。`WICK_FORCE_HELPER_BUILD=1 npm run build` 强制重编原生 Helper。
-- 启用本地提交/推送前护栏：`git config core.hooksPath .githooks`（pre-commit 跑 `npm run check`，pre-push 跑 `npm run test:ui`）。
-- 切勿将真实用户目录中的 `data/pi/auth.json` 复制到临时测试目录（OAuth 刷新令牌为单次有效）。
-- `npm test`、`npm run smoke:ui`、`npm run smoke:voice` 与 `npm run smoke:desktop` 均会启动真实 Electron 窗口，在 macOS 上须串行执行，避免焦点互抢导致假失败。
-- 受限沙箱内，访问宿主机 PID / 本机回环端口 / 真实 Electron 窗口的测试（`test/workspace.test.ts` PID 回收用例、`test/browser-*.test.ts`、`test/cdp-relay.test.ts`、`test/companion-window.test.ts`）会因权限报错；排查时优先仅将受影响单文件放到沙箱外重跑，不必直接升级为全量 `npm test`。
+### M1 验收预检
 
-macOS 音频与打包权限：语音采集由原生 `wick-helper` 持有，首次使用须在系统设置授予麦克风（Tier 0 兜底另需语音识别）权限；打包采用最小权限三分签名与 `electron-builder.yml` 声明，细节见 [docs/architecture.md](docs/architecture.md) 与 [check-ui-guardrails.mjs](scripts/check-ui-guardrails.mjs)。本地 `npm run package:dir` 默认 `identity: null` 免签名，正式分发须传 `-c.mac.identity=<cert>`。
+启动隔离包后替换两个绝对路径。检查 `violations` 和 `warnings`。专项预检核对验收用左 `Option`（`LeftOption`）、模型、权限和热键。Git SHA 只代表检出版本。
 
-## 文档索引
+```sh
+npm run acceptance:preflight -- --profile "/绝对路径/profile" --app "/绝对路径/Wick.app" --check-acceptance-state
+```
 
-- 协作入口与工程红线：[AGENTS.md](AGENTS.md)
-- 产品目标与边界：[PRODUCT.md](PRODUCT.md)
-- 视觉与交互原则：[DESIGN.md](DESIGN.md)
-- 审阅判断准则：[CODING_STANDARDS.md](CODING_STANDARDS.md)
-- 领域术语与工单：[术语表](GLOSSARY.md) · [GitHub Issues 流程](docs/agents/issue-tracker.md)
-- 模块与权限：[架构](docs/architecture.md) · [数据字典](docs/data-dictionary.md)
-- 隔离验证与截图：[verify](.agents/skills/verify/SKILL.md)
-- 独立实验与验证边界：[Codex 接续、上下文成本及交互原型](docs/design/2026-12-17-wick-validation.md)
-- 任务路线与延后债务：[tasks/todo.md](tasks/todo.md)
+可加 `--sign-identity "<证书标识>"` 核对签名。只看上次交办时保留 `--profile` 和路径，后面改用 `--last-run`，跳过运行与权限检查。
+
+## 项目约定
+
+[设计](DESIGN.md) · [数据字典](docs/data-dictionary.md)
+
+运行 Wick 和 CI 无需安装 pstack。协作时参见[项目约定](AGENTS.md)。

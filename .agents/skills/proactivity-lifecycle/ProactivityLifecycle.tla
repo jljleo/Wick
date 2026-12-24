@@ -1,11 +1,11 @@
 ---------------------------- MODULE ProactivityLifecycle ----------------------------
 EXTENDS Naturals, FiniteSets
 
-\* Bounded model of WALLA's Stage C proactivity gate lifecycle:
+\* Bounded model of Wick's Stage C proactivity gate lifecycle:
 \*   - src/core/proactivity-module.ts (evaluateTrigger, #commitmentDue, #sweep)
 \*   - src/storage/proactivity-store.ts (cancelCommitment, updateCommitmentStatus, insertOffer)
 \*   - src/electron/proactivity-scheduler.ts (tick, notifyUnlock, notifySuspend, stop, #ensureDrain)
-\*   - src/electron/host-app.ts (proactivityUpdateSettings disable/enable, #closeResources shutdown order)
+\*   - src/electron/host-app.ts (proactivity.updateSettings disable/enable, #closeResources shutdown order)
 \*
 \* One representative one-off Commitment, one serial gate slot, one daily attempt budget slot.
 
