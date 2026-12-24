@@ -23,6 +23,7 @@ extraResources:
   - from: dist/native
     to: native
 mac:
+  icon: build/icon.png
   category: public.app-category.developer-tools
   target:
     - dmg
@@ -35,4 +36,4 @@ mac:
   extendInfo:
     NSMicrophoneUsageDescription: Wick 需要麦克风权限来执行你主动触发的语音输入；原始录音只在内存中处理，不会写入磁盘。
     NSSpeechRecognitionUsageDescription: Wick 使用 macOS 语音识别在设备上转写你的语音；没有本地模型时作为零下载兜底，录音不会上传。
-    NSScreenCaptureUsageDescription: Wick 只在你开启自动看屏或手动看屏时截取窗口画面，并把压缩后的画面作为上下文交给当前会话；截图只在当轮请求内存中处理，不写入磁盘。
+    NSScreenCaptureUsageDescription: Wick 在你启用自动看屏或主动看屏时截取画面并发给当前模型。手动截图按设置保存，交办给 Codex 的画面可能保留在原会话中。

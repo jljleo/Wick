@@ -30,8 +30,10 @@ export function wrapOptionsForFile(previous, entitlementsPath = helperEntitlemen
 
 export default async function sign(configuration) {
   const signAsync = resolveSignAsync();
+  const identityOverride = process.env.WICK_MAC_SIGN_IDENTITY?.trim();
   await signAsync({
     ...configuration,
+    ...(identityOverride ? { identity: identityOverride } : {}),
     optionsForFile: wrapOptionsForFile(configuration.optionsForFile),
   });
 }

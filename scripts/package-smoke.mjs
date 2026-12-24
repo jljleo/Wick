@@ -86,7 +86,11 @@ try {
     env,
     timeout: 30_000,
   });
-  await app.firstWindow({ timeout: 30_000 });
+  const companionPage = await app.firstWindow({ timeout: 30_000 });
+  await companionPage.waitForURL('wick://app/index.html?window=companion', { waitUntil: 'domcontentloaded' });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(app.windows().length, 1, '打包产物冷启动只应拉起灵动岛，不得自动弹出工作台');
+  await companionPage.evaluate(() => window.wick.openMainWindow({ view: 'workbench' }));
   const deadline = Date.now() + 30_000;
   while (app.windows().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
   const pages = app.windows();
