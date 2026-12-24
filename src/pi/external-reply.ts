@@ -52,7 +52,7 @@ export function externalReply(outcome: ExternalResult, question: string): string
     if (item.startsWith('git diff 变更文件 · ')) {
       const names = item.slice('git diff 变更文件 · '.length).split('、');
       const first = names[0]?.split('/').at(-1);
-      if (first && /^[\w.\-]{1,48}$/u.test(first)) return ['改动了 ' + first + (names.length > 1 ? ' 等文件' : '')];
+      if (first && /^[\w.\-]{1,48}$/u.test(first)) return ['当前工作区的 ' + first + (names.length > 1 ? ' 等文件' : '') + ' 有改动'];
     }
     return [];
   });

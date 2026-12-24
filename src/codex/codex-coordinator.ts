@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { eventSchema, readSchema, threadId, serverRequest } from './codex-observer.ts';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
-import { currentDispatches, type ExternalDispatch, type ExternalSession, type NativeResult } from '../storage/external-session-contract.ts';
+import { currentDispatches, hasPendingDelivery, type ExternalDispatch, type ExternalSession, type NativeResult } from '../storage/external-session-contract.ts';
 import type { ExternalSessionRecords } from '../storage/external-session-store.ts';
 import type { CodexConnection, CodexPort } from './codex-port.ts';
 import type { ExternalAgents } from './codex-settings.ts';
@@ -95,10 +95,8 @@ export class CodexCoordinator {
   #canOpen(s: ExternalSession) {
     // A turn settled while follow was stopped leaves last_known_status frozen; clearing activeTurnId
     // with all dispatches settled still confirms the session is released.
-    return !s.activeTurnId && !this.#ownedTurns.has(s.externalThreadId)
-      && ['completed','interrupted','failed','running','waiting_external'].includes(s.lastKnownStatus)
-      && !s.dispatches.some(d => d.kind !== 'evidence_followup' && !d.superseded &&
-        ['queued','accepted','running','unknown'].includes(d.receiptState));
+    return !hasPendingDelivery(s) && !this.#ownedTurns.has(s.externalThreadId)
+      && ['completed','interrupted','failed','running','waiting_external'].includes(s.lastKnownStatus);
   }
 
   async list() {
@@ -830,9 +828,11 @@ export class CodexCoordinator {
       const session = this.#records.get(id);
       if (session.followState === 'stopped') throw new UserError('已停止跟进。', 409);
       const expected = continuation && this.#continuationTurn(id, continuation);
-      if (!retry && !continuation && !session.activeTurnId && this.#records.list().find(s => s.externalSessionId === id)?.dispatches
-        .some(d => !d.superseded && d.kind !== 'evidence_followup' && d.receiptState === 'unknown')) {
-        throw new UserError('上一条投递还未确认，补充未投递。请先查询进度。', 409);
+      if (!continuation && !session.activeTurnId) {
+        const firstUnknown = this.#records.list().find(s => s.externalSessionId === id)?.dispatches
+          .find(d => !d.superseded && d.kind !== 'evidence_followup' && d.receiptState === 'unknown');
+        if (firstUnknown && firstUnknown.dispatchId !== retry?.dispatchId)
+          throw new UserError('上一条投递还未确认，补充未投递。请先查询进度。', 409);
       }
       if (retry && (this.#records.latestDelivery(id, retry.homeRunId) !== retry.dispatchId ||
           this.#records.dispatch(retry.dispatchId)?.receiptState !== retry.receiptState))

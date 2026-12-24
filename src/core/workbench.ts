@@ -10,7 +10,7 @@ import type { DispatchReceipt, UserAnswer } from '../storage/domain.ts';
 import { agentView, MAX_IMAGE_BYTES, peerActionSchema } from './agent-contract.ts';
 import type { AgentProcess, AgentRecord, AgentRuntime, PeerAction, PeerResult, PromptImage } from './agent-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
-import { currentDispatches, type ExternalDispatch, type ExternalSession } from '../storage/external-session-contract.ts';
+import { currentDispatches, hasPendingDelivery, type ExternalDispatch, type ExternalSession } from '../storage/external-session-contract.ts';
 import type { BrowserPeer } from '../browser/browser-peer.ts';
 import { BrowserCapability, type ActiveForegroundTab, type BrowserTargetContext } from '../browser/browser-capability.ts';
 import { WebFetchCapability } from '../web/web-fetch-capability.ts';
@@ -77,13 +77,14 @@ type DeveloperRouter = (request: 'auto' | 'codex') => Promise<
 export function developerRequest(text: string) {
   // Include common SenseVoice ASR variants of "Codex" (e.g. "codeex", "code x", "code-x").
   const codex = String.raw`(?:codeex|codexx|code[\s-]*x|code(?=\s*(?:修|改|检查|开发))|kodak)`;
+  const handoff = String.raw`(?:让|交给|派给|交由|发给|转给|转交给?)`;
   const negated = new RegExp(
-    String.raw`(?:不要|别|禁止|不用|无需|不需要|不必|不打算|不能|不允许|不可以|不希望|不想|不得|不许|不(?=让|交|发|用|派|使用))(?:.*?(?:用|让|交给|派给|使用|由|请|指定|发给|@))?\s*(?:${codex}\b|科德士)\s*(.*)$`, 'i');
+    String.raw`(?:不要|别|勿|禁止|不用|无需|不需要|不必|不打算|不能|不允许|不可以|不希望|不想|不得|不许|不(?=${handoff}|用|使用))(?:.*?(?:${handoff}|用|使用|由|请|指定|@))?\s*(?:${codex}\b|科德士)\s*(.*)$`, 'i');
   const addressed = new RegExp(
-    String.raw`(?:^(?:请\s*)?(?:用|使用|由|请|指定|@)|让|交给|派给|交由|发给)\s*((?:${codex}|wick)\b|科德士)`, 'i');
+    String.raw`(?:^(?:请\s*)?(?:用|使用|由|请|指定|@)|${handoff})\s*((?:${codex}|wick)\b|科德士)`, 'i');
   const leading = new RegExp(
     String.raw`^((?:${codex}|wick)\b|科德士)(?=\s*(?:帮我|请|修复|执行|处理|来做))`, 'i');
-  const assignment = /^(?:请\s*)?(不要|别|禁止|不用|无需|不需要|不必)?\s*(?:新建|创建|发起|开)\s*(?:一?[次个条项份]\s*)?(codex|wick|科德士)\s*(?:交办|任务)(?=$|[\s:])/i;
+  const assignment = /^(?:请\s*)?(不要|别|勿|禁止|不用|无需|不需要|不必)?\s*(?:新建|创建|发起|开)\s*(?:一?[次个条项份]\s*)?(codex|wick|科德士)\s*(?:交办|任务)(?=$|[\s:])/i;
   const names = new Set<string>();
   let refused = false;
   let restricted = false;
@@ -1652,7 +1653,7 @@ export class Workbench {
     const session = this.#store.externalSessions.get(d.externalSessionId);
     this.#lastUnambiguousReceiptSessionId = ['running', 'completed', 'queued'].includes(d.receiptState) &&
       !this.#store.externalSessions.list().some(s => s.externalSessionId !== d.externalSessionId &&
-        s.followState === 'following' && s.activeTurnId) ? d.externalSessionId : undefined;
+        s.followState === 'following' && hasPendingDelivery(s)) ? d.externalSessionId : undefined;
     const notice = receiptPrefix + ({
       running: d.deliveryMode === 'appended_current_turn' ? (session.lastKnownStatus === 'waiting_external' ? '本轮已收到补充，仍在等待确认' : '本轮已收到补充，尚未核实是否生效') : '已开始执行',
       queued: '已排入下一轮，当前轮仍可能涉及', accepted: '已接收', failed: '投递失败',
@@ -1742,7 +1743,7 @@ export class Workbench {
       const named = following.filter(item => namedIds.includes(item) || item.projectPath === project.selected);
       // A model-supplied id can only confirm the host's choice. Completed history is
       // not a competing live task when the user adds a constraint to ongoing work.
-      const active = following.filter(item => item.activeTurnId);
+      const active = following.filter(hasPendingDelivery);
       const codexNamed = /codex/i.test(text);
       const competing = /wick|内置任务/i.test(text) || internal.some(task => text.includes(task.id) || text.includes(task.title)
         || (!codexNamed && (task.paused || this.#taskExecuting(task.id))));
@@ -1756,7 +1757,8 @@ export class Workbench {
       }
       if (clarification) target = clarification.action === action.externalAction
         ? following.find(item => item.externalSessionId === clarification.selected) : undefined;
-      const excluded = namedIds.some(item => excludedTarget(text, item.externalSessionId)) || excludedTarget(text, 'Codex');
+      const excluded = namedIds.some(item => excludedTarget(text, item.externalSessionId)) || excludedTarget(text, 'Codex')
+        || (action.externalAction === 'supplement' && developerRequest(text) === 'wick');
       if (!target || competing || (requested && requested !== target.externalSessionId) || excluded) {
         const listing = action.externalAction === 'status' && /所有|全部|哪些/u.test(text);
         if (!target && !clarification && !competing && !excluded && !listing && (!project.hasCandidates || named.length > 1)) {

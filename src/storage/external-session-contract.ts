@@ -37,6 +37,11 @@ export type ExternalSession = {
   dispatches: ExternalDispatch[];
 };
 
+export function hasPendingDelivery(session: ExternalSession) {
+  return Boolean(session.activeTurnId) || session.dispatches.some(d =>
+    !d.superseded && d.kind !== 'evidence_followup' && ['queued', 'accepted', 'running', 'unknown'].includes(d.receiptState));
+}
+
 export function currentDispatches(session: ExternalSession) {
   const { dispatches, followState, lastKnownStatus, activeTurnId } = session;
   const latest = dispatches.findLast(d => !d.superseded && d.kind !== 'evidence_followup');
