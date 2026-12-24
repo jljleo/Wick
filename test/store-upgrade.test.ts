@@ -298,11 +298,14 @@ test('真实 v9 库增量升级 v11：任务、运行、用量、认知与 data/
       assert.equal(store.workspace.taskUsage(seeded.taskId)?.totalTokens, 20);
       assert.equal(store.workspace.usage().entries, 2);
       assert.equal(store.cognition.listActiveMemories('2026-12-13T00:00:00.000Z')[0]?.content, '升级前记忆');
-      assert.equal(store.cognition.listActiveAttentions('2026-12-13T00:00:00.000Z')[0]?.summary, '升级前关注');
-      assert.deepEqual(store.proactivity.listOpenCommitments(), []);
-      assert.deepEqual(store.proactivity.listActiveOffers('2026-12-13T00:00:00.000Z'), []);
-      assert.deepEqual(store.proactivity.listActiveMutes('2026-12-13T00:00:00.000Z'), []);
     } finally { store.close(); }
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(db.prepare('SELECT summary FROM attention_items WHERE id=?').get('attention-v9')?.summary, '升级前关注');
+      for (const table of ['commitments', 'proactive_offers', 'proactive_mutes']) {
+        assert.deepEqual(db.prepare(`SELECT * FROM ${table}`).all(), []);
+      }
+    } finally { db.close(); }
     assert.deepEqual(usageRows(path), beforeUsage);
     assert.deepEqual(foreignKeyViolations(path), []);
     const tables = tableNames(path);

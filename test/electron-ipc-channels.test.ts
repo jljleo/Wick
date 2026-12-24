@@ -4,7 +4,7 @@ import { IPC_EVENTS, IPC_MANIFEST } from '../src/electron/ipc-manifest.ts';
 import type { IpcActionDependencies, IpcInvokeMeta, RegisterIpcAction } from '../src/electron/ipc-actions.ts';
 import { registerIpcActions } from '../src/electron/ipc-actions.ts';
 import {
-  companionDeliveryAckInputSchema, companionOfferCollapseInputSchema, setCompanionFocusTaskInputSchema,
+  companionDeliveryAckInputSchema, setCompanionFocusTaskInputSchema,
 } from '../src/electron/window-topology.ts';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -13,7 +13,7 @@ import type { WickApi } from '../src/electron/contract.ts';
 // Keep an explicit list so a removed or renamed WickApi method fails here, not only at compile time.
 const API_METHODS = [
   'getWorkspace', 'getHome', 'sendHomeMessage', 'reassignContinuedTask', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
-  'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask',
+  'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'deleteTask',
   'openMaterial', 'listMaterials', 'materialPanel',
   'interveneTask', 'respondToTaskRequest', 'respondToTaskPlan', 'respondToTaskApproval', 'getTaskScreenshot', 'getUsage',
   'reportRendererEvent', 'getAgentState', 'selectModel', 'selectTaskModel', 'refreshProviders', 'connectProvider',
@@ -23,7 +23,7 @@ const API_METHODS = [
   'openBrowserTab', 'getCompanionState', 'setCompanionStealth',
   'setCompanionMousePassthrough', 'setCompanionHover', 'setCompanionSurface',
   'setCompanionHotkey', 'setCompanionDraftDirty',
-  'ackCompanionDelivery', 'setCompanionFocusTask', 'collapseCompanionOffer',
+  'ackCompanionDelivery', 'setCompanionFocusTask',
   'setAppPreferences', 'openMainWindow', 'acknowledgeCompanionHandoff', 'openExternalUrl',
   'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
   'relaunchApp',
@@ -35,25 +35,22 @@ const API_METHODS = [
   'getVoiceState', 'setVoiceSettings', 'startVoiceCapture', 'stopVoiceCapture', 'cancelVoiceCapture',
   'stopVoicePlayback', 'downloadVoiceModel', 'cancelVoiceModelDownload', 'deleteVoiceModel',
   'requestVoicePermission', 'openVoicePermissionSettings',
-  'cognitionInspect', 'cognitionApplyAction', 'cognitionUpdateSettings', 'cognitionTriggerDream',
+  'cognitionInspect', 'cognitionApplyAction', 'cognitionUpdateSettings',
   'externalSessionsAck', 'externalSessionsRespondApproval', 'externalSessionsList', 'externalSessionsContinue', 'externalSessionsRetry', 'externalSessionsOpenNative', 'externalSessionsSetFollow',
   'externalAgentsGetState', 'externalAgentsUpdateSettings',
-  'proactivityState', 'proactivityUpdateSettings', 'proactivityCancelCommitment', 'proactivityRespondOffer',
-  'proactivityConsumeOffer', 'proactivityCreateMute', 'proactivityRevokeMute',
   'mcpList', 'mcpUpsert', 'mcpImportJson', 'mcpDelete', 'mcpTest', 'mcpTrustEnable', 'mcpSetEnabled', 'mcpSetToolEnabled',
-] as const satisfies ReadonlyArray<Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>>;
+] as const satisfies ReadonlyArray<Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 WickApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 126);
+  assert.equal(API_METHODS.length, 116);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 126);
+  assert.equal(channels.length, 116);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',
     voiceState: 'voice:state',
     voiceTranscriptDraft: 'voice:transcript-draft',
-    proactivityChanged: 'proactivity:changed',
   });
   for (const eventChannel of Object.values(IPC_EVENTS)) {
     assert.equal((channels as string[]).includes(eventChannel), false, `推送事件不得与 invoke 通道复用: ${eventChannel}`);
@@ -94,9 +91,8 @@ test('companion per-item read channels are strict and delegate item by item', as
   const calls: Array<{ method: string; input: unknown }> = [];
   const operations = new Map<string, (input: unknown, meta: IpcInvokeMeta) => unknown>();
   const components = {
-    ackDelivery(taskId: string) { calls.push({ method: 'ackDelivery', input: taskId }); return { surface: 'offer' }; },
+    ackDelivery(taskId: string) { calls.push({ method: 'ackDelivery', input: taskId }); return { surface: 'idle' }; },
     setFocusedTask(taskId: string | null) { calls.push({ method: 'setFocusedTask', input: taskId }); },
-    collapseOffer(offerId: string) { calls.push({ method: 'collapseOffer', input: offerId }); return { surface: 'live_tasks' }; },
     broadcastSync() {},
   };
   const register: RegisterIpcAction = ((method: string, schema: unknown, operation: unknown) => {
@@ -107,23 +103,18 @@ test('companion per-item read channels are strict and delegate item by item', as
 
   const meta: IpcInvokeMeta = { senderIsMain: false };
   const taskId = '11111111-1111-4111-8111-111111111111';
-  const offerId = '99999999-9999-4999-8999-999999999999';
-  assert.deepEqual(await operations.get('ackCompanionDelivery')!({ taskId }, meta), { surface: 'offer' });
+  assert.deepEqual(await operations.get('ackCompanionDelivery')!({ taskId }, meta), { surface: 'idle' });
   assert.equal(await operations.get('setCompanionFocusTask')!({ taskId: null }, meta), undefined);
-  assert.deepEqual(await operations.get('collapseCompanionOffer')!({ offerId }, meta), { surface: 'live_tasks' });
   assert.deepEqual(calls, [
     { method: 'ackDelivery', input: taskId },
     { method: 'setFocusedTask', input: null },
-    { method: 'collapseOffer', input: offerId },
   ]);
 
-  // The wrapper must not accept extra keys or non-UUID identifiers on any of the three channels.
+  // The wrapper must not accept extra keys or non-UUID identifiers on either of the two channels.
   assert.equal(companionDeliveryAckInputSchema.safeParse({ taskId, extra: true }).success, false);
   assert.equal(companionDeliveryAckInputSchema.safeParse({ taskId: 'not-uuid' }).success, false);
   assert.equal(setCompanionFocusTaskInputSchema.safeParse({ taskId: 'not-uuid' }).success, false);
   assert.equal(setCompanionFocusTaskInputSchema.safeParse({ taskId: null }).success, true);
-  assert.equal(companionOfferCollapseInputSchema.safeParse({ offerId: 'not-uuid' }).success, false);
-  assert.equal(companionOfferCollapseInputSchema.safeParse({ offerId, extra: true }).success, false);
 });
 
 test('Home 发送与介入均可绑定浏览器标签，后台 Task 拒绝 target', async () => {

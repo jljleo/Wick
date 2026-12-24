@@ -20,17 +20,15 @@ test('技能设置展示内置/本机/外部技能、冲突诊断并即时切换
   const fake = new FakeWickBridge();
   const externalDirId = crypto.randomUUID();
   fake.skillsState.skills = [
-    { id: 'browser-use', name: '浏览器操作', description: '依据真实网页结果执行和核对操作。', source: 'builtin', enabled: true },
     { id: 'research', name: '资料研究', description: '围绕问题核对来源、事实和不确定性。', source: 'builtin', enabled: true },
     { id: 'review', name: '独立审阅', description: '核对需求、实现与证据中的具体问题。', source: 'builtin', enabled: true },
-    { id: 'planning', name: '任务规划', description: '澄清目标并制定可验证的最小方案。', source: 'builtin', enabled: true },
     { id: 'notes', name: '笔记整理', description: '把零散笔记整理成结构化纪要。', source: 'local', enabled: true },
     { id: 'helper-x', name: '外部助手', description: '来自外部只读目录的方法包。', source: 'external', enabled: false },
   ];
   fake.skillsState.externalDirs = [{ id: externalDirId, path: '/tmp/external-skills', addedAt: new Date().toISOString() }];
   fake.skillsState.conflicts = [{
-    skillId: 'browser-use', keptSource: 'builtin', keptPath: 'builtin:browser-use',
-    skippedPath: '/tmp/external-skills/browser-use/SKILL.md',
+    skillId: 'research', keptSource: 'builtin', keptPath: 'builtin:research',
+    skippedPath: '/tmp/external-skills/research/SKILL.md',
   }];
   fake.skillsState.diagnostics = [{
     path: '/tmp/external-skills/bad/SKILL.md', message: 'SKILL.md 缺少 YAML frontmatter。',
@@ -40,11 +38,11 @@ test('技能设置展示内置/本机/外部技能、冲突诊断并即时切换
   expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
   expect(await screen.findByText('笔记整理')).toBeInTheDocument();
   expect(screen.getByText('外部助手')).toBeInTheDocument();
-  for (const name of ['浏览器操作', '资料研究', '独立审阅', '任务规划']) {
+  for (const name of ['资料研究', '独立审阅']) {
     expect(screen.getByText(name)).toBeInTheDocument();
   }
   expect(screen.getByText(/技能冲突/)).toBeInTheDocument();
-  expect(screen.getByText(/已跳过 .*browser-use/)).toBeInTheDocument();
+  expect(screen.getByText(/已跳过 .*research/)).toBeInTheDocument();
   expect(screen.getByText(/SKILL.md 缺少 YAML frontmatter/)).toBeInTheDocument();
   expect(screen.getByText('/tmp/external-skills')).toBeInTheDocument();
   expect(screen.getByText(/data\/skills/)).toBeInTheDocument();

@@ -10,7 +10,6 @@ import { HOME_VALUE, useIslandDrafts } from './use-island-drafts.ts';
 import { IslandDropZone } from './IslandDropZone.tsx';
 import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
-import { IslandOfferCard } from './IslandOfferCard.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
 import { IslandDesktopControlBanner } from './IslandDesktopControlBanner.tsx';
 import { IslandVoiceListening } from './IslandVoiceListening.tsx';
@@ -20,8 +19,6 @@ import './companion.css';
 
 const HOVER_OPEN_DELAY_MS = 170;
 const HOVER_LEAVE_DELAY_MS = 55;
-/** Unattended Tier-1 offer auto-popups quiet down after this long; hovering or the `···` menu pauses it. */
-export const OFFER_AUTO_COLLAPSE_MS = 12_000;
 
 const FALLBACK_GEOMETRY: IslandDisplayGeometry = {
   form: 'pill',
@@ -60,7 +57,7 @@ function IslandFrame({
   children: JSX.Element | null | Array<JSX.Element | false | null>;
 }): JSX.Element {
   const notch = form === 'notch';
-  const card = surface === 'approval' || surface === 'delivery' || surface === 'offer' || surface === 'permission_setup';
+  const card = surface === 'approval' || surface === 'delivery' || surface === 'permission_setup';
   const attached = notch && (surface !== 'idle' || expanded);
   return (
     <section
@@ -82,7 +79,6 @@ function hitTarget(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(ISLAND_HIT_SELECTOR));
 }
 
-/** Top-edge quiet count after an offer auto-popup collapses; it never hides the queued item. */
 function IslandQuietCount({ count, onOpen }: { count: number; onOpen: () => void }): JSX.Element {
   return (
     <button
@@ -121,8 +117,6 @@ export function CompanionRoot(): JSX.Element {
   const [submitting, setSubmitting] = useState(false);
   const [dropNotice, setDropNotice] = useState<{ destination: string; text: string } | null>(null);
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
-  const [offerHovered, setOfferHovered] = useState(false);
-  const [offerMenuOpen, setOfferMenuOpen] = useState(false);
   const [voiceAuthOpened, setVoiceAuthOpened] = useState(false);
   const passthroughRef = useRef<boolean | null>(null);
   const overIslandRef = useRef(false);
@@ -138,8 +132,6 @@ export function CompanionRoot(): JSX.Element {
   const projection = state?.projection ?? null;
   const focusCard = projection?.focusCard ?? null;
   const approvalDrafts = useApprovalDrafts(projection?.groupedQueue.approvals);
-  const offerCard = focusCard?.kind === 'offer' ? focusCard.offer : null;
-  const offerId = offerCard?.offerId ?? null;
   const overflowCount = projection?.overflowCount ?? 0;
   const pendingCount = projection?.pendingCount ?? 0;
   const tasks = selectWorkTasks(workspace?.tasks ?? [], state?.homeTaskId ?? null).filter(task => task.archivedAt === null);
@@ -167,21 +159,6 @@ export function CompanionRoot(): JSX.Element {
       timer.current = null;
     }
   };
-
-  // 自动轻收只属于 `offer` 自动弹出层：悬停卡片或打开 `···` 菜单时暂停，离开后重新计时。
-  // 轻收只调用 `companion:offer:collapse`，绝不写静音、也不把条目从 groupedQueue.offers 里移除。
-  useEffect(() => {
-    setOfferHovered(false);
-    setOfferMenuOpen(false);
-  }, [renderedSurface, offerId]);
-
-  useEffect(() => {
-    if (renderedSurface !== 'offer' || !offerId || offerHovered || offerMenuOpen) return;
-    const timer = setTimeout(() => {
-      void getDesktopApi().collapseCompanionOffer({ offerId }).catch(() => {});
-    }, OFFER_AUTO_COLLAPSE_MS);
-    return () => clearTimeout(timer);
-  }, [renderedSurface, offerId, offerHovered, offerMenuOpen]);
 
   const setPassthrough = (ignore: boolean) => {
     if (passthroughRef.current === ignore) return;
@@ -570,19 +547,6 @@ export function CompanionRoot(): JSX.Element {
             overflowCount={overflowCount}
             onOpenQueue={() => openDrawer('tasks', true)}
           />
-        </IslandFrame>
-      ) : renderedSurface === 'offer' ? (
-        <IslandFrame surface="offer" form={geometry.form} expanded>
-          {offerCard ? (
-            <IslandOfferCard
-              key={offerCard.offerId}
-              offer={offerCard}
-              overflowCount={overflowCount}
-              onOpenQueue={() => openDrawer('tasks', true)}
-              onHoverChange={setOfferHovered}
-              onMenuOpenChange={setOfferMenuOpen}
-            />
-          ) : null}
         </IslandFrame>
       ) : showQuickLook && quickLookTaskId ? (
         <IslandFrame surface="input" form={geometry.form} expanded>

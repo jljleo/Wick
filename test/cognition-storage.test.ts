@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createCognitionModule } from '../src/core/cognition-module.ts';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { z } from 'zod';
 import { Store, SCHEMA_VERSION } from '../src/storage/store.ts';
 import { UserError } from '../src/storage/domain.ts';
 import { CognitionPreferences } from '../src/core/cognition-settings.ts';
@@ -157,13 +158,13 @@ test('A01-2 迁移中途失败完整回滚：版本仍为 v8、无残缺认知�
   }
 });
 
-test('A01-3 记忆与关注更新强制 CAS 版本校验，陈旧写入返回明确冲突', async () => {
+test('A01-3 个人偏好更新强制 CAS 版本校验，陈旧写入返回明确冲突', async () => {
   const f = await scratch('codelead-cognition-cas-');
   try {
     const store = new Store(f.path);
     try {
       const created = store.cognition.upsertMemory({
-        id: 'memory-1', scope: 'project', scopeKey: 'Wick', condition: '汇报进展',
+        id: 'memory-1', scope: 'global',
         content: '先给结论再给细节', origin: 'explicit', evidenceRefs: ['session:a'],
         nowIso: '2026-12-01T00:00:00.000Z',
       });
@@ -175,7 +176,7 @@ test('A01-3 记忆与关注更新强制 CAS 版本校验，陈旧写入返回明
       });
       assert.deepEqual(duplicate, { ok: false, code: 'duplicate', current: created.ok ? created.item : null });
       const corrected = store.cognition.upsertMemory({
-        id: 'memory-1', scope: 'project', scopeKey: 'Wick', condition: '汇报进展',
+        id: 'memory-1', scope: 'global',
         content: '先给结论，再给三条细节', origin: 'explicit', expectedVersion: 1,
         nowIso: '2026-12-02T00:00:00.000Z',
       });
@@ -189,26 +190,10 @@ test('A01-3 记忆与关注更新强制 CAS 版本校验，陈旧写入返回明
       assert.deepEqual(store.cognition.listActiveMemories('2026-12-03T00:00:00.000Z').map(item => item.content),
         ['先给结论，再给三条细节']);
       const missing = store.cognition.upsertMemory({
-        id: 'memory-missing', scope: 'global', content: '不存在', origin: 'inferred',
+        id: 'memory-missing', scope: 'global', content: '不存在', origin: 'explicit',
         expectedVersion: 1, nowIso: '2026-12-03T00:00:00.000Z',
       });
       assert.deepEqual(missing, { ok: false, code: 'not_found', current: null });
-
-      const attention = store.cognition.upsertAttention({
-        id: 'attention-1', summary: '周五前给出阶段 A 验收', dueAt: '2026-12-18T00:00:00.000Z',
-        linkedTaskIds: [], evidenceRef: 'session:a', nowIso: '2026-12-01T00:00:00.000Z',
-      });
-      assert.equal(attention.ok, true);
-      const resolved = store.cognition.resolveAttention({
-        id: 'attention-1', expectedVersion: 1, status: 'resolved', nowIso: '2026-12-02T00:00:00.000Z',
-      });
-      assert.equal(resolved.ok, true);
-      assert.equal(resolved.ok && resolved.item.status, 'resolved');
-      assert.deepEqual(store.cognition.listActiveAttentions('2026-12-03T00:00:00.000Z'), []);
-      const staleResolve = store.cognition.resolveAttention({
-        id: 'attention-1', expectedVersion: 1, status: 'cancelled', nowIso: '2026-12-03T00:00:00.000Z',
-      });
-      assert.deepEqual(staleResolve, { ok: false, code: 'version_conflict', current: resolved.ok ? resolved.item : null });
     } finally { store.close(); }
   } finally {
     await f.close();
@@ -261,107 +246,39 @@ test('A01-3 撤回在同一事务写入墓碑，墓碑插入失败时记忆保�
   }
 });
 
-test('A01-4 expireStaleItems 过期不删除原始行且不误伤未到期条目', async () => {
-  const f = await scratch('codelead-cognition-expire-');
-  try {
-    const store = new Store(f.path);
-    try {
-      store.cognition.upsertMemory({
-        id: 'memory-due', scope: 'temporary', content: '临时偏好', origin: 'explicit',
-        expiresAt: '2026-12-02T00:00:00.000Z', nowIso: '2026-12-01T00:00:00.000Z',
-      });
-      store.cognition.upsertMemory({
-        id: 'memory-future', scope: 'global', content: '长期偏好', origin: 'explicit',
-        expiresAt: '2027-01-01T00:00:00.000Z', nowIso: '2026-12-01T00:00:00.000Z',
-      });
-      store.cognition.upsertAttention({
-        id: 'attention-due', summary: '已到期关注', dueAt: '2026-12-02T00:00:00.000Z',
-        linkedTaskIds: [], nowIso: '2026-12-01T00:00:00.000Z',
-      });
-      store.cognition.upsertAttention({
-        id: 'attention-future', summary: '未到期关注', dueAt: '2027-01-01T00:00:00.000Z',
-        linkedTaskIds: [], nowIso: '2026-12-01T00:00:00.000Z',
-      });
-      assert.deepEqual(store.cognition.expireStaleItems('2026-12-03T00:00:00.000Z'),
-        { memories: 1, attentions: 1 });
-      assert.deepEqual(store.cognition.listActiveMemories('2026-12-03T00:00:00.000Z').map(item => item.id),
-        ['memory-future']);
-      assert.deepEqual(store.cognition.listActiveAttentions('2026-12-03T00:00:00.000Z').map(item => item.id),
-        ['attention-future']);
-      assert.equal(store.cognition.expireStaleItems('2026-12-03T00:00:00.000Z').memories, 0);
-    } finally { store.close(); }
-    const raw = new DatabaseSync(f.path, { readOnly: true });
-    try {
-      assert.equal((raw.prepare('SELECT COUNT(*) AS n FROM memory_items').get() as { n: number }).n, 2);
-      assert.equal((raw.prepare("SELECT status FROM memory_items WHERE id='memory-due'").get() as { status: string }).status,
-        'expired');
-    } finally { raw.close(); }
-  } finally {
-    await f.close();
-  }
-});
-
-test('A01-4 cognition_meta 以 JSON 水位线原子读写', async () => {
-  const f = await scratch('codelead-cognition-meta-');
-  try {
-    const store = new Store(f.path);
-    try {
-      assert.equal(store.cognition.getMeta('dreamer', z.object({ watermark: z.string() }).strict()), null);
-      store.cognition.setMeta('dreamer', { watermark: 'message:42', dreamsToday: 1 }, '2026-12-01T00:00:00.000Z');
-      assert.deepEqual(store.cognition.getMeta('dreamer',
-        z.object({ watermark: z.string(), dreamsToday: z.number().int() }).strict()),
-      { watermark: 'message:42', dreamsToday: 1 });
-      store.cognition.setMeta('dreamer', { watermark: 'message:60', dreamsToday: 2 }, '2026-12-02T00:00:00.000Z');
-      assert.deepEqual(store.cognition.getMeta('dreamer',
-        z.object({ watermark: z.string(), dreamsToday: z.number().int() }).strict()),
-      { watermark: 'message:60', dreamsToday: 2 });
-    } finally { store.close(); }
-  } finally {
-    await f.close();
-  }
-});
-
 test('A01-5 首次读取无文件返回默认值，保存使用 0o600 原子替换', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-cognition-settings-'));
   const directory = join(root, 'data');
   try {
     const preferences = new CognitionPreferences(directory);
-    assert.deepEqual(await preferences.load(), {
-      version: 1, enabled: true, dreamerEnabled: true, idleThresholdMinutes: 10,
-      maxDreamsPerDay: 2, allowOnBattery: false, dreamerModel: null,
-    });
-    const saved = await preferences.set({ idleThresholdMinutes: 15, allowOnBattery: true });
-    assert.equal(saved.idleThresholdMinutes, 15);
-    assert.equal(saved.allowOnBattery, true);
+    assert.deepEqual(await preferences.load(), { version: 1, enabled: true });
+    const saved = await preferences.set({ enabled: false });
+    assert.equal(saved.enabled, false);
     const file = join(directory, 'cognition-settings.json');
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.deepEqual((await readdir(directory)).filter(name => name.endsWith('.tmp')), []);
     assert.deepEqual(await new CognitionPreferences(directory).load(), saved);
-    const merged = await Promise.all([
-      preferences.set({ maxDreamsPerDay: 5 }),
-      preferences.set({ dreamerEnabled: false }),
-    ]);
-    assert.equal(merged[1].maxDreamsPerDay, 5);
-    assert.equal(merged[1].dreamerEnabled, false);
-    assert.equal(merged[1].idleThresholdMinutes, 15);
+    const merged = await Promise.all([preferences.set({ enabled: true }), preferences.set({ enabled: false })]);
+    assert.deepEqual(merged.map(settings => settings.enabled), [true, false]);
+    assert.equal((await preferences.load()).enabled, false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test('A01-5 非法字段、越界数值与未知键由 Zod 拒绝且不覆盖磁盘文件', async () => {
+test('A01-5 非法字段、旧字段与未知键由 Zod 拒绝且不覆盖磁盘文件', async () => {
   const root = await mkdtemp(join(tmpdir(), 'codelead-cognition-settings-invalid-'));
   const directory = join(root, 'data');
   try {
     const preferences = new CognitionPreferences(directory);
-    await preferences.set({ idleThresholdMinutes: 20 });
+    await preferences.set({ enabled: false });
     const file = join(directory, 'cognition-settings.json');
     const before = await readFile(file);
-    await assert.rejects(preferences.set({ idleThresholdMinutes: 1 }), /校验|invalid|too small|>=/i);
-    await assert.rejects(preferences.set({ maxDreamsPerDay: 7 }), /校验|invalid|too big|<=/i);
+    await assert.rejects(preferences.set({ enabled: 1 } as never), /invalid/i);
+    await assert.rejects(preferences.set({ maxDreamsPerDay: 3 } as never), /unrecognized|unknown/i);
     await assert.rejects(preferences.set({ unknownKey: true } as never), /校验|unrecognized|unknown/i);
     assert.deepEqual(await readFile(file), before);
-    assert.equal((await preferences.load()).idleThresholdMinutes, 20);
+    assert.equal((await preferences.load()).enabled, false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -372,7 +289,7 @@ test('A01-5 磁盘 JSON 损坏时保留原文件并抛出明确错误', async ()
   const directory = join(root, 'data');
   try {
     const preferences = new CognitionPreferences(directory);
-    await preferences.set({ maxDreamsPerDay: 3 });
+    await preferences.set({ enabled: false });
     const file = join(directory, 'cognition-settings.json');
     await writeFile(file, '{ not json', { mode: 0o600 });
     const before = await readFile(file);
@@ -382,4 +299,56 @@ test('A01-5 磁盘 JSON 损坏时保留原文件并抛出明确错误', async ()
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('只向用户和对话提供明确的全局偏好，历史推测、非全局和过期行不可改写', async () => {
+  const f = await scratch('wick-preferences-');
+  const store = new Store(f.path);
+  const db = new DatabaseSync(f.path);
+  const nowIso = '2026-12-24T00:00:00.000Z';
+  try {
+    const insert = db.prepare(`INSERT INTO memory_items
+      (id,scope,origin,content,expires_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`);
+    const ids = ['project', 'scene', 'temporary', 'inferred', 'expired'].map(scope => {
+      const id = randomUUID();
+      insert.run(id, ['inferred', 'expired'].includes(scope) ? 'global' : scope,
+        scope === 'inferred' ? 'inferred' : 'explicit', '旧记录' + scope,
+        scope === 'expired' ? nowIso : null, nowIso, nowIso);
+      return id;
+    });
+    const list = () => db.prepare('SELECT * FROM memory_items ORDER BY rowid').all();
+    const before = list();
+    const module = createCognitionModule({ store, clock: { now: () => new Date(nowIso) },
+      settings: () => ({ version: 1, enabled: true }) });
+    assert.deepEqual(module.inspect().preferences, []);
+    assert.equal(module.buildTurnContext({ sessionId: 'session' }).runtimeContextText, null);
+    for (const id of ids) {
+      const edit = module.applyUserAction({ action: 'correct', id, expectedVersion: 1, content: '覆盖' });
+      const forget = module.applyUserAction({ action: 'retract', id, expectedVersion: 1, topicSummary: '旧记录' });
+      assert.deepEqual([edit, forget].map(result => !result.ok && result.code), ['not_found', 'not_found']);
+      const direct = store.cognition.upsertMemory({ id, expectedVersion: 1, scope: 'global',
+        origin: 'explicit', content: '覆盖', nowIso });
+      assert.deepEqual(direct, { ok: false, code: 'not_found', current: null });
+    }
+    module.applyUserAction({ action: 'retract', topicSummary: '旧记录' });
+    assert.deepEqual(list(), before);
+  } finally {
+    db.close();
+    store.close();
+    await f.close();
+  }
+});
+
+test('旧文件的关闭状态生效，切换开关保留旧字段且不再对外返回它们', async () => {
+  const f = await scratch('wick-settings-');
+  try {
+    const preferences = new CognitionPreferences(f.root);
+    const file = join(f.root, 'cognition-settings.json');
+    const legacy = { version: 1, enabled: false, dreamerEnabled: true, idleThresholdMinutes: 15,
+      maxDreamsPerDay: 3, allowOnBattery: true, dreamerModel: null };
+    await writeFile(file, JSON.stringify(legacy));
+    assert.deepEqual(await preferences.load(), { version: 1, enabled: false });
+    assert.deepEqual(await preferences.set({ enabled: true }), { version: 1, enabled: true });
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { ...legacy, enabled: true });
+  } finally { await f.close(); }
 });

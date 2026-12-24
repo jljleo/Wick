@@ -132,7 +132,7 @@ export function WorkbenchView({
       await acknowledgeHandoff(handoff.handoffId, false);
       return false;
     }
-    // 交接必须落到用户看得见的输入框：认知面板打开时先退回对话/任务视图。
+    // 交接必须落到用户看得见的输入框：个人偏好面板打开时先退回对话/任务视图。
     closeCognition();
     if (target.kind === 'permanent') {
       if (selectedTaskId !== null) onSelectTask(null);
@@ -300,7 +300,7 @@ export function WorkbenchView({
           </div>
         )}
         {cognitionOpen ? (
-          <CognitionPanel onSelectTask={handleSelectTask} />
+          <CognitionPanel />
         ) : selected ? (
           <TaskDetail
             key={selected.id}

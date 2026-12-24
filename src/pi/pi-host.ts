@@ -7,9 +7,9 @@ import { redact } from './model-failure.ts';
 import { residentProcess } from './resident-process.ts';
 import type { ResidentInput } from '../core/agent-protocol.ts';
 import type { AgentOpen, AgentRuntime } from '../core/agent-contract.ts';
-import type { CognitionUsage, ModelInferencePort, ModelUsageTag } from '../core/cognition-contract.ts';
-import { MODEL_USAGE_TAGS } from '../core/cognition-contract.ts';
 import { UserError } from '../storage/domain.ts';
+
+type Completion = Omit<Extract<PiWorkerOutput, { kind: 'complete_result' }>, 'kind'>;
 
 export interface PiChannel {
   send(message: PiWorkerInput | ResidentInput): void;
@@ -343,45 +343,22 @@ export class PiHost implements AgentRuntime {
     systemPrompt: string;
     userPrompt: string;
     signal: AbortSignal;
-  }): Promise<{ rawText: string; usage?: CognitionUsage }> {
+  }): Promise<Completion> {
     const message = piWorkerInputSchema.parse({
       kind: 'complete_json', directory: this.#directory,
       provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel,
       systemPrompt: input.systemPrompt, userPrompt: input.userPrompt,
     });
-    let result: { rawText: string; usage?: CognitionUsage } | null = null;
+    let result: Completion | null = null;
     const signal = AbortSignal.any([input.signal, AbortSignal.timeout(120000)]);
     await this.#perform(message, this.#directory, received => {
       if (received.kind !== 'complete_result') return;
       result = { rawText: received.rawText, ...(received.usage ? { usage: received.usage } : {}) };
     }, signal);
-    if (!result) throw new UserError('模型没有返回认知整理结果。');
+    if (!result) throw new UserError('模型没有返回简报结果。');
     return result;
   }
 
-  /**
-   * The control-plane `ModelInferencePort`. `dreamerModel === null` reuses the current global main
-   * model; accounting stays in the caller so usage can land in `usage_records` under its own tag.
-   */
-  modelInferencePort(
-    onUsage: (usage: CognitionUsage, selection: PiModelSelection, usageTag: ModelUsageTag) => void,
-  ): ModelInferencePort {
-    return {
-      completeJson: async input => {
-        if (!(MODEL_USAGE_TAGS as readonly string[]).includes(input.usageTag)) {
-          throw new UserError('未知的模型用量归属。', 400);
-        }
-        const selection = input.modelOverride ?? this.#settings.agent;
-        if (!selection.provider || !selection.model) throw new UserError('请先连接并选择默认模型。', 409);
-        const result = await this.completeJson({
-          provider: selection.provider, model: selection.model, thinkingLevel: selection.thinkingLevel,
-          systemPrompt: input.systemPrompt, userPrompt: input.userPrompt, signal: input.signal,
-        });
-        if (result.usage) onUsage(result.usage, selection, input.usageTag);
-        return result;
-      },
-    };
-  }
   #perform(input: PiWorkerInput, marker: string, receive: (message: PiWorkerOutput, channel: PiChannel) => void, signal = AbortSignal.timeout(30000), spawned?: (channel: PiChannel) => void) {
     if (signal.aborted) return Promise.reject(new UserError('模型操作已停止。'));
     let channel: PiChannel;

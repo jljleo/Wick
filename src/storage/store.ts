@@ -5,7 +5,7 @@ import { UserError } from './domain.ts';
 import { AGENT_SCHEMA, AgentRecords } from './agent-store.ts';
 import { WORKSPACE_SCHEMA, WorkspaceRecords } from './workspace-store.ts';
 import { COGNITION_SCHEMA, CognitionRecords } from './cognition-store.ts';
-import { PROACTIVITY_SCHEMA, ProactivityRecords } from './proactivity-store.ts';
+import { PROACTIVITY_SCHEMA } from './proactivity-store.ts';
 import { EXTERNAL_SCHEMA, ExternalSessionRecords } from './external-session-store.ts';
 
 export const SCHEMA_VERSION = 11;
@@ -68,7 +68,6 @@ export class Store {
   readonly agents: AgentRecords;
   readonly workspace: WorkspaceRecords;
   readonly cognition: CognitionRecords;
-  readonly proactivity: ProactivityRecords;
   readonly externalSessions: ExternalSessionRecords;
 
   constructor(path: string, options: StoreOptions = {}) {
@@ -98,7 +97,6 @@ export class Store {
     this.agents = new AgentRecords(this.#db);
     this.workspace = new WorkspaceRecords(this.#db, this.agents);
     this.cognition = new CognitionRecords(this.#db);
-    this.proactivity = new ProactivityRecords(this.#db);
     this.externalSessions = new ExternalSessionRecords(this.#db);
     try {
       this.#db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;');

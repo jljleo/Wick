@@ -35,9 +35,6 @@ import { InMemoryForegroundDesktopMutex } from '../desktop/desktop-mutex.ts';
 import type { DesktopMutexHolder } from '../desktop/desktop-mutex.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { CognitionModule } from './cognition-contract.ts';
-import { hasRecurringField } from './proactivity-contract.ts';
-import { cancelProactivityCommitment } from './proactivity-module.ts';
-import type { ProactivityModule } from './proactivity-contract.ts';
 import { McpCapability } from '../mcp/mcp-capability.ts';
 import type { McpConfigStore } from '../mcp/mcp-store.ts';
 import type { McpPool } from '../mcp/mcp-pool.ts';
@@ -127,7 +124,6 @@ export class Workbench {
   #onChange: (urgent: boolean) => void;
   #onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
   #onRunSettled?: (event: { taskId: string; sessionId: string; runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
-  #onProactivityChanged?: () => void;
   #residents = new Map<string, Resident>();
   #maxResidents = 4;
   #probePromise: Promise<void> | null = null;
@@ -147,7 +143,6 @@ export class Workbench {
   #shuttingDown = false;
   #outcomes: SideEffectReview = (run, events) => this.#capabilities.isOutcomeUncertain(run, events);
   #cognition?: CognitionModule;
-  #proactivity?: ProactivityModule;
   #onUserSend?: () => void;
   #skills?: SkillRegistry;
   #mcpStore?: McpConfigStore;
@@ -172,13 +167,10 @@ export class Workbench {
     mcp?: { store: McpConfigStore; pool: McpPool };
     supportsImage?: (model: PiModelSelection) => boolean;
     cognition?: CognitionModule;
-    proactivity?: ProactivityModule;
     onUserSend?: () => void;
     onChange?: (urgent: boolean) => void;
     onRunCompleted?: (event: { taskId: string; sessionId: string; runId: string; text: string }) => void;
     onRunSettled?: (event: { taskId: string; sessionId: string; runId: string; status: 'succeeded' | 'failed' | 'cancelled' }) => void;
-    /** Fired after the Home conversation mutates a Commitment so the host can push `proactivity:changed`. */
-    onProactivityChanged?: () => void;
   }) {
     this.#store = input.store;
     this.#runtime = input.agent;
@@ -187,7 +179,6 @@ export class Workbench {
     this.#idleMs = input.idleMs ?? 10 * 60_000;
     this.#supportsImage = input.supportsImage ?? (() => false);
     this.#cognition = input.cognition;
-    this.#proactivity = input.proactivity;
     this.#onUserSend = input.onUserSend;
     this.#external = input.external;
     this.#routeDeveloper = input.routeDeveloper;
@@ -258,7 +249,6 @@ export class Workbench {
     this.#onChange = input.onChange ?? (() => {});
     this.#onRunCompleted = input.onRunCompleted;
     this.#onRunSettled = input.onRunSettled;
-    this.#onProactivityChanged = input.onProactivityChanged;
     this.#interventions = new InterventionCoordinator({
       agents: this.#store.agents,
       active: sessionId => this.#scheduler.runHandle(sessionId),
@@ -1337,7 +1327,6 @@ export class Workbench {
     sessionId: string; text: string; requestId?: string; target?: BrowserTargetContext;
     stagedImageIds?: string[]; stagedFileContextIds?: string[]; autoRuntimeContext?: string;
   }) {
-    // Any new user send aborts an in-flight idle consolidation before it can commit a draft.
     this.#onUserSend?.();
     const member = this.#store.workspace.forSession(input.sessionId);
     if (!member) throw new UserError('找不到该任务会话。', 404);
@@ -1665,27 +1654,6 @@ export class Workbench {
       receiptState: d.receiptState, deliveryMode: d.deliveryMode, notice };
   }
 
-  #manageCommitment(action: Extract<PeerAction, { kind: 'manage_commitment' }>): PeerResult {
-    const proactivity = this.#proactivity;
-    if (!proactivity) throw new UserError('主动提醒尚未就绪。', 503);
-    if (action.action === 'cancel') {
-      if (!action.commitmentId) throw new UserError('取消守约需要提供 commitmentId。', 400);
-      const updated = cancelProactivityCommitment({
-        store: this.#store, proactivity, commitmentId: action.commitmentId,
-      });
-      return { kind: 'manage_commitment', action: 'cancel', commitment: updated };
-    }
-    const result = proactivity.registerCommitment({
-      summary: action.summary ?? '',
-      condition: action.condition ?? '',
-      ...(action.entityRefs ? { entityRefs: action.entityRefs } : {}),
-      taskId: action.taskId ?? null,
-      checkAt: action.checkAt ?? '',
-      expiresAt: action.expiresAt ?? '',
-    });
-    return { kind: 'manage_commitment', action: 'create', commitment: result.commitment };
-  }
-
   async #peer(
     sessionId: string,
     runId: string,
@@ -1694,18 +1662,13 @@ export class Workbench {
     raw: PeerAction,
     hooks?: { beforeUserInput?: () => Promise<void> },
   ): Promise<PeerResult> {
-    // Recurring/cron requests must fail with an explanatory 400 before the strict schema rejects them.
-    if (typeof raw === 'object' && raw !== null
-      && (raw as { kind?: unknown }).kind === 'manage_commitment' && hasRecurringField(raw)) {
-      throw new UserError('目前只支持一次性守约，暂不支持周期性或 cron 日程。', 400);
-    }
     const action = peerActionSchema.parse(raw);
     const member = this.#store.workspace.forSession(sessionId);
     if (!member) throw new UserError('当前任务已经删除。', 404);
     const home = this.#store.workspace.task(member.taskId).home;
-    if (['external_session', 'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment']
+    if (['external_session', 'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task']
       .includes(action.kind) && !home) {
-      throw new UserError('只有专属对话可以调度、查看后台任务或管理守约。', 403);
+      throw new UserError('只有专属对话可以调度或查看后台任务。', 403);
     }
     if (action.kind !== 'plan' && action.kind !== 'user_input') {
       signal.throwIfAborted();
@@ -1846,45 +1809,19 @@ export class Workbench {
     if (action.kind === 'inspect_task') {
       const target = this.#store.workspace.task(action.taskId);
       if (target.home) throw new UserError('不能查看专属对话自身的任务结论。', 400);
-      const nowIso = new Date().toISOString();
-      const commitments = this.#store.proactivity.listOpenCommitments()
-        .filter(commitment => commitment.taskId === target.id)
-        .slice(0, 20)
-        .map(commitment => ({
-          commitmentId: commitment.id,
-          summary: commitment.summary.slice(0, 400),
-          status: commitment.status,
-        }));
-      const offers = this.#store.proactivity.listActiveOffers(nowIso)
-        .filter(offer => offer.taskId === target.id)
-        .slice(0, 20)
-        .map(offer => ({
-          offerId: offer.id,
-          title: offer.title.slice(0, 200),
-          status: offer.status,
-        }));
       return {
         kind: 'inspect_task',
         task: this.readTaskOutcome(target.id),
-        commitments,
-        offers,
       };
-    }
-    if (action.kind === 'manage_commitment') {
-      signal.throwIfAborted();
-      const result = this.#manageCommitment(action);
-      this.#onProactivityChanged?.();
-      this.#onChange(true);
-      return result;
     }
     if (action.kind === 'plan') {
       return this.#interventions.awaitPlan({ taskId: member.taskId, sessionId, runId }, action.plan);
     }
     if (action.kind === 'cognition') {
       if (!this.#cognition) {
-        return { kind: 'cognition', ok: false, message: '当前未启用个人认知，无法记录偏好。' };
+        return { kind: 'cognition', ok: false, message: '当前未启用个人偏好，无法记录偏好。' };
       }
-      // 后台 Task 的派发/编排指令不是用户本人表达；Stage A 只允许专属对话写入偏好。
+      // 后台 Task 的派发/编排指令不是用户本人表达；只允许专属对话写入偏好。
       if (!home) {
         return { kind: 'cognition', ok: false, message: '个人偏好只能在专属对话中记录。' };
       }
@@ -1893,9 +1830,7 @@ export class Workbench {
       const command = action.command.action === 'retract'
         ? { ...action.command, sessionId: action.command.sessionId ?? sessionId,
           evidenceCutoffId: action.command.evidenceCutoffId ?? provenance }
-        : action.command.action === 'resolve_attention'
-          ? action.command
-          : { ...action.command, evidenceRef: action.command.evidenceRef ?? provenance };
+        : { ...action.command, evidenceRef: action.command.evidenceRef ?? provenance };
       const result = this.#cognition.applyUserAction(command);
       if (result.ok) this.#onChange(true);
       return {

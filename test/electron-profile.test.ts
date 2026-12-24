@@ -143,13 +143,6 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
       decryptString: (encrypted: Buffer) => encrypted.toString('utf8'),
     },
     systemPreferences: { getMediaAccessStatus: () => 'granted' },
-    powerMonitor: {
-      getSystemIdleTime: () => 0,
-      getSystemIdleState: () => 'active',
-      isOnBatteryPower: () => false,
-      on() {},
-      removeListener() {},
-    },
     net: { fetch: async () => new Response(null, { status: 503 }) },
     utilityProcess: { fork: () => { throw new Error('测试中不应启动真实 Agent 子进程'); } },
     dialog: { showErrorBox: (title: string, message: string) => harness.errors.push(`${title}: ${message}`) },

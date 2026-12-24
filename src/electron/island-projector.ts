@@ -1,6 +1,4 @@
 import { interventionKey as makeKey } from '../storage/intervention-key.ts';
-import type { OfferRecord, OfferSourceKind } from '../core/proactivity-contract.ts';
-import type { CommitmentRecord } from '../core/proactivity-contract.ts';
 import type { PendingAction, TaskStatus, TaskSummary } from '../storage/workspace-contract.ts';
 
 /**
@@ -11,7 +9,7 @@ import type { PendingAction, TaskStatus, TaskSummary } from '../storage/workspac
 export type IslandSurface =
   | 'desktop_control' | 'stealth' | 'voice_listening' | 'drop_zone'
   | 'permission_setup'
-  | 'input' | 'approval' | 'delivery' | 'offer' | 'live_tasks' | 'hover_peek' | 'idle';
+  | 'input' | 'approval' | 'delivery' | 'live_tasks' | 'hover_peek' | 'idle';
 
 /** Lower number wins; `voice_listening` and `drop_zone` share the drag/voice level by design. */
 export const ISLAND_SURFACE_PRIORITY: Record<IslandSurface, number> = {
@@ -23,7 +21,6 @@ export const ISLAND_SURFACE_PRIORITY: Record<IslandSurface, number> = {
   input: 4,
   approval: 5,
   delivery: 6,
-  offer: 7,
   live_tasks: 8,
   hover_peek: 9,
   idle: 10,
@@ -62,27 +59,6 @@ export type IslandPendingIntervention = {
   occurredAt?: string;
 };
 
-export type ProjectedOfferAction = {
-  id: string;
-  label: string;
-  kind: 'open_workbench' | 'dispatch_home' | 'dispatch_task';
-  taskId: string | null;
-};
-
-export type ProjectedOfferCard = {
-  offerId: string;
-  taskId: string | null;
-  sourceKind: OfferSourceKind;
-  category: string;
-  title: string;
-  reason: string;
-  preview: string;
-  actions: ProjectedOfferAction[];
-  expiresAt: string;
-  /** True only when the Tier-1 auto-popup was collapsed; the offer still lives in `groupedQueue.offers`. */
-  collapsed: boolean;
-};
-
 export type IslandApprovalCard = {
   kind: 'approval';
   external?: IslandPendingIntervention['external'];
@@ -97,37 +73,31 @@ export type IslandApprovalCard = {
 };
 
 export type IslandDeliveryCard = {
-  external?: { projectName?: string; canOpenNative?: boolean; canVerifyMobile?: boolean; externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
+  external?: { projectName?: string; canOpenNative?: boolean; externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
   kind: 'delivery';
   taskId: string;
   title: string;
   summary: string;
   status: TaskStatus;
   reviewRequired: boolean;
-  mergedOffer?: ProjectedOfferCard | null;
 };
 
-export type IslandOfferCard = { kind: 'offer'; offer: ProjectedOfferCard };
-
-export type IslandFocusCard = IslandApprovalCard | IslandDeliveryCard | IslandOfferCard;
+export type IslandFocusCard = IslandApprovalCard | IslandDeliveryCard;
 
 export type IslandGroupedQueue = {
   approvals: IslandApprovalCard[];
   deliveries: IslandDeliveryCard[];
-  /** Excludes offers already merged into a delivery card; collapsed offers stay here. */
-  offers: ProjectedOfferCard[];
 };
 
 export type IslandProjection = {
   recentExternalDelivery?: IslandDeliveryCard;
   externalReceipts?: Array<Pick<import('../storage/external-session-contract.ts').ExternalDispatch,
-    'withContext' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & {
+    'withContext' | 'retryUnavailable' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & {
       executor: 'Codex'; title?: string; projectPath: string; sessionNumber?: number; checkingEvidence?: true; unreachable?: true; executionFailure?: 'failed' | 'interrupted';
     }>;
   surface: IslandSurface;
   priority: number;
   focusCard: IslandFocusCard | null;
-  /** Total actionable items across approvals + deliveries + unmerged offers. */
   pendingCount: number;
   /** `Math.max(0, pendingCount - (focusCard ? 1 : 0))`, i.e. what the `+N` badge shows. */
   overflowCount: number;
@@ -139,8 +109,6 @@ export type IslandSelection = { kind: IslandFocusCard['kind']; key: string };
 export function selectedIslandCard(queue: IslandGroupedQueue, item: IslandSelection): IslandFocusCard | undefined {
   if (item.kind === 'approval') return queue.approvals.find(card => card.interventionKey === item.key);
   if (item.kind === 'delivery') return queue.deliveries.find(card => card.taskId === item.key);
-  const offer = queue.offers.find(card => card.offerId === item.key);
-  return offer && { kind: 'offer', offer };
 }
 
 export type IslandProjectorInput = {
@@ -151,22 +119,16 @@ export type IslandProjectorInput = {
   tasks?: readonly IslandTaskSnapshot[];
   unreadTaskIds?: readonly string[];
   pendingInterventions?: readonly IslandPendingIntervention[];
-  activeOffers?: readonly OfferRecord[];
-  /** Accepted for the host feed; ticket 03 turns due commitments into offers before projection. */
-  dueCommitments?: readonly CommitmentRecord[];
   focusedTaskId?: string | null;
-  /** Workbench focus alone never clears unread; it only suppresses approval/hover auto-popups. */
+  /** Workbench focus suppresses hover previews and hides only the focused task’s unread result. */
   workbenchFocused?: boolean;
-  collapsedOfferIds?: readonly string[];
-  collapsedDeliveries?: ReadonlyMap<string, string | undefined>;
+  collapsedDeliveries?: ReadonlySet<string>;
   dismissedInterventionKeys?: ReadonlySet<string>;
   /** Currently focused approval card key; keeps focus pinned on arrival of newer interventions. */
   currentFocusInterventionKey?: string | null;
   homeTaskId?: string | null;
   /** Explicit live-task hint for callers that only track booleans (legacy controller environment). */
   hasActiveTasks?: boolean;
-  /** ISO time used to withdraw expired offers; omitted means "trust the caller filtered them". */
-  now?: string;
   island: IslandSurfaceInputs;
 };
 
@@ -335,59 +297,19 @@ function deliverySummary(task: IslandTaskSnapshot | undefined, review: boolean):
   return task.error?.trim() || task.action?.trim() || (review ? '浏览器执行结果需要核对。' : '任务已结束，等待查看。');
 }
 
-function projectOffer(offer: OfferRecord, collapsed: boolean): ProjectedOfferCard {
-  return {
-    offerId: offer.id,
-    taskId: offer.taskId,
-    sourceKind: offer.sourceKind,
-    category: offer.category,
-    title: offer.title,
-    reason: offer.reason,
-    preview: offer.preview,
-    actions: offer.actions.map(action => ({
-      id: action.id,
-      label: action.label,
-      kind: action.kind,
-      taskId: action.taskId ?? null,
-    })),
-    expiresAt: offer.expiresAt,
-    collapsed,
-  };
-}
-
-/** An offer withdraws when expired or when its bound task was archived/deleted between projections. */
-function offerStillValid(offer: OfferRecord, now: string | undefined, existingTaskIds: ReadonlySet<string>, tasksProvided: boolean): boolean {
-  if (offer.status !== 'active') return false;
-  if (now && offer.expiresAt <= now) return false;
-  if (tasksProvided && offer.invalidation.boundTaskId && !existingTaskIds.has(offer.invalidation.boundTaskId)) return false;
-  return true;
-}
-
 export function projectIslandSurface(input: IslandProjectorInput): IslandProjection {
   const tasks = input.tasks ?? [];
   const homeTaskId = input.homeTaskId ?? null;
   const workTasks = tasks.filter(task => !task.archivedAt && task.id !== homeTaskId);
   const taskById = new Map(workTasks.map(task => [task.id, task]));
-  const existingTaskIds = new Set(tasks.filter(task => !task.archivedAt).map(task => task.id));
-  const tasksProvided = input.tasks !== undefined;
   const workbenchFocused = input.workbenchFocused === true;
   const focusedTaskId = workbenchFocused ? input.focusedTaskId ?? null : null;
   const unreadSet = new Set((input.unreadTaskIds ?? []).filter(id => id !== homeTaskId));
-  if (tasksProvided) {
+  if (input.tasks !== undefined) {
     // Archived or deleted tasks are absent from the active set; their unread marks cannot linger.
-    for (const id of [...unreadSet]) if (!existingTaskIds.has(id)) unreadSet.delete(id);
+    for (const id of [...unreadSet]) if (!taskById.has(id)) unreadSet.delete(id);
   }
   if (focusedTaskId) unreadSet.delete(focusedTaskId);
-
-  const validOffers = (input.activeOffers ?? [])
-    .filter(offer => offerStillValid(offer, input.now, existingTaskIds, tasksProvided))
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
-  const collapsed = new Set(input.collapsedOfferIds ?? []);
-  const projectedOffers = validOffers.map(offer => projectOffer(offer, collapsed.has(offer.id)));
-  const offerByTaskId = new Map<string, ProjectedOfferCard>();
-  for (const offer of projectedOffers) {
-    if (offer.taskId && !offerByTaskId.has(offer.taskId)) offerByTaskId.set(offer.taskId, offer);
-  }
 
   const pending = input.pendingInterventions?.length
     ? input.pendingInterventions
@@ -424,7 +346,6 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
       summary: deliverySummary(task, reviewRequired(task)),
       status: task.status,
       reviewRequired: reviewRequired(task),
-      mergedOffer: offerByTaskId.get(task.id) ?? null,
     });
   }
   for (const id of unreadSet) {
@@ -436,7 +357,6 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
       summary: deliverySummary(undefined, false),
       status: 'succeeded',
       reviewRequired: false,
-      mergedOffer: offerByTaskId.get(id) ?? null,
     });
   }
 
@@ -447,20 +367,11 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
       ...(external ? { external, questions, canDecline, sessionGrant, persistentGrant } : {}),
     }));
 
-  const mergedOfferIds = new Set(deliveries.flatMap(card => card.mergedOffer ? [card.mergedOffer.offerId] : []));
-  const unmergedOffers = projectedOffers.filter(offer => !mergedOfferIds.has(offer.offerId));
-
-  const groupedQueue = { approvals, deliveries, offers: unmergedOffers };
+  const groupedQueue = { approvals, deliveries };
   const selected = input.selected && selectedIslandCard(groupedQueue, input.selected);
   const visibleApprovals = approvals.filter(card => !input.dismissedInterventionKeys?.has(card.interventionKey));
-  // Canonical priority: an undismissed approval always outranks delivery and offer, even while the
-  // workbench is focused (workbench focus only consumes the focused task's own unread delivery).
   const approvalActive = visibleApprovals.length > 0;
-  const nextDelivery = deliveries.find(card => !input.collapsedDeliveries?.has(card.taskId)
-    || (card.mergedOffer && !card.mergedOffer.collapsed
-      && card.mergedOffer.offerId !== input.collapsedDeliveries.get(card.taskId)));
-  const uncollapsedOffer = unmergedOffers.find(offer => !offer.collapsed) ?? null;
-  const offerActive = uncollapsedOffer !== null;
+  const nextDelivery = deliveries.find(card => !input.collapsedDeliveries?.has(card.taskId));
   const hasActiveTasks = (input.hasActiveTasks ?? workTasks.some(task => ACTIVE_STATUSES.has(task.status)))
     || input.externalReceipts?.some(item => item.receiptState === 'running' || item.checkingEvidence);
 
@@ -474,7 +385,6 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   else if (!input.quiet && approvalActive) surface = 'approval';
   else if (input.island.permissionSetupActive) surface = 'permission_setup';
   else if (!input.quiet && nextDelivery) surface = 'delivery';
-  else if (!input.quiet && offerActive) surface = 'offer';
   else if (!input.quiet && hasActiveTasks) surface = 'live_tasks';
   else if (input.island.hovering && !workbenchFocused) surface = 'hover_peek';
   else surface = 'idle';
@@ -487,9 +397,8 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
       : null;
     focusCard = pinned ?? visibleApprovals[0] ?? null;
   } else if (surface === 'delivery') focusCard = nextDelivery ?? null;
-  else if (surface === 'offer' && uncollapsedOffer) focusCard = { kind: 'offer', offer: uncollapsedOffer };
 
-  const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;
+  const pendingCount = approvals.length + deliveries.length;
   return {
     surface,
     ...(recentExternalDelivery && { recentExternalDelivery }),

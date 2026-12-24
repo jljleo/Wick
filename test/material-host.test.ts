@@ -5,10 +5,13 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { IPC_MANIFEST, type IpcMethod } from '../src/electron/ipc-manifest.ts';
 import type { MaterialResult } from '../src/electron/material-contract.ts';
-import { createProactivityHostHarness, waitUntil, type HostHarness } from './proactivity-host-harness.ts';
+import { piWorkerInputSchema, type PiWorkerInput } from '../src/pi/pi-contract.ts';
+import { PiHost } from '../src/pi/pi-host.ts';
+import type { UsageSummary } from '../src/storage/workspace-contract.ts';
+import { createHostHarness, waitUntil, type HostHarness } from './host-harness.ts';
 
 async function fixture(t: TestContext) {
-  const host = await createProactivityHostHarness();
+  const host = await createHostHarness();
   t.after(host.cleanup);
   async function task(title: string) {
     host.setRunHandler(async () => ({ text: title + '的内容' }));
@@ -125,6 +128,62 @@ test('选区发送到来源会话的供应商，配置失效拒绝改写，不�
   assert.equal((await invoke(panel, 'materialPanel', rewrite)).error?.code, 'WICK_409');
   assert.deepEqual(calls, ['fixture/周报']);
   await invoke(panel, 'materialPanel', { action: 'close' });
+});
+
+test('资料改写通过 PiHost 返回候选并记入来源任务，关窗取消不重复记账', async t => {
+  const { host, task, invoke } = await fixture(t);
+  const source = await task('周报');
+  const received: PiWorkerInput[] = [];
+  const pi = new PiHost({
+    directory: host.root, hasActiveExecution: () => false,
+    spawn: () => {
+      let message: (raw: unknown) => void;
+      let exit: (code: number | null) => void;
+      return {
+        send(raw) {
+          const input = piWorkerInputSchema.parse(raw);
+          received.push(input);
+          if (input.kind === 'stop') return queueMicrotask(() => exit(1));
+          if (received.length === 1) queueMicrotask(() => {
+            message({ kind: 'complete_result', rawText: '本周简报',
+              usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } });
+            message({ kind: 'done' });
+            exit(0);
+          });
+        },
+        onMessage(fn) { message = fn; }, onExit(fn) { exit = fn; }, onSpawn() {},
+        kill() { exit(1); },
+      };
+    },
+  });
+  t.after(() => pi.shutdown());
+  host.runtime.completeJson = input => pi.completeJson(input);
+  await host.value('openMaterial', source);
+  const panel = host.windows[2]!;
+  const rewrite = () => invoke(panel, 'materialPanel', {
+    action: 'rewrite', style: 'alternative', revision: 0, start: 0, end: 2,
+  });
+  let pending: ReturnType<typeof rewrite>;
+  let usage: UsageSummary;
+  try {
+    const result = await rewrite();
+    assert.ok(result.ok, result.error?.message ?? '资料改写失败');
+    assert.equal((result.value as MaterialResult).candidate, '本周简报');
+    assert.partialDeepStrictEqual(received[0], { kind: 'complete_json', provider: 'fixture', userPrompt: '周报' });
+    usage = await host.value('getUsage', {}) as UsageSummary;
+    assert.deepEqual(usage.totals, { input: 7, output: 3, cacheRead: 0, cacheWrite: 0, totalTokens: 10 });
+    assert.equal(usage.byTask[0]?.taskId, source.taskId);
+    assert.equal(usage.byTask[0]?.available, true);
+    pending = rewrite();
+    await waitUntil(() => received.length === 2, '第二次改写已发送');
+  } finally {
+    assert.ok((await invoke(panel, 'materialPanel', { action: 'close' })).ok);
+  }
+  const cancelled = await pending;
+  assert.equal(cancelled.ok, false);
+  assert.match(cancelled.error?.message ?? '', /停止|取消/);
+  assert.deepEqual(received.map(input => input.kind), ['complete_json', 'complete_json', 'stop']);
+  assert.deepEqual(await host.value('getUsage', {}), usage);
 });
 
 test('资料清理失败不覆写已提交的删除结果', async t => {

@@ -8,7 +8,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Launch via `npm run --silent smoke:ui -- --preset <preset> --theme <theme> --size 960x640 --out work/verify-evidence/<run-id>` — never `npm start` against the real profile. The harness creates a disposable temp profile (`WICK_USER_DATA_DIR`), fixture-only auth, ephemeral bridge port (`WICK_BRIDGE_PORT=0`), and deterministic voice/desktop mocks (`WICK_VOICE_SMOKE_MOCK=1`, `WICK_DESKTOP_SMOKE_MOCK=1`).
 - Run `npm run doctor` first when host/helper health is in doubt (read-only, redacted).
 - macOS runs are serial: one smoke run at a time, because real Electron windows steal focus. Never drive an instance not started by this verification run, and never copy the real host `data/pi/auth.json` into a smoke profile.
-- Stateful presets (`workbench`) should still prefer `--theme dark` and `--theme light` as separate invocations. `--theme both` reuses one app instance; the harness now clears the permanent-chat handoff draft between passes, but the shared window can lose OS key focus, so `:focus`/`:focus-within` styling may be missing in the second pass. Treat per-theme runs as the baseline for focus-dependent visuals.
+- With `--theme both`, the `workbench`, `codex` and `all` presets run dark and light in separate processes with fresh profiles. Check both sets of screenshots in the combined report.
 - Evidence goes to `work/verify-evidence/<run-id>/` (gitignored via `work/`, outside the harness temp root so it survives cleanup).
 
 ## Driving conventions
@@ -48,10 +48,10 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Workbench Home](./workbench-home.md) covers the permanent Home conversation, work brief and dispatch reference cards.
 - [Companion island drawer](./island-drawer.md) covers island idle, the chat/tasks drawer (single-`Escape` / focus-loss collapse with draft preservation), the model picker, the `未配置可用模型` voice auth card, and image handoff to the workbench.
 - [Permission setup](./permission-setup.md) covers the island’s Accessibility, Screen Recording, Microphone, and default model steps. It includes waiting, restart, dismissal, completion, priority, and checks that the workbench has no setup banners.
-- [Approval, delivery, and desktop emergency](./approval-delivery.md) covers plan/desktop/Folder-Grant/command/MCP approvals, the delivery card, the desktop-control stop banner, and Stage C offer cards / merged delivery+offer composite / pinned three-group queue.
+- [Approval, delivery, and desktop emergency](./approval-delivery.md) covers approvals, unread results, the grouped queue and the desktop-control stop banner.
 - [Desktop materials](./materials.md) covers opening answers, screenshots and Codex briefs, preserving drafts, focus, annotation, export and recovery.
 - [Codex](./codex.md) covers uncertain delivery, manual retry and external briefs in both windows.
 - [Settings](./settings.md) covers all nine settings groups, including the real `本地文件与授权` and `命令、技能与 MCP` pages, model/MCP/voice readiness controls, and the no-horizontal-overflow proof.
 - [Task artifacts](./task-artifacts.md) covers screenshots, managed files, modified grant files, preview/reveal, and restore.
 - [File Context](./file-context.md) covers read-only file and folder tiles, the cumulative 20-item limit and island handoff.
-- [Wick in my eyes](./cognition.md) covers the cognition panel, preference sources, attentions, idle-consolidation controls, and the Stage C commitments / mute rules / source switches / read-only MCP signal-source section.
+- [个人偏好](./cognition.md) covers the global preference switch, adding, editing and forgetting explicit preferences.

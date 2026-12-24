@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { OfferRecord } from '../src/core/proactivity-contract.ts';
 import type { IslandTaskSnapshot } from '../src/electron/island-projector.ts';
 import {
   collectUnreadDeliveryIds,
@@ -44,39 +43,14 @@ function task(id: string, overrides: Partial<IslandTaskSnapshot> = {}): IslandTa
   };
 }
 
-function offer(overrides: Partial<OfferRecord> = {}): OfferRecord {
-  return {
-    id: '99999999-9999-4999-8999-999999999999',
-    sourceKind: 'task_settled',
-    dedupKey: 'task-settled:demo',
-    evidenceFingerprint: 'fingerprint-1',
-    category: 'follow_up',
-    taskId: TASK_B,
-    title: '要不要继续跟进？',
-    reason: '任务刚刚结束，直接相关。',
-    actions: [{ id: 'ask', label: '让 Wick 继续', kind: 'dispatch_home', prompt: '继续' }],
-    preview: '可以继续追问细节。',
-    invalidation: { expiresAt: '2026-12-14T08:00:00.000Z', boundTaskId: TASK_B },
-    status: 'active',
-    expiresAt: '2026-12-14T08:00:00.000Z',
-    surfacedAt: null,
-    respondedAt: null,
-    createdAt: '2026-12-13T08:01:00.000Z',
-    ...overrides,
-  };
-}
-
 function input(overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput {
   return {
     // Omitted means "tasks not provided"; an explicit [] is an authoritative empty task list.
     tasks: undefined,
     unreadTaskIds: [],
     pendingInterventions: [],
-    activeOffers: [],
-    dueCommitments: [],
     focusedTaskId: null,
     workbenchFocused: false,
-    collapsedOfferIds: [],
     dismissedInterventionKeys: new Set(),
     homeTaskId: null,
     island: IDLE,
@@ -113,7 +87,7 @@ test('外部执行进入安静的后台实况，回执不增加待办，语音�
   assert.equal(projectIslandSurface(input({ externalReceipts: [{ ...receipt, receiptState: 'unknown' }] })).surface, 'idle');
 });
 
-test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > input > approval > delivery > offer > live_tasks > hover_peek > idle', () => {
+test('surface priority: desktop_control > stealth > voice/drop_zone > input > approval > delivery > live_tasks > hover_peek > idle', () => {
   const cases: Array<[Partial<IslandSurfaceInputs>, string, number]> = [
     [{ desktopControlActive: true, stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }, 'desktop_control', 1],
     [{ stealth: true, voiceListeningActive: true, dragInWakeZone: true, drawerOpen: true }, 'stealth', 2],
@@ -151,14 +125,6 @@ test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > in
   assert.equal(delivery.surface, 'delivery');
   assert.equal(delivery.priority, 6);
 
-  const offerOnly = projectIslandSurface(input({
-    tasks: [task(TASK_B, { status: 'waiting' })],
-    activeOffers: [offer()],
-    island: { ...IDLE, hovering: true },
-  }));
-  assert.equal(offerOnly.surface, 'offer');
-  assert.equal(offerOnly.priority, 7);
-
   const live = projectIslandSurface(input({
     tasks: [task(TASK_C, { status: 'running' })],
     island: { ...IDLE, hovering: true },
@@ -180,13 +146,11 @@ test('priority suppression holds for random flag combinations', () => {
     const flags = { ...IDLE };
     for (const key of keys) flags[key] = random() < 0.35;
     const hasApproval = random() < 0.35;
-    const hasOffer = random() < 0.5;
     const hasDelivery = random() < 0.5;
     const projection = projectIslandSurface(input({
       tasks: [task(TASK_B), task(TASK_C, { status: 'running' })],
       pendingInterventions: hasApproval ? [{ taskId: TASK_A, title: '审批', summary: '确认', interventionKey: 'approval-rand' }] : [],
       unreadTaskIds: hasDelivery ? [TASK_B] : [],
-      activeOffers: hasOffer ? [offer()] : [],
       island: flags,
     }));
     if (flags.desktopControlActive) assert.equal(projection.surface, 'desktop_control');
@@ -200,13 +164,12 @@ test('priority suppression holds for random flag combinations', () => {
     if (projection.surface === 'desktop_control' || projection.surface === 'stealth'
       || projection.surface === 'voice_listening' || projection.surface === 'drop_zone'
       || projection.surface === 'input') {
-      assert.notEqual(projection.focusCard?.kind, 'offer', JSON.stringify({ flags, projection }));
       assert.notEqual(projection.focusCard?.kind, 'delivery', JSON.stringify({ flags, projection }));
     }
   }
 });
 
-test('approval security gate outranks permission setup, which outranks delivery/offer/hover', () => {
+test('approval security gate outranks permission setup, which outranks delivery/hover', () => {
   const withApproval = projectIslandSurface(input({
     pendingInterventions: [{ taskId: TASK_A, title: '审批', summary: '确认', interventionKey: 'approval-1' }],
     island: { ...IDLE, permissionSetupActive: true },
@@ -217,7 +180,6 @@ test('approval security gate outranks permission setup, which outranks delivery/
   const overDelivery = projectIslandSurface(input({
     tasks: [task(TASK_B)],
     unreadTaskIds: [TASK_B],
-    activeOffers: [offer()],
     island: { ...IDLE, permissionSetupActive: true, hovering: true },
   }));
   assert.equal(overDelivery.surface, 'permission_setup');
@@ -255,72 +217,35 @@ test('per-item read: workbench focus on task A never clears unread delivery for 
   assert.equal(unfocusedWorkbench.surface, 'delivery', '折叠状态的工作台不消费逐条已读');
 });
 
-test('same-task delivery + offer merges into one delivery composite and converges with no residue', () => {
+test('reading a delivery leaves no other items in the queue', () => {
   const tasks = [task(TASK_B)];
-  const merged = projectIslandSurface(input({
+  const unread = projectIslandSurface(input({
     tasks,
     unreadTaskIds: [TASK_B],
-    activeOffers: [offer()],
   }));
-  assert.equal(merged.surface, 'delivery');
-  assert.equal(merged.focusCard?.kind, 'delivery');
-  const card = merged.focusCard;
+  assert.equal(unread.surface, 'delivery');
+  assert.equal(unread.focusCard?.kind, 'delivery');
+  const card = unread.focusCard;
   assert.ok(card && card.kind === 'delivery');
-  assert.equal(card.mergedOffer?.offerId, offer().id);
-  assert.equal(merged.pendingCount, 1);
-  assert.equal(merged.groupedQueue.deliveries.length, 1);
-  assert.equal(merged.groupedQueue.deliveries[0]?.mergedOffer?.offerId, offer().id);
-  assert.deepEqual(merged.groupedQueue.offers, [], 'merged offer must not appear twice');
-
-  const readDelivery = projectIslandSurface(input({
-    tasks,
-    unreadTaskIds: [],
-    activeOffers: [offer()],
-  }));
-  assert.equal(readDelivery.surface, 'offer');
-  assert.equal(readDelivery.focusCard?.kind, 'offer');
-  assert.equal(readDelivery.pendingCount, 1);
-  assert.equal(readDelivery.groupedQueue.offers.length, 1);
+  assert.equal(unread.pendingCount, 1);
+  assert.deepEqual(unread.groupedQueue, { approvals: [], deliveries: [card] });
+  assert.equal(unread.groupedQueue.deliveries.length, 1);
 
   const nothing = projectIslandSurface(input({
     tasks,
     unreadTaskIds: [],
-    activeOffers: [],
   }));
   assert.equal(nothing.surface, 'idle');
   assert.equal(nothing.focusCard, null);
   assert.equal(nothing.pendingCount, 0);
   assert.equal(nothing.overflowCount, 0);
-  assert.deepEqual(nothing.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+  assert.deepEqual(nothing.groupedQueue, { approvals: [], deliveries: [] });
 });
 
-test('invalidated or expired offers withdraw automatically', () => {
-  const now = '2026-12-13T09:00:00.000Z';
-  const expired = projectIslandSurface(input({
-    tasks: [task(TASK_B)],
-    activeOffers: [offer({ expiresAt: '2026-12-13T08:30:00.000Z', invalidation: { expiresAt: '2026-12-13T08:30:00.000Z', boundTaskId: TASK_B } })],
-    now,
-  }));
-  assert.equal(expired.surface, 'idle');
-  assert.deepEqual(expired.groupedQueue.offers, []);
-
-  const stale = offer({ id: '88888888-8888-4888-8888-888888888888', invalidation: { expiresAt: '2026-12-14T08:00:00.000Z', boundTaskId: TASK_C }, taskId: TASK_C });
-  const archivedBound = projectIslandSurface(input({
-    tasks: [task(TASK_C, { archivedAt: '2026-12-13T08:30:00.000Z' })],
-    activeOffers: [stale],
-    now,
-  }));
-  assert.equal(archivedBound.surface, 'idle');
-  assert.equal(archivedBound.pendingCount, 0);
-});
-
-test('explicit empty task list withdraws bound offers and prunes unread ids while omitted tasks stays legacy', () => {
-  const staleOffer = offer();
+test('explicit empty task list prunes unread ids while omitted tasks stays legacy', () => {
   const withArchived = projectIslandSurface(input({
     tasks: [task(TASK_B, { archivedAt: '2026-12-13T08:30:00.000Z' })],
     unreadTaskIds: [TASK_B],
-    activeOffers: [staleOffer],
-    now: '2026-12-13T09:00:00.000Z',
   }));
   assert.equal(withArchived.surface, 'idle');
   assert.equal(withArchived.pendingCount, 0);
@@ -328,43 +253,33 @@ test('explicit empty task list withdraws bound offers and prunes unread ids whil
   const withEmpty = projectIslandSurface(input({
     tasks: [],
     unreadTaskIds: [TASK_B],
-    activeOffers: [staleOffer],
-    now: '2026-12-13T09:00:00.000Z',
   }));
-  assert.equal(withEmpty.surface, 'idle', 'last archived/deleted task with [] must withdraw its bound offer');
+  assert.equal(withEmpty.surface, 'idle', 'last archived/deleted task with [] must clear unread marks');
   assert.equal(withEmpty.pendingCount, 0);
-  assert.deepEqual(withEmpty.groupedQueue, { approvals: [], deliveries: [], offers: [] });
+  assert.deepEqual(withEmpty.groupedQueue, { approvals: [], deliveries: [] });
 
   const omitted = projectIslandSurface(input({
     tasks: undefined,
     unreadTaskIds: [TASK_B],
-    activeOffers: [staleOffer],
-    now: '2026-12-13T09:00:00.000Z',
   }));
   assert.equal(omitted.surface, 'delivery');
   assert.equal(omitted.pendingCount, 1, 'omitted task list keeps legacy unread delivery support');
 });
 
-test('Tier-1 collapse only hides the offer popup: queue, count and mutes are untouched', () => {
-  const collapsed = projectIslandSurface(input({
-    tasks: [task(TASK_C, { status: 'running' }), task(TASK_B)],
-    activeOffers: [offer()],
-    collapsedOfferIds: [offer().id],
-  }));
-  assert.equal(collapsed.surface, 'live_tasks');
-  assert.equal(collapsed.focusCard, null);
-  assert.equal(collapsed.pendingCount, 1, 'collapsed offer still counts for the badge');
-  assert.equal(collapsed.overflowCount, 1);
-  assert.equal(collapsed.groupedQueue.offers.length, 1, 'collapse never removes the offer from the queue');
-
-  const withoutActive = projectIslandSurface(input({
-    tasks: [task(TASK_B)],
-    activeOffers: [offer()],
-    collapsedOfferIds: [offer().id],
-  }));
-  assert.equal(withoutActive.surface, 'idle');
-  assert.equal(withoutActive.pendingCount, 1);
-  assert.equal(withoutActive.overflowCount, 1);
+test('collapsed deliveries stay in the queue and keep the badge count', () => {
+  for (const hasActiveTasks of [true, false]) {
+    const projection = projectIslandSurface(input({
+      tasks: [task(TASK_B)],
+      unreadTaskIds: [TASK_B],
+      collapsedDeliveries: new Set([TASK_B]),
+      hasActiveTasks,
+    }));
+    assert.equal(projection.surface, hasActiveTasks ? 'live_tasks' : 'idle');
+    assert.equal(projection.focusCard, null);
+    assert.equal(projection.pendingCount, 1);
+    assert.equal(projection.overflowCount, 1);
+    assert.equal(projection.groupedQueue.deliveries[0]?.taskId, TASK_B);
+  }
 });
 
 test('dismissed approvals keep the drawer queue but stop re-popping the auto card', () => {
@@ -386,7 +301,7 @@ test('dismissed approvals keep the drawer queue but stop re-popping the auto car
   assert.equal(dismissed.groupedQueue.approvals.length, 1);
 });
 
-test('grouped queue orders approvals oldest-first FIFO while deliveries and offers stay newest-first', () => {
+test('grouped queue orders approvals oldest-first FIFO while deliveries stay newest-first', () => {
   const tasks = [
     task(TASK_A, {
       updatedAt: '2026-12-13T08:01:00.000Z',
@@ -409,16 +324,14 @@ test('grouped queue orders approvals oldest-first FIFO while deliveries and offe
   const projection = projectIslandSurface(input({
     tasks,
     unreadTaskIds: [TASK_C],
-    activeOffers: [offer({ taskId: TASK_A, id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1' })],
   }));
   assert.deepEqual(projection.groupedQueue.approvals.map(card => card.interventionKey), [
     's:approval:old',
     's:approval:new',
   ]);
   assert.deepEqual(projection.groupedQueue.deliveries.map(card => card.taskId), [TASK_C]);
-  assert.deepEqual(projection.groupedQueue.offers.map(card => card.offerId), ['aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1']);
-  assert.equal(projection.pendingCount, 4);
-  assert.equal(projection.overflowCount, 3);
+  assert.equal(projection.pendingCount, 3);
+  assert.equal(projection.overflowCount, 2);
   assert.equal(projection.focusCard?.kind, 'approval');
   assert.equal(projection.focusCard.interventionKey, 's:approval:old');
 });
@@ -565,8 +478,6 @@ test('projection invariants hold for randomized inputs', () => {
       } }] : [],
     }));
     const unreadTaskIds = tasks.filter(() => random() < 0.4).map(item => item.id);
-    const activeOffers = [offer({ id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaa1', taskId: TASK_B })].filter(() => random() < 0.5);
-    const collapsedOfferIds = activeOffers.length && random() < 0.2 ? [activeOffers[0]!.id] : [];
     const island: IslandSurfaceInputs = {
       stealth: random() < 0.1,
       desktopControlActive: random() < 0.05,
@@ -578,33 +489,27 @@ test('projection invariants hold for randomized inputs', () => {
     const projection = projectIslandSurface(input({
       tasks,
       unreadTaskIds,
-      activeOffers,
       island,
       focusedTaskId: random() < 0.3 ? TASK_B : null,
       workbenchFocused: random() < 0.5,
-      collapsedOfferIds,
-      now: '2026-12-13T09:00:00.000Z',
       homeTaskId: null,
     }));
 
-    const { approvals, deliveries, offers } = projection.groupedQueue;
-    assert.equal(projection.pendingCount, approvals.length + deliveries.length + offers.length);
+    const { approvals, deliveries } = projection.groupedQueue;
+    assert.equal(projection.pendingCount, approvals.length + deliveries.length);
     assert.equal(projection.overflowCount, Math.max(0, projection.pendingCount - (projection.focusCard ? 1 : 0)));
     assert.ok(projection.priority >= 1 && projection.priority <= 10);
     if (projection.surface === 'approval') assert.equal(projection.focusCard?.kind, 'approval');
     else if (projection.surface === 'delivery') assert.equal(projection.focusCard?.kind, 'delivery');
-    else if (projection.surface === 'offer') assert.equal(projection.focusCard?.kind, 'offer');
     else assert.equal(projection.focusCard, null);
     const blockedByHigher = island.desktopControlActive || island.stealth || island.voiceListeningActive
       || island.dragInWakeZone || island.drawerOpen;
     if (!blockedByHigher && approvals.length > 0) {
-      assert.equal(projection.surface, 'approval', 'an undismissed approval always suppresses delivery/offer');
+      assert.equal(projection.surface, 'approval', 'an undismissed approval always suppresses delivery');
     }
     for (const delivery of deliveries) {
-      assert.notEqual(delivery.taskId, projection.groupedQueue.offers.find(item => item.taskId === delivery.taskId)?.taskId);
       assert.ok(tasks.some(item => item.id === delivery.taskId && !item.archivedAt));
     }
-    assert.equal(new Set(offers.map(item => item.offerId)).size, offers.length);
   }
 });
 

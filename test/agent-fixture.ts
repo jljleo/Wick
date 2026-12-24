@@ -16,7 +16,6 @@ import { CommandCapability } from '../src/local/command-capability.ts';
 import type { CommandSandboxPort } from '../src/local/seatbelt-profile.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
 import type { SkillRegistry } from '../src/local/skill-registry.ts';
-import type { ProactivityModule } from '../src/core/proactivity-contract.ts';
 import type { BrowserPeer } from '../src/browser/browser-peer.ts';
 
 export type TurnInput = Parameters<AgentProcess['run']>[0];
@@ -73,8 +72,6 @@ export async function fixture(
     skills?: SkillRegistry | ((ctx: { root: string; data: string }) => SkillRegistry);
     mcp?: { store: McpConfigStore; pool: McpPool }
       | ((ctx: { root: string; data: string }) => { store: McpConfigStore; pool: McpPool });
-    /** Stage C proactivity module; passed through to the Workbench Home tool routing. */
-    proactivity?: ProactivityModule | ((ctx: { root: string; data: string; store: Store }) => ProactivityModule);
   } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'goallead-browser-task-'));
@@ -85,9 +82,6 @@ export async function fixture(
   const store = new Store(db);
   const skills = typeof options.skills === 'function' ? options.skills({ root, data }) : options.skills;
   const mcp = typeof options.mcp === 'function' ? options.mcp({ root, data }) : options.mcp;
-  const proactivity = typeof options.proactivity === 'function'
-    ? options.proactivity({ root, data, store })
-    : options.proactivity;
   const trashed: string[] = [];
   const local = options.local
     ? new LocalFileCapability({
@@ -126,7 +120,6 @@ export async function fixture(
     skills,
     command,
     supportsImage: options.supportsImage,
-    proactivity,
     ...(options.desktopPort ? {
       desktop: { port: options.desktopPort, preferences: new ScreenPreferences(data) },
     } : {}),

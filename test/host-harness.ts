@@ -7,12 +7,11 @@ import type { IpcMainInvokeEvent } from 'electron';
 import { createHostApp, type HostAgentRuntime, type HostMenu, type HostOs, type HostTray, type HostWindow } from '../src/electron/host-app.ts';
 import { IPC_MANIFEST, type IpcMethod } from '../src/electron/ipc-manifest.ts';
 import type { AgentOpen, AgentProcess } from '../src/core/agent-contract.ts';
-import type { ModelInferencePort } from '../src/core/cognition-contract.ts';
 
-export type ModelCall = Parameters<ModelInferencePort['completeJson']>[0];
+type ModelCall = Parameters<NonNullable<HostAgentRuntime['completeJson']>>[0];
 export type RunRequest = Parameters<AgentProcess['run']>[0];
 
-export type HostHarness = Awaited<ReturnType<typeof createProactivityHostHarness>>;
+export type HostHarness = Awaited<ReturnType<typeof createHostHarness>>;
 
 const DISPLAY = {
   id: 1,
@@ -85,11 +84,11 @@ export class MockWindow extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('closed'); }
 }
 
-export async function createProactivityHostHarness(createCodexPort?: import('../src/electron/host-app.ts').HostAppOptions['createCodexPort'], existingProfile?: string) {
-  const root = await mkdtemp(join(tmpdir(), 'walla-proactivity-host-'));
+export async function createHostHarness(createCodexPort?: import('../src/electron/host-app.ts').HostAppOptions['createCodexPort'], existingProfile?: string) {
+  const root = await mkdtemp(join(tmpdir(), 'wick-host-'));
   const profile = existingProfile ?? join(root, 'profile');
   await mkdir(join(root, 'extensions', 'chromium'), { recursive: true });
-  // Commitment evidence is local-file evidence: it only reads inside an effective Folder Grant.
+  // Exercise file context with a real file under a Folder Grant.
   const evidenceDirectory = join(root, 'evidence');
   await mkdir(evidenceDirectory, { recursive: true });
   await writeFile(join(evidenceDirectory, 'evidence.md'), '需求写密码，设计稿写验证码：登录方式仍然不一致。\n');
@@ -110,9 +109,6 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     profile,
     evidencePath,
     modelCalls: [] as ModelCall[],
-    modelHandler: (async (_input: ModelCall): Promise<{ rawText: string }> => ({
-      rawText: JSON.stringify({ outcome: 'resolved', summary: '已经一致' }),
-    })) as (input: ModelCall) => Promise<{ rawText: string }>,
     runHandler: (async (_request: RunRequest): Promise<{ text: string }> => ({ text: '完成' })) as
       (request: RunRequest) => Promise<{ text: string }>,
     pushed: [] as Array<{ channel: string; payload: unknown; window: MockWindow }>,
@@ -140,14 +136,7 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     async shutdown() { state.runtimeShutdowns += 1; },
     async refresh() { return snapshot(); },
     snapshot,
-    modelInferencePort() {
-      return {
-        completeJson: async (input: ModelCall) => {
-          state.modelCalls.push(input);
-          return state.modelHandler(input);
-        },
-      };
-    },
+    async completeJson(input: ModelCall) { state.modelCalls.push(input); throw new Error('Unexpected model call'); },
     openAgent(input: AgentOpen, onExit: (error: string | null) => void, onSpawn?: (pid: number) => void) {
       const pid = 45000;
       let closed = false;
@@ -237,7 +226,6 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     env,
     createCodexPort,
     createAgentRuntime: () => runtime,
-    proactivityIntervalMs: 15,
   });
 
   await hostApp.start();
@@ -270,9 +258,6 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     hostApp,
     call,
     value,
-    setModelHandler(handler: (input: ModelCall) => Promise<{ rawText: string }>) {
-      state.modelHandler = handler;
-    },
     setRunHandler(handler: (request: RunRequest) => Promise<{ text: string }>) {
       state.runHandler = handler;
     },
@@ -282,5 +267,3 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     },
   };
 }
-
-export type ProactivityHostHarness = Awaited<ReturnType<typeof createProactivityHostHarness>>;

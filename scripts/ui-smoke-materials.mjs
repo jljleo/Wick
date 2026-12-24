@@ -315,7 +315,7 @@ export async function smokeCodexMaterial(context) {
   const panel = await openPanel(app, () => byButton(companion, '将简报放到桌面').click(), context);
   const doc = await state(panel);
   assert.equal(doc.editable, false);
-  assert.match(doc.text, /^未核实[\s\S]*移动端表现[\s\S]*下一轮补充[\s\S]*保留配色[\s\S]*Codex 自报[\s\S]*修复登录按钮[\s\S]*执行证据支持[\s\S]*接口未改动[\s\S]*case-50/);
+  assert.match(doc.text, /^未核实[\s\S]*键盘操作[\s\S]*下一轮补充[\s\S]*保留配色[\s\S]*Codex 自报[\s\S]*修复登录按钮[\s\S]*执行证据支持[\s\S]*接口未改动[\s\S]*case-50/);
   assert.equal((await nativeWindow(app, panel)).focused, false);
   const path = join(outDir, 'codex-material-' + theme + '.png');
   await panel.screenshot({ path, animations: 'disabled' });

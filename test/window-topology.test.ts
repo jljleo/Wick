@@ -50,12 +50,12 @@ const idleInputs: IslandSurfaceInputs = {
 };
 
 const projectionInput = (overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput => ({
-  tasks: undefined, unreadTaskIds: [], pendingInterventions: [], activeOffers: [], dueCommitments: [],
-  focusedTaskId: null, workbenchFocused: false, collapsedOfferIds: [], dismissedInterventionKeys: new Set(),
+  tasks: undefined, unreadTaskIds: [], pendingInterventions: [],
+  focusedTaskId: null, workbenchFocused: false, dismissedInterventionKeys: new Set(),
   homeTaskId: null, island: idleInputs, ...overrides,
 });
 
-test('island surface arbitration keeps all ten levels of the projector priority', () => {
+test('island surface arbitration keeps the projector priority', () => {
   const surfaceOf = (flags: Partial<IslandSurfaceInputs>, extra: Partial<IslandProjectorInput> = {}) =>
     projectIslandSurface(projectionInput({ ...extra, island: { ...idleInputs, ...flags } }));
   assert.deepEqual(
@@ -95,17 +95,6 @@ test('island surface arbitration keeps all ten levels of the projector priority'
     { surface: projectIslandSurface(deliveryInputs).surface, priority: projectIslandSurface(deliveryInputs).priority },
     { surface: 'delivery', priority: 6 },
   );
-  const offerInputs = projectionInput({
-    activeOffers: [{ id: 'offer-1', sourceKind: 'task_settled', dedupKey: 'd', evidenceFingerprint: 'f', category: 'c',
-      taskId: null, title: '请缨', reason: '理由', actions: [{ id: 'a', label: '好', kind: 'open_workbench', taskId: null }],
-      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z' }, status: 'active',
-      expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null, createdAt: '2026-01-01T00:00:00.000Z' }],
-    island: { ...idleInputs, hovering: true },
-  });
-  assert.deepEqual(
-    { surface: projectIslandSurface(offerInputs).surface, priority: projectIslandSurface(offerInputs).priority },
-    { surface: 'offer', priority: 7 },
-  );
   const liveInputs = projectionInput({
     tasks: [{ id: 'live', title: '运行', updatedAt: '', action: '', error: null, archivedAt: null, status: 'running',
       pending: [], browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null }],
@@ -124,7 +113,7 @@ test('island surface arbitration keeps all ten levels of the projector priority'
     { surface: 'idle', priority: 10 },
   );
 
-  for (const surface of ['desktop_control', 'voice_listening', 'drop_zone', 'input', 'approval', 'delivery', 'offer'] as const) {
+  for (const surface of ['desktop_control', 'voice_listening', 'drop_zone', 'input', 'approval', 'delivery'] as const) {
     assert.equal(isInteractiveIslandSurface(surface), true, surface);
   }
   for (const surface of ['live_tasks', 'hover_peek', 'idle', 'stealth'] as const) {
@@ -835,7 +824,7 @@ test('stealth persists, hotkey or tray summon exits it and opens the chat drawer
       helperStatus: 'unsupported', theme: 'dark', reduceMotion: false, desktopControl: null,
       projection: {
         surface: 'stealth', priority: 2, focusCard: null, pendingCount: 0, overflowCount: 0,
-        groupedQueue: { approvals: [], deliveries: [], offers: [] },
+        groupedQueue: { approvals: [], deliveries: [] },
       },
     });
     assert.equal(f.panel.isVisible(), false);
@@ -1480,7 +1469,7 @@ test('island environment counts review and pending work but excludes home and ar
   function waitingHome(): IslandTaskSnapshot { return { ...running, id: 'home', status: 'waiting' }; }
 });
 
-test('controller per-item read, same-task merge and Tier-1 offer collapse converge from host content', async () => {
+test('per-item read, collapse and acknowledgement converge from host content', async () => {
   const f = await fixture();
   try {
     const taskA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -1490,17 +1479,8 @@ test('controller per-item read, same-task merge and Tier-1 offer collapse conver
       action: '已完成', error: null, archivedAt: null, status: 'succeeded', pending: [],
       browserOutcomeUncertain: false, latestRun: null, browserOutcomeReviewedRunId: null, ...overrides,
     });
-    const offer = (id: string, taskId: string | null) => ({
-      id, sourceKind: 'task_settled' as const, dedupKey: `d-${id}`, evidenceFingerprint: 'f', category: 'follow_up',
-      taskId, title: '要不要继续？', reason: '任务刚结束。', actions: [{ id: 'ask', label: '继续', kind: 'dispatch_home' as const, prompt: '继续' }],
-      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z', boundTaskId: taskId },
-      status: 'active' as const, expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null,
-      createdAt: '2026-12-13T08:01:00.000Z',
-    });
-    const offerId = '99999999-9999-4999-8999-999999999999';
-
     f.controller.attachCompanion(f.panel);
-    f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [] });
+    f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)] });
     f.controller.markTasksUnread([taskB]);
     f.controller.setFocusedTask(taskA);
     f.controller.handleMainFocus();
@@ -1514,64 +1494,41 @@ test('controller per-item read, same-task merge and Tier-1 offer collapse conver
 
     f.controller.handleMainBlur();
     f.controller.markTasksUnread([taskB]);
-    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
-    const due = { ...offer(crypto.randomUUID(), taskB), sourceKind: 'commitment_due' as const };
-    const delayed = f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [due] });
-    assert.equal(delayed.surface, 'delivery', '同一任务的新提醒要唤起已收起的交付');
-    assert.equal(delayed.projection.pendingCount, 1);
-    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
-    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [due] }).surface,
-      'idle', '同一提醒不得随快照重放');
-    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [] }).surface,
-      'idle', '撤回提醒不得唤起旧结果');
-    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [offer(offerId, taskB)] }).surface,
-      'delivery', '同一任务的另一条提醒仍可唤起');
+    const hidden = f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(hidden.surface, 'idle');
+    assert.equal(hidden.projection.pendingCount, 1, 'collapse keeps the badge count');
+    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)] }).surface,
+      'idle', '重放快照不会再次唤起已收起的交付');
     f.controller.markTasksUnread([taskB]);
-    const merged = f.controller.getState();
-    assert.equal(merged.surface, 'delivery');
-    assert.equal(merged.projection.focusCard?.kind, 'delivery');
-    assert.equal(merged.projection.focusCard?.kind === 'delivery' ? merged.projection.focusCard.mergedOffer?.offerId : null, offerId);
-    assert.equal(merged.projection.pendingCount, 1);
-    assert.deepEqual(merged.projection.groupedQueue.offers, []);
+    const reopened = f.controller.getState();
+    assert.equal(reopened.surface, 'delivery');
+    assert.equal(reopened.projection.focusCard?.kind, 'delivery');
+    assert.equal(reopened.projection.pendingCount, 1);
 
     const acked = f.controller.ackDelivery(taskB);
-    assert.equal(acked.surface, 'offer');
-    assert.equal(acked.projection.pendingCount, 1);
-    const collapsed = f.controller.collapseOffer(offerId);
-    assert.equal(collapsed.surface, 'idle');
-    assert.equal(collapsed.projection.pendingCount, 1, 'collapse keeps the badge count');
-    assert.equal(collapsed.projection.groupedQueue.offers[0]?.offerId, offerId);
-    assert.equal(collapsed.projection.groupedQueue.offers[0]?.collapsed, true);
+    assert.equal(acked.surface, 'idle');
+    assert.equal(acked.projection.pendingCount, 0);
 
     f.controller.setFocusedTask(taskB);
-    f.controller.setIslandContent({ tasks: [task(taskA)], activeOffers: [] });
-    assert.equal(f.controller.getState().projection.pendingCount, 0, 'withdrawn offer and archived task leave no residue');
+    f.controller.setIslandContent({ tasks: [task(taskA)] });
+    assert.equal(f.controller.getState().projection.pendingCount, 0, 'acknowledged delivery and archived task leave no residue');
     assert.equal(f.controller.getFocusedTaskId(), null, 'archiving/deleting the focused task clears focus state');
   } finally { await f.cleanup(); }
 });
 
-test('collapsing an offer surface reconciles mouse passthrough for idle and live_tasks', async () => {
+test('collapsing a delivery reconciles mouse passthrough for idle and live_tasks', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
-    const offer = (id: string) => ({
-      id, sourceKind: 'task_settled' as const, dedupKey: `d-${id}`, evidenceFingerprint: 'f', category: 'follow_up',
-      taskId: null, title: '要不要继续？', reason: '任务刚结束。',
-      actions: [{ id: 'ask', label: '继续', kind: 'dispatch_home' as const, prompt: '继续' }],
-      preview: '', invalidation: { expiresAt: '2999-01-01T00:00:00.000Z' },
-      status: 'active' as const, expiresAt: '2999-01-01T00:00:00.000Z', surfacedAt: null, respondedAt: null,
-      createdAt: '2026-12-13T08:01:00.000Z',
-    });
-    const firstOffer = offer('99999999-9999-4999-8999-999999999999');
-    f.controller.setIslandContent({ tasks: [], activeOffers: [firstOffer] });
-    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.markTasksUnread(['99999999-9999-4999-8999-999999999999']);
+    assert.equal(f.controller.getState().surface, 'delivery');
     f.controller.setMousePassthrough({ ignore: false });
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
 
-    const collapsedIdle = f.controller.collapseOffer(firstOffer.id);
+    const collapsedIdle = f.controller.handleSurface({ action: 'collapse' });
     assert.equal(collapsedIdle.surface, 'idle');
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
-      'offer → idle collapse must restore click-through');
+      'delivery → idle collapse must restore click-through');
 
     const taskId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const running: IslandTaskSnapshot = {
@@ -1579,16 +1536,15 @@ test('collapsing an offer surface reconciles mouse passthrough for idle and live
       archivedAt: null, status: 'running', pending: [], browserOutcomeUncertain: false, latestRun: null,
       browserOutcomeReviewedRunId: null,
     };
-    const secondOffer = offer('88888888-8888-4888-8888-888888888888');
-    f.controller.setIslandContent({ tasks: [running], activeOffers: [secondOffer] });
-    assert.equal(f.controller.getState().surface, 'offer');
+    f.controller.setIslandContent({ tasks: [running] }, [taskId]);
+    assert.equal(f.controller.getState().surface, 'delivery');
     f.controller.setMousePassthrough({ ignore: false });
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
 
-    const collapsedLive = f.controller.collapseOffer(secondOffer.id);
+    const collapsedLive = f.controller.handleSurface({ action: 'collapse' });
     assert.equal(collapsedLive.surface, 'live_tasks');
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
-      'offer → live_tasks collapse must restore click-through');
+      'delivery → live_tasks collapse must restore click-through');
   } finally { await f.cleanup(); }
 });
 
@@ -1609,7 +1565,7 @@ test('同名 Codex 待办按回执会话标号，补充不占号，重排后保�
     const dispatchId = crypto.randomUUID();
     const delivery = {
       kind: 'delivery' as const, taskId: dispatchId, title: 'Codex · 登录页', summary: '核对结果',
-      status: 'succeeded' as const, reviewRequired: false, mergedOffer: null,
+      status: 'succeeded' as const, reviewRequired: false,
       external: { externalSessionId: second, turnId: 'turn', verification: {
         requirements: [], reportedItems: [], verifiedItems: [], unverifiedGaps: [], pendingNextTurnSupplements: [],
         needsUserDecision: [], wickTokens: 0 as const, externalTokens: null, followupId: null, read: false,
@@ -2051,7 +2007,7 @@ test('收起仅抑制相同的 Codex 简报，迟到证据和重新未读会再�
     f.controller.attachCompanion(f.panel);
     const delivery = (taskId: string, read = false, unverifiedGaps: string[] = []) => ({
       taskId, kind: 'delivery' as const, title: 'Codex', summary: '核对结果',
-      status: 'succeeded' as const, reviewRequired: false, mergedOffer: null,
+      status: 'succeeded' as const, reviewRequired: false,
       external: { externalSessionId: taskId, turnId: 'turn', verification: {
         requirements: [], reportedItems: [], verifiedItems: [], unverifiedGaps, pendingNextTurnSupplements: [],
         needsUserDecision: [], wickTokens: 0 as const, externalTokens: null, followupId: null, read,
@@ -2095,6 +2051,7 @@ test('M3 明确查看指定条目不视为同意或已读，后台变化不能�
     f.controller.markTasksUnread([taskId]);
     const show = { action: 'show_item', kind: 'delivery', key: taskId } as const;
     const approve = { action: 'show_item', kind: 'approval', key: approval.interventionKey } as const;
+    assert.equal(setCompanionSurfaceInputSchema.safeParse({ ...show, kind: 'offer' }).success, false);
     assert.equal(setCompanionSurfaceInputSchema.safeParse({ ...approve, approved: true }).success, false);
     assert.equal(setCompanionSurfaceInputSchema.safeParse({ ...show, clearUnreadTaskIds: [taskId] }).success, false);
     assert.equal(f.controller.getState().surface, 'approval');

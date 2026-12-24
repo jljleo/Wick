@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { test, type TestContext } from 'node:test';
-import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+import { createHostHarness, waitUntil } from './host-harness.ts';
 import { AutoContextCoordinator, createAutoContextSubmitter } from '../src/screen/auto-context.ts';
 import type { DesktopOsPort } from '../src/desktop/desktop-os-port.ts';
 import { developerRequest } from '../src/core/workbench.ts';
@@ -17,7 +17,7 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
   const turns: { threadId: string; expectedTurnId?: string; input: unknown[] }[] = [];
   const opened: string[] = [];
   let emit!: (event: unknown) => void;
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     async probeEnvironment() { return { version: '0.178.0', loggedIn: true, desktopInstalled: true }; },
     async knownProjects(port?: number) {
       return { paths: known, listeners: port === 3100 ? ['/work/demo/frontend'] : port === 3200 ? ['/work/shop'] : [] };
@@ -107,7 +107,7 @@ test('在多条完成记录中仅跟进刚交办且无竞争的会话，列表�
     ...(r.text.includes('猜测') ? { externalSessionId: old.externalSessionId } : {}),
   })) }));
   const send = async (text: string) => JSON.parse((await lead.sendHomeMessage({ text })).run.result!);
-  assert.deepEqual((await send('修好了吗？有没有改接口？移动端测试了吗？')).sessions.map((s: {projectPath: string}) => s.projectPath), ['/work/demo']);
+  assert.deepEqual((await send('修好了吗？有没有改接口？键盘操作测试了吗？')).sessions.map((s: {projectPath: string}) => s.projectPath), ['/work/demo']);
   assert.equal((await send('列出所有 Codex 会话')).sessions.length, 2);
   assert.match((await send('打开刚才的会话（猜测）')).notice, /澄清/);
   await send('打开刚才的 Codex 会话');
@@ -238,7 +238,7 @@ test('切换应用后补充限制不附带新窗口或选文，用户禁用本�
   await lead.sendHomeMessage({ text: '再看看单元测试', autoRuntimeContext: '窗口：工资单' });
   assert.doesNotMatch(JSON.stringify(turns.at(-1)), /工资单/);
   h.setRunHandler(async () => ({ text: '查询' }));
-  for (const text of ['不要修改后端接口。', '修好了吗？有没有改接口？移动端测试了吗？', '打开原始 Codex 会话', '打开刚才的codeex绘画。', '只查一下进度']) {
+  for (const text of ['不要修改后端接口。', '修好了吗？有没有改接口？键盘操作测试了吗？', '打开原始 Codex 会话', '打开刚才的codeex绘画。', '只查一下进度']) {
     await home.sendHomeMessage({ surface: 'global_voice', text });
     assert.equal(calls, 0, text);
   }

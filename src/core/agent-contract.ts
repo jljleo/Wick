@@ -3,7 +3,6 @@ import { verificationSchema } from '../storage/external-session-contract.ts';
 import { dispatchOutcomeSchema, planSchema, userAnswerSchema, userRequestSchema } from '../storage/domain.ts';
 import { piExecutionSettingsSchema } from '../pi/pi-contract.ts';
 import { cognitionActionSchema } from './cognition-contract.ts';
-import { commitmentRecordSchema } from '../storage/proactivity-contract.ts';
 import { taskOutcomeSnapshotSchema } from '../storage/workspace-contract.ts';
 import type { AgentEvent } from '../storage/domain.ts';
 
@@ -16,7 +15,7 @@ export {
 export const agentRoleSchema = z.enum(['home', 'task']);
 export type AgentRole = z.infer<typeof agentRoleSchema>;
 export const HOME_ORCHESTRATION_TOOL_IDS = [
-  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment',
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task',
 ] as const;
 
 export const MAX_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -48,30 +47,9 @@ export const peerActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('list_tasks'), limit: z.number().int().min(1).max(20).optional(),
     includeArchived: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal('inspect_task'), taskId: z.uuid() }).strict(),
-  z.object({
-    kind: z.literal('manage_commitment'),
-    action: z.enum(['create', 'cancel']),
-    /** `cancel`: one existing one-off Commitment. */
-    commitmentId: z.uuid().optional(),
-    /** `create`: one-off window; recurring requests are rejected before this parse. */
-    summary: z.string().trim().min(1).max(240).optional(),
-    condition: z.string().trim().min(1).max(2000).optional(),
-    entityRefs: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
-    taskId: z.string().min(1).max(80).nullable().optional(),
-    checkAt: z.iso.datetime().optional(),
-    expiresAt: z.iso.datetime().optional(),
-  }).strict(),
   z.object({ kind: z.literal('cognition'), command: cognitionActionSchema }).strict(),
 ]);
 export type PeerAction = z.infer<typeof peerActionSchema>;
-/** Linked one-off Commitment reference; Ticket 03 fills this from `commitments`. */
-export const taskCommitmentRefSchema = z.object({
-  commitmentId: z.uuid(), summary: z.string().max(400), status: z.string().min(1).max(40),
-}).strict();
-/** Linked active Offer reference; Ticket 03 fills this from `proactive_offers`. */
-export const taskOfferRefSchema = z.object({
-  offerId: z.uuid(), title: z.string().max(200), status: z.string().min(1).max(40),
-}).strict();
 export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('plan'), planId: z.uuid(), revision: z.number().int().min(1), accepted: z.boolean() }).strict(),
   z.object({ kind: z.literal('user_input'), requestId: z.uuid(), answer: userAnswerSchema }).strict(),
@@ -112,13 +90,6 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('inspect_task'),
     task: taskOutcomeSnapshotSchema,
-    commitments: z.array(taskCommitmentRefSchema).max(20),
-    offers: z.array(taskOfferRefSchema).max(20),
-  }).strict(),
-  z.object({
-    kind: z.literal('manage_commitment'),
-    action: z.enum(['create', 'cancel']),
-    commitment: commitmentRecordSchema.nullable(),
   }).strict(),
   z.object({
     kind: z.literal('cognition'),

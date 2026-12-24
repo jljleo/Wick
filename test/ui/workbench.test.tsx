@@ -74,7 +74,7 @@ describe('Wick workbench', () => {
       dispatches: [
         { ...base, dispatchId: 'a', receiptState: 'running', externalTurnId: 'turn', deliveryMode: 'appended_current_turn', userRawText: '保留小标题' },
         { ...base, dispatchId: 'b', receiptState: 'queued', deliveryMode: 'queued_next_turn', userRawText: '不要改动接口' },
-        { ...base, dispatchId: 'c', receiptState: 'unknown', userRawText: '检查手机端' },
+        { ...base, dispatchId: 'c', receiptState: 'unknown', userRawText: '检查键盘操作' },
         { ...base, dispatchId: 'd', receiptState: 'running', kind: 'evidence_followup', userRawText: '内部补查' },
       ],
     }]);
@@ -90,7 +90,7 @@ describe('Wick workbench', () => {
     expect(screen.getByText('保留小标题')).not.toBeVisible();
     fireEvent.click(screen.getByText('交办详情'));
     expect(screen.getByText('本轮已收到')).toBeVisible();
-    for (const text of ['保留小标题', '不要改动接口', '检查手机端']) expect(screen.getByText(text)).toBeVisible();
+    for (const text of ['保留小标题', '不要改动接口', '检查键盘操作']) expect(screen.getByText(text)).toBeVisible();
     expect(screen.queryByText('内部补查')).toBeNull();
   });
 

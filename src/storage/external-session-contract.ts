@@ -10,7 +10,9 @@ export type Verification = z.infer<typeof verificationSchema>;
 
 export type ExternalDispatch = {
   superseded?: true;
-  withContext?: true; // Runtime projection only. Never stored in SQLite.
+  // Runtime projections only. Never stored in SQLite.
+  withContext?: true;
+  retryUnavailable?: true;
   verification?: Verification;
   dispatchId: string;
   externalSessionId: string;

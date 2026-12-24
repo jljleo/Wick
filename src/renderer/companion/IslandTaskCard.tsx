@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, ChevronDown, Clock, Code, Pause, Play, Stop } from 'reicon-react';
+import { ArrowRight, ChevronDown, Code, Pause, Stop } from 'reicon-react';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { needsOutcomeReview, useAppStore } from '../store/app-store.ts';
 import { latestAnswer, splitSuggestions } from '../components/TaskReply.tsx';
 import { ExternalBrief, receiptLabel, RetryDispatch } from '../workbench/HomeTaskRefCard.tsx';
 import { cardLine, gapLabel, omittedCaution, stepFailureNotice } from '../../shared/brief.ts';
-import { mobileCheckSource, type CodexCard, type LocalCard, type TaskCard } from './island-tasks.ts';
+import type { CodexCard, LocalCard, TaskCard } from './island-tasks.ts';
 import { TaskTitle } from './IslandTaskSwitch.tsx';
 import { taskBrief } from './task-brief.tsx';
 
@@ -120,14 +120,11 @@ function CodexSummary({ card }: { card: CodexCard }) {
   const decision = needsUserDecision.find(choice => choice !== '是否需要进一步验证');
   const report = cardLine(reportedItems[0] ?? '', '');
   const caution = omittedCaution(reportedItems[0] ?? '', report);
-  const metrics: { label: string; value: string; pending?: boolean }[] = [];
+  const metrics: { label: string; value: string }[] = [];
   if (verifiedItems.some(item => item.startsWith('接口未改动（git diff · '))) metrics.push({ label: '接口文件', value: '未改动' });
   if (verifiedItems.some(item => item.startsWith('测试通过（协议）'))) metrics.push({ label: '常规测试', value: '已通过' });
   if (verifiedItems.some(item => item.startsWith('单元测试通过（协议）'))) metrics.push({ label: '单元测试', value: '已通过' });
-  if (verifiedItems.some(item => item.startsWith('移动端测试通过'))) metrics.push({ label: '移动端测试', value: '已通过' });
-  if (unverifiedGaps.includes('移动端验证记录')) metrics.splice(1, 0, { label: '手机端', value: '待验证', pending: true });
-  const moreGaps = unverifiedGaps.filter(item => item !== '移动端验证记录');
-  const gaps = [...new Set(moreGaps.map(gapLabel))];
+  const gaps = [...new Set(unverifiedGaps.map(gapLabel))];
   const gap = gaps[0] === '常规测试结果' ? '常规测试还没有通过记录'
     : gaps.length ? gaps.slice(0, 2).join('、') + (gaps.length > 2 ? '等' : '') + '还需核实' : '';
   const failure = stepFailureNotice(verifiedItems);
@@ -136,8 +133,8 @@ function CodexSummary({ card }: { card: CodexCard }) {
     {report && <p className="island-task-lead">Codex 自报 · {report}</p>}
     {caution && <p className="island-task-caution">Codex 提醒 · {caution}</p>}
     {metrics.length > 0 && <div className="island-task-facts">
-      {metrics.slice(0, 2).map(({ label, value, pending }) => <div key={label} data-pending={pending}>
-        <span>{pending ? <Clock size={14} /> : <Code size={15} />}{label}</span><strong>{value}</strong>
+      {metrics.slice(0, 2).map(({ label, value }) => <div key={label}>
+        <span><Code size={15} />{label}</span><strong>{value}</strong>
       </div>)}
     </div>}
     {note && <p className={failure && !failure.testedLater ? 'island-task-caution' : 'island-task-note'}>{note}</p>}
@@ -157,12 +154,11 @@ export function CodexDetails({ card }: { card: CodexCard }) {
   </div>;
 }
 
-export function IslandTaskCard({ card, onSearch, onDetails, onIntervene, onVerify, disabled }: {
+export function IslandTaskCard({ card, onSearch, onDetails, onIntervene, disabled }: {
   card: TaskCard;
   onSearch: () => void;
   onDetails: () => void;
   onIntervene: (taskId: string, action: 'pause' | 'cancel') => void;
-  onVerify?: () => void;
   disabled: boolean;
 }) {
   return <article className="island-task-card" data-testid="island-current-task" aria-labelledby="island-front-title">
@@ -180,8 +176,6 @@ export function IslandTaskCard({ card, onSearch, onDetails, onIntervene, onVerif
     </div>
     <footer className="island-task-actions">
       <button type="button" className="island-text-button" onClick={onDetails}>查看详情 <ArrowRight size={16} /></button>
-      {card.kind === 'codex' && onVerify && mobileCheckSource(card) && <button type="button" className="island-run-check"
-        disabled={disabled} onClick={onVerify}><Play size={13} aria-hidden="true" />也测下手机端</button>}
     </footer>
   </article>;
 }

@@ -73,8 +73,3 @@ export function taskCards(tasks: TaskSummary[], projection?: IslandProjection, u
       || !['succeeded', 'cancelled', 'idle'].includes(item.task.status) ? 0 : 1;
   return cards.sort((a, b) => rank(a) - rank(b));
 }
-
-export function mobileCheckSource(card: CodexCard) {
-  return card.delivery?.status === 'succeeded' && !card.receipts.length && card.delivery.external?.canVerifyMobile
-    ? card.delivery.taskId : null;
-}

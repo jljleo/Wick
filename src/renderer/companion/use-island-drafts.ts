@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import type { IslandDrawerTab } from '../../electron/island-machine.ts';
 import type { BrowserTarget } from '../../electron/contract.ts';
-import type { OfferRefineDraft, ScreenInputScope } from '../store/app-store.ts';
+import type { ScreenInputScope } from '../store/app-store.ts';
 
 export const HOME_VALUE = '__home__';
 
@@ -27,7 +27,6 @@ export function useIslandDrafts(commandTaskId: string | undefined, tab: IslandDr
   }, [commandTaskId, tab]);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [homeTarget, setHomeTarget] = useState<BrowserTarget | null>(null);
-  const prefilled = useRef<OfferRefineDraft | null>(null);
   const requests = useRef(new Map<string, { current: DrawerRequestRef }>());
   const requestFor = useCallback((key: string) => {
     let slot = requests.current.get(key);
@@ -48,5 +47,5 @@ export function useIslandDrafts(commandTaskId: string | undefined, tab: IslandDr
       return result;
     });
   }, []);
-  return { destination, setDestination, texts, setText, homeTarget, setHomeTarget, requestFor, prefilled };
+  return { destination, setDestination, texts, setText, homeTarget, setHomeTarget, requestFor };
 }

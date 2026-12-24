@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+import { createHostHarness, waitUntil } from './host-harness.ts';
 
 const environment = { version: '0.178.0', loggedIn: false, desktopInstalled: true };
 const consentAcceptedAt = new Date().toISOString();
@@ -10,7 +10,7 @@ const enabled = { codex: { enabled: true, consentAcceptedAt }, developerToolOrde
 
 test('连接默认关闭，严格校验、受限落盘、撤销停止探测，损坏文件保留', async t => {
   let probes = 0;
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     async probeEnvironment() { probes++; return environment; },
   }));
   t.after(h.cleanup);
@@ -42,7 +42,7 @@ test('连接默认关闭，严格校验、受限落盘、撤销停止探测，�
 test('Main 新开发交办按顺位回退，点名不可用或撤销时不改派，已创建任务保留', async t => {
   let probes = 0;
   let loggedIn = false;
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     async probeEnvironment() { probes++; return { ...environment, loggedIn }; },
   }));
   t.after(h.cleanup);
@@ -84,7 +84,7 @@ test('Main 新开发交办按顺位回退，点名不可用或撤销时不改派
 test('撤销不等待旧探测，迟到的可用结果不能恢复连接', async t => {
   const started = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<typeof environment>();
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     probeEnvironment() { started.resolve(); return pending.promise; },
   }));
   t.after(h.cleanup);

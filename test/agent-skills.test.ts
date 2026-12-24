@@ -45,9 +45,9 @@ function run(overrides: Partial<CapabilityRun> = {}): CapabilityRun {
   };
 }
 
-test('内置技能目录保持 4 个只读基线，摘要不含正文或路径', () => {
+test('内置技能目录保持 2 个只读基线，摘要不含正文或路径', () => {
   const catalog = listAgentSkills();
-  assert.deepEqual(catalog.map(skill => skill.id), ['browser-use', 'research', 'review', 'planning']);
+  assert.deepEqual(catalog.map(skill => skill.id), ['research', 'review']);
   assert.deepEqual(catalog, BUILTIN_SKILL_CATALOG.map(({ id, name, description }) => ({ id, name, description })));
   assert.deepEqual(getAgentSkill('research')?.id, 'research');
   assert.equal(getAgentSkill('missing'), null);
@@ -183,7 +183,7 @@ test('Workbench 只在 Task 注入已启用技能目录并代理 load_skill，Ho
       assert.ok(participants[0]?.skillIds.includes('guide'));
       assert.equal(participants[0]?.skillIds.includes('secret'), false);
       assert.deepEqual(fixtureRoot.lead.workspace().skills.map(skill => skill.id),
-        ['browser-use', 'research', 'review', 'planning', 'guide']);
+        ['research', 'review', 'guide']);
     } finally { await fixtureRoot.close(); }
   } finally { await f.close(); }
 });

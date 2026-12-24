@@ -276,17 +276,6 @@
   background: var(--accent-hover);
 }
 
-.island-button.is-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--text-secondary);
-}
-
-.island-button.is-ghost:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .island-button.is-compact {
   min-height: 24px;
   padding: 0 8px;
@@ -521,50 +510,6 @@
   opacity: 0.7;
 }
 
-/* Tier-1 Offer / merged delivery+offer / +N badge / quiet top count. */
-.island-offer-card {
-  max-width: 100%;
-}
-
-.island-offer-spark {
-  flex-shrink: 0;
-  color: var(--accent-text);
-}
-
-.island-offer-reason,
-.island-offer-preview {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.island-offer-preview {
-  color: var(--text-secondary);
-}
-
-.island-offer-reason-label,
-.island-offer-preview-label {
-  margin-right: 6px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.island-offer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-}
-
-.island-offer-actions.is-compact {
-  gap: 6px;
-  margin-top: 2px;
-}
-
 .island-overflow-badge {
   display: inline-flex;
   align-items: center;
@@ -611,62 +556,9 @@
 }
 
 .island-overflow-badge:focus-visible,
-.island-quiet-count:focus-visible,
-.island-offer-menu-item:focus-visible {
+.island-quiet-count:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
-}
-
-.island-delivery-merged-offer {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bg-card);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-
-.island-delivery-merged-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.island-delivery-merged-title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.island-offer-menu {
-  z-index: 80;
-  min-width: 168px;
-  padding: 4px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-card);
-  color: var(--text-primary);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
-}
-
-.island-offer-menu-item {
-  color: var(--text-primary);
-}
-
-.island-offer-menu-item:hover {
-  background: var(--bg-hover);
-}
-
-.island-offer-menu-item:focus-visible {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  outline: none;
 }
 
 [data-reduce-motion="true"] .island-overflow-badge,

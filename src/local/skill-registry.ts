@@ -99,7 +99,7 @@ export function parseSkillFrontmatter(raw: string):
 }
 
 /**
- * Main-process dynamic Skill registry: 4 built-in read-only baselines, Wick's `data/skills`
+ * Main-process dynamic Skill registry: read-only built-ins, Wick's `data/skills`
  * directory, then user-registered external read-only directories in configuration order.
  * Malformed entries are reported as diagnostics and skipped; conflicts never override the
  * higher-priority source (builtin > local > external configuration order).
@@ -303,6 +303,11 @@ export class SkillRegistry {
     const disabled = new Set(settings.disabledSkillIds);
     const byId = new Map<string, RegisteredSkill>();
     const register: Register = skill => {
+      // Don't silently activate an external file previously shadowed by a built-in.
+      if (skill.id === 'browser-use' || skill.id === 'planning') {
+        diagnostics.push({ path: skill.sourcePath, message: `旧版内置技能 ID「${skill.id}」已停用，请更换 ID 后重新加载。` });
+        return;
+      }
       const kept = byId.get(skill.id);
       if (kept) {
         conflicts.push({

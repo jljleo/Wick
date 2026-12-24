@@ -7,7 +7,7 @@ import type {
   RespondBrowserPairingInput, RevokeBrowserPairingInput,
 } from '../browser/browser-bridge-contract.ts';
 import type {
-  AppTheme, CompanionDeliveryAckInput, CompanionEvent, CompanionHandoff, CompanionHotkey, CompanionOfferCollapseInput,
+  AppTheme, CompanionDeliveryAckInput, CompanionEvent, CompanionHandoff, CompanionHotkey,
   CompanionWindowState, MainWindowView, OpenMainWindowInput, SetAppPreferencesInput, SetCompanionDraftDirtyInput,
   SetCompanionFocusTaskInput, SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
   SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole,
@@ -36,13 +36,9 @@ import type {
   AddSkillDirInput, RevokeSkillDirInput, SkillsState, ToggleSkillInput,
 } from '../local/skill-contract.ts';
 import type {
-  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot,
 } from '../core/cognition-contract.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
-import type {
-  MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
-} from '../core/proactivity-contract.ts';
-import type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 import type { McpSnapshot, McpTestResult, McpUpsertInput } from '../mcp/mcp-contract.ts';
 
 export type PermissionSetupStep = {
@@ -87,13 +83,9 @@ export type { AppTheme, CompanionEvent, CompanionHandoff, CompanionHotkey, Compa
   SetCompanionHoverInput, SetCompanionHotkeyInput, SetCompanionMousePassthroughInput,
   SetCompanionStealthInput, SetCompanionSurfaceInput, SettingsSection, WindowRole };
 export type {
-  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot,
 } from '../core/cognition-contract.ts';
 export type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
-export type {
-  MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
-} from '../core/proactivity-contract.ts';
-export type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 export type BrowserTarget = FocusBrowserTabInput;
 export type OpenExternalUrlInput = { url: string };
 export type TestProviderConnectionInput = { provider: string; model: string };
@@ -122,7 +114,6 @@ export interface WickApi {
   reviewBrowserOutcome(input: { taskId: string; runId: string }): Promise<TaskSummary>;
   pauseTask(input: { taskId: string }): Promise<TaskSummary>;
   cancelTask(input: { taskId: string }): Promise<TaskSummary>;
-  exitTask(input: { taskId: string }): Promise<void>;
   deleteTask(input: { taskId: string }): Promise<void>;
   interveneTask(input: {
     taskId: string; sessionId?: string; text: string; requestId: string; target?: BrowserTarget;
@@ -167,7 +158,6 @@ export interface WickApi {
   setCompanionDraftDirty(input: SetCompanionDraftDirtyInput): Promise<void>;
   ackCompanionDelivery(input: CompanionDeliveryAckInput): Promise<CompanionWindowState>;
   setCompanionFocusTask(input: SetCompanionFocusTaskInput): Promise<void>;
-  collapseCompanionOffer(input: CompanionOfferCollapseInput): Promise<CompanionWindowState>;
   setAppPreferences(input: SetAppPreferencesInput): Promise<CompanionWindowState>;
   openMainWindow(input?: OpenMainWindowInput): Promise<void>;
   acknowledgeCompanionHandoff(input: { handoffId: string; ok?: boolean }): Promise<void>;
@@ -214,32 +204,17 @@ export interface WickApi {
   cognitionInspect(): Promise<{ snapshot: CognitionInspectionSnapshot; settings: CognitionSettings }>;
   cognitionApplyAction(input: CognitionActionCommand): Promise<CognitionActionResult>;
   cognitionUpdateSettings(input: CognitionSettingsPatch): Promise<CognitionSettings>;
-  cognitionTriggerDream(): Promise<DreamRunReport>;
   externalSessionsRespondApproval(input: { interventionKey: string; approved: boolean } | { interventionKey: string; grant: 'session' | 'persistent' } | { interventionKey: string; answers: string[] }): Promise<void>;
   externalSessionsAck(input: { externalSessionId: string; turnId: string }): Promise<void>;
   externalSessionsList(): Promise<Array<ExternalSession & { canOpenNative: boolean }>>;
-  externalSessionsContinue(input: { externalSessionId: string; sourceDispatchId: string } &
-    ({ action: 'verify_mobile' } | { action: 'message'; text: string })): Promise<Pick<ExternalDispatch, 'receiptState' | 'deliveryMode'>>;
+  externalSessionsContinue(input: {
+    externalSessionId: string; sourceDispatchId: string; action: 'message'; text: string;
+  }): Promise<Pick<ExternalDispatch, 'receiptState' | 'deliveryMode'>>;
   externalSessionsRetry(input: { externalSessionId: string; dispatchId: string; receiptState: 'unknown' | 'failed'; withContext?: true }): Promise<ExternalSession['dispatches'][number]['receiptState']>;
   externalSessionsOpenNative(input: { externalSessionId: string }): Promise<NativeResult>;
   externalSessionsSetFollow(input: { externalSessionId: string; followState: ExternalSession['followState'] }): Promise<void>;
   externalAgentsGetState(): Promise<ExternalState>;
   externalAgentsUpdateSettings(input: ExternalUpdate): Promise<ExternalState>;
-  proactivityState(): Promise<ProactivityActiveState>;
-  proactivityUpdateSettings(input: ProactivitySettingsPatch): Promise<ProactivitySettings>;
-  proactivityCancelCommitment(input: { commitmentId: string }): Promise<ProactivityActiveState>;
-  proactivityRespondOffer(input: {
-    offerId: string;
-    action: OfferResponseAction;
-  }): Promise<{ snapshot: ProactivityActiveState; outcome: OfferHostOutcome }>;
-  proactivityConsumeOffer(input: { offerId: string }): Promise<ProactivityActiveState>;
-  proactivityCreateMute(input: {
-    scopeKind: MuteScopeKind;
-    scopeKey: string;
-    label: string;
-    durationHours?: number | null;
-  }): Promise<ProactivityActiveState>;
-  proactivityRevokeMute(input: { muteId: string }): Promise<ProactivityActiveState>;
   mcpList(): Promise<McpSnapshot>;
   mcpUpsert(input: McpUpsertInput): Promise<McpSnapshot>;
   mcpImportJson(input: { json: string }): Promise<McpSnapshot>;
@@ -252,5 +227,4 @@ export interface WickApi {
   onCompanionEvent(listener: (event: CompanionEvent) => void): () => void;
   onVoiceState(listener: (state: VoiceStateSnapshot) => void): () => void;
   onVoiceTranscriptDraft(listener: (draft: VoiceTranscriptDraftEvent) => void): () => void;
-  onProactivityChanged(listener: (state: ProactivityActiveState) => void): () => void;
 }

@@ -61,7 +61,7 @@ import {
 } from '../store/app-store.ts';
 import { ComposerCharacterCount } from '../components/ai-elements/prompt-input.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
-import { taskCards, mobileCheckSource } from './island-tasks.ts';
+import { taskCards } from './island-tasks.ts';
 import { TaskSides, TaskSearch } from './IslandTaskSwitch.tsx';
 import './island-drawer.css';
 
@@ -135,7 +135,7 @@ export function IslandDrawer({
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
   const { destination, setDestination } = drafts;
-  const { texts, setText, homeTarget, setHomeTarget, requestFor, prefilled } = drafts;
+  const { texts, setText, homeTarget, setHomeTarget, requestFor } = drafts;
   const scope = islandScope(destination);
   const draft = texts[destination] ?? '';
   const request = requestFor(destination);
@@ -149,10 +149,6 @@ export function IslandDrawer({
   const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
-  const refineRequest = useAppStore(state => state.offerRefine);
-  const offerRefine = (refineRequest?.taskId ?? HOME_VALUE) === destination ? refineRequest : null;
-  const clearOfferRefine = useAppStore(state => state.clearOfferRefine);
-  const consumeProactivityOffer = useAppStore(state => state.consumeProactivityOffer);
   const ackDelivery = useAppStore(state => state.ackDelivery);
 
   const homeTaskId = companionState?.homeTaskId ?? null;
@@ -192,7 +188,7 @@ export function IslandDrawer({
   const canCompose = tab !== 'materials' && !searchOpen && !queueOpen && (!taskView || Boolean(card));
   const showSides = card && !panel && !locked;
   const queuedItems = projection?.groupedQueue;
-  const pending = queuedItems ? queuedItems.approvals.length + queuedItems.deliveries.length + queuedItems.offers.length : 0;
+  const pending = queuedItems ? queuedItems.approvals.length + queuedItems.deliveries.length : 0;
   const hasApproval = external && queuedItems?.approvals.some(item => item.external && item.taskId === external.sessionId);
   const externalBlocked = external && (hasApproval || external.receipts.some(item =>
     item.checkingEvidence || item.unreachable || ['unknown', 'failed', 'queued'].includes(item.receiptState)));
@@ -255,7 +251,7 @@ export function IslandDrawer({
     { id: turn.messageId, role: 'assistant', text: turn.text },
   ]);
   const latestMessageId = messages.at(-1)?.id;
-  const emptyChat = homeChat && !showHistory && !reply && !offerRefine;
+  const emptyChat = homeChat && !showHistory && !reply;
   const progress = submitting ? '正在处理…' : homeRunning && !error ? '正在回复…' : null;
   const longReply = messages.some(message => message.text.length > 100);
   const handoffs = visibleRefs.flatMap(item => item.tasks);
@@ -287,31 +283,6 @@ export function IslandDrawer({
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
   }, [companionState?.drawerTab]);
-
-  // `refine` only prefills context + editable text: nothing is sent until the user presses 发送.
-  useEffect(() => {
-    if (!refineRequest || prefilled.current === refineRequest) return;
-    prefilled.current = refineRequest;
-    setTab('chat');
-    const key = refineRequest.taskId ?? HOME_VALUE;
-    setText(key, value => value && value !== refineRequest.text ? value + '\n' + refineRequest.text : refineRequest.text);
-    // A task-bound refine targets that task locally; the host is not told "task viewed", so the
-    // still-active Offer is not withdrawn before the user sends.
-    setDestination(key);
-    requestFor(key).current = null;
-    setError(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
-  }, [refineRequest, prefilled, requestFor, setText]);
-
-  const refineDrawerOpened = useRef(false);
-  useEffect(() => {
-    if (offerRefine && companionState?.drawerOpen) refineDrawerOpened.current = true;
-  }, [offerRefine?.offerId, companionState?.drawerOpen]);
-  useEffect(() => {
-    if (companionState?.drawerOpen || !refineDrawerOpened.current) return;
-    refineDrawerOpened.current = false;
-    clearOfferRefine();
-  }, [companionState?.drawerOpen, clearOfferRefine]);
 
   // 主进程的切换指令可能先于工作区快照到达。目标缺失时不能借用上一任务或 Home。
   useEffect(() => {
@@ -476,8 +447,6 @@ export function IslandDrawer({
       && sameStagedImageIds(current.fileContextIds, pending.fileContextIds)
       && current.destination === pending.destination
       && sameBrowserTarget(current.browserTarget, pending.target);
-    const refine = useAppStore.getState().offerRefine;
-    if (refine && (refine.taskId ?? HOME_VALUE) === owner) clearOfferRefine();
     if (exactContent) {
       setDestination(HOME_VALUE);
       requestFor(owner).current = null;
@@ -491,7 +460,7 @@ export function IslandDrawer({
         || remainingImages.length || remainingFiles.length || remainingTarget,
       ),
     }).catch(() => {});
-  }, [clearFileContextsForScope, clearOfferRefine, clearStagedImagesForScope, requestFor, setHomeTarget, setText]);
+  }, [clearFileContextsForScope, clearStagedImagesForScope, requestFor, setHomeTarget, setText]);
 
   useLayoutEffect(() => {
     if (chooseFocus.current && !searchOpen) {
@@ -673,7 +642,6 @@ export function IslandDrawer({
 
   const finishSubmission = async (taskId: string, imageIds: string[], runId?: string, answer?: { id: string; text: string }) => {
     const api = getDesktopApi();
-    const refine = offerRefine;
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
     clearFileContextsForScope(scope, stagedFileContextIds);
     if (sectionRef.current && destination === stateRef.current.destination) {
@@ -682,12 +650,6 @@ export function IslandDrawer({
     setDraft(value => value === draft ? '' : value);
     if (destination === HOME_VALUE) setHomeTarget(value => sameBrowserTarget(value, browserTarget) ? null : value);
     request.current = null;
-    // A refined Offer was consumed by the send: converge it server-side so its card cannot re-pop.
-    if (refine) {
-      await consumeProactivityOffer(refine.offerId).catch(() => {});
-      if (taskId) await ackDelivery(taskId).catch(() => {});
-    }
-    if (refine && useAppStore.getState().offerRefine === refine) clearOfferRefine();
     setError(null);
     await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);
     if (!sectionRef.current || stateRef.current.destination !== destination) return;
@@ -705,18 +667,17 @@ export function IslandDrawer({
     } else collapse();
   };
 
-  const continueCodex = async (verify: boolean) => {
-    if (!external || !source || locked || sendingExternal.current || externalBlocked
-      || (verify && (!mobileCheckSource(external) || sent?.source === source))) return;
+  const continueCodex = async () => {
+    if (!external || !source || sendingExternal.current || externalBlocked) return;
     sendingExternal.current = true;
     setSubmitting(true);
     setError(null);
     try {
       const result = await getDesktopApi().externalSessionsContinue({
         externalSessionId: external.sessionId, sourceDispatchId: source,
-        ...(verify ? { action: 'verify_mobile' } : { action: 'message', text: draft.trim() }),
+        action: 'message', text: draft.trim(),
       });
-      if (!verify && result.receiptState !== 'failed') setDraft(previous => previous === draft ? '' : previous);
+      if (result.receiptState !== 'failed') setDraft(previous => previous === draft ? '' : previous);
       setSent({ source, label: receiptLabel(result) });
     } catch (caught) {
       if (sourceRef.current === source) setError({ owner: destination, message: formatUiError(caught).message, settings: false });
@@ -728,7 +689,7 @@ export function IslandDrawer({
 
   const submit = async () => {
     if (locked || preparing || !hasContent || !canCompose || missingTask) return;
-    if (external) return continueCodex(false);
+    if (external) return continueCodex();
     if (homeRunning) {
       setError(busyHomeError(homeTask.id));
       return;
@@ -1068,8 +1029,8 @@ export function IslandDrawer({
       <div className="island-drawer-content" ref={contentRef}>
         {tab === 'materials' ? <IslandMaterials /> : queueOpen ? (
             <IslandGroupedQueue
-              projection={companionState?.projection ?? null}
-              onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
+              projection={projection ?? null}
+              onOpenTask={openInWorkbench}
               onOpenDelivery={taskId => {
                 if (!taskId) {
                   void getDesktopApi().openMainWindow({ view: 'workbench', resetTask: true })
@@ -1088,7 +1049,6 @@ export function IslandDrawer({
             </> : card ? (
               <IslandTaskCard card={card} disabled={locked} onSearch={() => setPanel('search')}
                 onDetails={() => card.kind === 'task' ? openPreview(card.id) : setPanel('report')}
-                onVerify={!externalBlocked && sent?.source !== source ? () => void continueCodex(true) : undefined}
                 onIntervene={pauseOrCancel} />
             ) : taskView && !missingTask ? (
               <div className="island-task-empty"><strong>还没有工作任务</strong>
@@ -1096,28 +1056,6 @@ export function IslandDrawer({
               </div>
             ) : null}
             {external && sent && sent.source === source && <span role="status" className="island-empty-copy">{sent.label}</span>}
-
-            {offerRefine && (
-              <div className="island-offer-refine-bar" data-testid="island-offer-refine-bar" role="group" aria-label="主动提醒引用">
-                <div className="island-offer-refine-copy">
-                  <span className="island-offer-refine-label">引用提醒</span>
-                  <span className="island-offer-refine-title">{offerRefine.title}</span>
-                  {offerRefine.actionLabel && (
-                    <span className="island-offer-refine-action">{offerRefine.actionLabel}</span>
-                  )}
-                  <span className="island-offer-refine-reason">{offerRefine.reason}</span>
-                </div>
-                <button
-                  type="button"
-                  className="island-notice-close"
-                  aria-label="取消引用"
-                  title="取消引用"
-                  onClick={() => clearOfferRefine()}
-                >
-                  <X size={11} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-              </div>
-            )}
             {emptyChat && <div className="island-home-empty">
               <WickMark mood={progress ? 'thinking' : 'idle'} reduceMotion={companionState?.reduceMotion} />
               {progress && <span className="island-empty-copy" role="status">{progress}</span>}

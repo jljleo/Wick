@@ -116,13 +116,13 @@ export function useNativeSession(externalSessionId: string) {
   return { open, fallback };
 }
 
-export function RetryDispatch({ externalSessionId, dispatchId, receiptState, withContext }: Pick<ExternalDispatch,
-  'externalSessionId' | 'dispatchId' | 'receiptState' | 'withContext'>) {
+export function RetryDispatch({ externalSessionId, dispatchId, receiptState, withContext, retryUnavailable }: Pick<ExternalDispatch,
+  'externalSessionId' | 'dispatchId' | 'receiptState' | 'withContext' | 'retryUnavailable'>) {
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-  if (receiptState !== 'unknown' && receiptState !== 'failed') return null;
+  if (retryUnavailable || (receiptState !== 'unknown' && receiptState !== 'failed')) return null;
   if (notice) return <span role="status">{notice}</span>;
   if (!confirm) return <Button variant="ghost" size="xs" onClick={() => setConfirm(true)}>重新投递</Button>;
   return <div className="flex basis-full flex-wrap items-center gap-2 text-[12px]">
@@ -147,7 +147,7 @@ export function ExternalReceiptCard({ session, receipt, superseded, history = []
   history?: ExternalDispatch[];
   superseded?: boolean;
   session: Pick<ExternalSession, 'externalSessionId' | 'title' | 'lastKnownStatus' | 'followState'> & { projectPath?: string; canOpenNative?: boolean };
-  receipt: Receipt & Partial<Pick<ExternalDispatch, 'userRawText' | 'dispatchId' | 'externalTurnId' | 'withContext'>>;
+  receipt: Receipt & Partial<Pick<ExternalDispatch, 'userRawText' | 'dispatchId' | 'externalTurnId' | 'withContext' | 'retryUnavailable'>>;
 }) {
   const native = useNativeSession(session.externalSessionId);
   const [pending, setPending] = useState(false);
@@ -186,7 +186,7 @@ export function ExternalReceiptCard({ session, receipt, superseded, history = []
       </div>
       {session.canOpenNative && <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(true)}>打开原会话</Button>}
       {session.followState === 'following' && receipt.dispatchId && !receipt.externalTurnId && !superseded &&
-        <RetryDispatch key={String(receipt.withContext)} withContext={receipt.withContext} externalSessionId={externalSessionId} dispatchId={receipt.dispatchId} receiptState={receipt.receiptState} />}
+        <RetryDispatch key={String(receipt.withContext)} {...receipt} externalSessionId={externalSessionId} dispatchId={receipt.dispatchId} />}
       {session.followState === 'following' && (
         <Button type="button" variant="ghost" size="xs" disabled={pending} onClick={() => void act(false)}>停止跟进</Button>
       )}
@@ -240,7 +240,7 @@ function VerificationLines({ value, island }: { value: Evidence['verification'];
   const logs = value.verifiedItems.filter(isCommand);
   const facts = new Set<string>();
   for (const item of value.verifiedItems) {
-    const fact = /^(?:(?:单元|移动端)?测试通过|接口未改动)(?=（|$)/.exec(item);
+    const fact = /^(?:(?:单元)?测试通过|接口未改动)(?=（|$)/.exec(item);
     if (fact) facts.add(fact[0]);
   }
   const gap = value.unverifiedGaps[0];

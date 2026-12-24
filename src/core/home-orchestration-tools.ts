@@ -2,8 +2,6 @@ import { Type } from 'typebox';
 import { z } from 'zod';
 import { dispatchKindSchema, externalActionInput, peerResultSchema } from './agent-contract.ts';
 import type { PeerAction, PeerResult } from './agent-contract.ts';
-import { hasRecurringField } from './proactivity-contract.ts';
-import { UserError } from '../storage/domain.ts';
 import type { CapabilityTool } from '../pi/pi-browser.ts';
 
 const taskSchema = z.object({
@@ -17,16 +15,6 @@ const listInput = z.object({
   limit: z.number().int().min(1).max(20).optional(), includeArchived: z.boolean().optional(),
 }).strict();
 const inspectInput = z.object({ taskId: z.uuid() }).strict();
-const commitmentInput = z.object({
-  action: z.enum(['create', 'cancel']),
-  commitmentId: z.uuid().optional(),
-  summary: z.string().trim().min(1).max(240).optional(),
-  condition: z.string().trim().min(1).max(2000).optional(),
-  entityRefs: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
-  taskId: z.string().trim().min(1).max(80).nullable().optional(),
-  checkAt: z.iso.datetime().optional(),
-  expiresAt: z.iso.datetime().optional(),
-}).strict();
 
 function reply(result: PeerResult) {
   const validated = peerResultSchema.parse(result);
@@ -106,28 +94,6 @@ export function createHomeOrchestrationTools(
       execute: async (_id, raw, signal) => {
         signal?.throwIfAborted();
         return reply(await invoke({ kind: 'inspect_task', ...inspectInput.parse(raw) }, signal));
-      },
-    },
-    {
-      name: 'manage_commitment', label: '管理一次性守约',
-      description: '登记或取消一次性守约（到点只读复查一次并汇报），仅支持一次性检查；周期性、cron 或每日重复的日程会被拒绝。创建时写清 summary、condition、checkAt 与 expiresAt。',
-      parameters: Type.Object({
-        action: Type.Union([Type.Literal('create'), Type.Literal('cancel')]),
-        commitmentId: Type.Optional(Type.String({ format: 'uuid' })),
-        summary: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
-        condition: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })),
-        entityRefs: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 8 })),
-        taskId: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 80 }), Type.Null()])),
-        checkAt: Type.Optional(Type.String({ format: 'date-time' })),
-        expiresAt: Type.Optional(Type.String({ format: 'date-time' })),
-      }, { additionalProperties: false }),
-      execute: async (_id, raw, signal) => {
-        signal?.throwIfAborted();
-        if (hasRecurringField(raw)) {
-          throw new UserError('目前只支持一次性守约，暂不支持周期性或 cron 日程。', 400);
-        }
-        const input = commitmentInput.parse(raw);
-        return reply(await invoke({ kind: 'manage_commitment', ...input }, signal));
       },
     },
   ];

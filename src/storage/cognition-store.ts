@@ -47,22 +47,17 @@ CREATE TABLE IF NOT EXISTS cognition_meta (
 );
 `;
 
-export const memoryScopeSchema = z.enum(['global', 'project', 'scene', 'temporary']);
-export type MemoryScope = z.infer<typeof memoryScopeSchema>;
-export const memoryOriginSchema = z.enum(['explicit', 'inferred']);
-export type MemoryOrigin = z.infer<typeof memoryOriginSchema>;
+const PREFERENCE = "scope='global' AND origin='explicit'";
+
 export const memoryStatusSchema = z.enum(['active', 'expired', 'retracted']);
 export type MemoryStatus = z.infer<typeof memoryStatusSchema>;
-export const attentionStatusSchema = z.enum(['active', 'resolved', 'expired', 'cancelled']);
-export type AttentionStatus = z.infer<typeof attentionStatusSchema>;
-
 export const memoryItemSchema = z.object({
   id: z.string().min(1).max(80),
-  scope: memoryScopeSchema,
+  scope: z.literal('global'),
   scopeKey: z.string().max(120),
   condition: z.string().max(200),
   content: z.string().min(1).max(300),
-  origin: memoryOriginSchema,
+  origin: z.literal('explicit'),
   evidenceRefs: z.array(z.string().min(1).max(200)).max(20),
   expiresAt: z.iso.datetime().nullable(),
   version: z.number().int().min(1),
@@ -71,19 +66,6 @@ export const memoryItemSchema = z.object({
   updatedAt: z.string().max(40),
 }).strict();
 export type MemoryItem = z.infer<typeof memoryItemSchema>;
-
-export const attentionItemSchema = z.object({
-  id: z.string().min(1).max(80),
-  summary: z.string().min(1).max(240),
-  dueAt: z.iso.datetime().nullable(),
-  linkedTaskIds: z.array(z.string().min(1).max(80)).max(8),
-  evidenceRef: z.string().min(1).max(200).nullable(),
-  version: z.number().int().min(1),
-  status: attentionStatusSchema,
-  createdAt: z.string().max(40),
-  updatedAt: z.string().max(40),
-}).strict();
-export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
 export const retractionTombstoneSchema = z.object({
   id: z.string().min(1).max(80),
@@ -102,24 +84,11 @@ export type CognitionWriteResult<T> =
 
 export type MemoryWriteInput = {
   id: string;
-  scope: MemoryScope;
-  scopeKey?: string;
-  condition?: string;
+  scope: 'global';
   content: string;
-  origin: MemoryOrigin;
+  origin: 'explicit';
   evidenceRefs?: string[];
-  expiresAt?: string | null;
   /** Omit to insert; provide to update with compare-and-swap. */
-  expectedVersion?: number;
-  nowIso: string;
-};
-
-export type AttentionWriteInput = {
-  id: string;
-  summary: string;
-  dueAt?: string | null;
-  linkedTaskIds?: string[];
-  evidenceRef?: string | null;
   expectedVersion?: number;
   nowIso: string;
 };
@@ -156,21 +125,6 @@ function parseMemoryRow(row: Record<string, unknown>): MemoryItem {
   });
 }
 
-function parseAttentionRow(row: Record<string, unknown>): AttentionItem {
-  return attentionItemSchema.parse({
-    id: String(row.id),
-    summary: String(row.summary ?? '').slice(0, 240),
-    dueAt: normalizeDate(row.due_at),
-    linkedTaskIds: parseStringArray(row.linked_task_ids_json, 80),
-    evidenceRef: row.evidence_ref === null || row.evidence_ref === undefined
-      ? null : String(row.evidence_ref).slice(0, 200),
-    version: Number(row.version),
-    status: row.status,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  });
-}
-
 function parseTombstoneRow(row: Record<string, unknown>): RetractionTombstone {
   return retractionTombstoneSchema.parse({
     id: String(row.id),
@@ -182,61 +136,22 @@ function parseTombstoneRow(row: Record<string, unknown>): RetractionTombstone {
   });
 }
 
-export type CognitionMessageDelta = {
-  rowId: number;
-  messageId: string;
-  sessionId: string;
-  role: 'user' | 'assistant';
-  text: string;
-  at: string;
-};
-
 export class CognitionRecords {
   #db: DatabaseSync;
   constructor(db: DatabaseSync) { this.#db = db; }
 
   transaction<T>(action: () => T): T { return runTransaction(this.#db, action); }
 
-  /** Ordered conversation delta after a message-row watermark, for the idle Dreamer only. */
-  listMessageDelta(afterRowId: number, limit = 200): CognitionMessageDelta[] {
-    const cursor = z.number().int().nonnegative().parse(afterRowId);
-    const rows = this.#db.prepare(`SELECT rowid AS rowId, agent_id AS sessionId, data FROM agent_messages
-      WHERE rowid > ? AND json_extract(data,'$.role') IN ('user','assistant')
-      ORDER BY rowid LIMIT ?`).all(cursor, z.number().int().min(1).max(500).parse(limit));
-    const messages: CognitionMessageDelta[] = [];
-    for (const row of rows as Array<Record<string, unknown>>) {
-      try {
-        const data = JSON.parse(z.string().parse(row.data)) as Record<string, unknown>;
-        const role = z.enum(['user', 'assistant']).parse(data.role);
-        messages.push({
-          rowId: z.number().int().nonnegative().parse(row.rowId),
-          messageId: z.string().min(1).max(100).parse(data.id),
-          sessionId: z.string().min(1).max(80).parse(row.sessionId),
-          role,
-          text: z.string().min(1).max(100000).parse(data.text).slice(0, 4000),
-          at: z.string().max(40).parse(data.at),
-        });
-      } catch {
-        // Historical/corrupt rows are skipped; one bad message must not stall consolidation.
-      }
-    }
-    return messages;
-  }
-
-  #memory(id: string): MemoryItem | null {
-    const row = this.#db.prepare('SELECT * FROM memory_items WHERE id=?').get(id);
+  #memory(id: string, now: string): MemoryItem | null {
+    const row = this.#db.prepare(`SELECT * FROM memory_items WHERE id=? AND ${PREFERENCE}
+      AND (expires_at IS NULL OR expires_at > ?)`).get(id, now);
     return row ? parseMemoryRow(row as Record<string, unknown>) : null;
-  }
-
-  #attention(id: string): AttentionItem | null {
-    const row = this.#db.prepare('SELECT * FROM attention_items WHERE id=?').get(id);
-    return row ? parseAttentionRow(row as Record<string, unknown>) : null;
   }
 
   listActiveMemories(nowIso: string): MemoryItem[] {
     const now = z.iso.datetime().parse(nowIso);
     return this.#db.prepare(`SELECT * FROM memory_items
-      WHERE status='active' AND (expires_at IS NULL OR expires_at > ?)
+      WHERE ${PREFERENCE} AND status='active' AND (expires_at IS NULL OR expires_at > ?)
       ORDER BY updated_at DESC, rowid DESC`).all(now)
       .map(row => parseMemoryRow(row as Record<string, unknown>));
   }
@@ -245,38 +160,34 @@ export class CognitionRecords {
     const now = z.iso.datetime().parse(input.nowIso);
     const fields = {
       scope: input.scope,
-      scopeKey: input.scopeKey ?? '',
-      condition: input.condition ?? '',
       content: input.content,
       origin: input.origin,
       evidenceRefs: input.evidenceRefs ?? [],
-      expiresAt: input.expiresAt ?? null,
     };
-    const current = this.#memory(input.id);
+    const current = this.#memory(input.id, now);
     if (input.expectedVersion === undefined) {
       if (current) return { ok: false, code: 'duplicate', current };
-      const item = memoryItemSchema.parse({ id: input.id, ...fields, version: 1, status: 'active',
+      const item = memoryItemSchema.parse({ id: input.id, ...fields, scopeKey: '', condition: '', expiresAt: null,
+        version: 1, status: 'active',
         createdAt: now, updatedAt: now });
-      this.#db.prepare(`INSERT INTO memory_items
+      const { changes } = this.#db.prepare(`INSERT INTO memory_items
         (id,scope,scope_key,condition,content,origin,evidence_refs_json,expires_at,version,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`).run(
         item.id, item.scope, item.scopeKey, item.condition, item.content, item.origin,
         JSON.stringify(item.evidenceRefs), item.expiresAt, item.version, item.status, item.createdAt, item.updatedAt,
       );
+      if (!changes) return { ok: false, code: 'duplicate', current: null };
       return { ok: true, item };
     }
     if (!current) return { ok: false, code: 'not_found', current: null };
     if (current.version !== input.expectedVersion) return { ok: false, code: 'version_conflict', current };
     const item = memoryItemSchema.parse({ ...current, ...fields, version: current.version + 1, updatedAt: now });
-    const changes = this.#db.prepare(`UPDATE memory_items SET scope=?, scope_key=?, condition=?, content=?,
-      origin=?, evidence_refs_json=?, expires_at=?, version=?, status=?, updated_at=?
-      WHERE id=? AND version=?`).run(
-      item.scope, item.scopeKey, item.condition, item.content, item.origin,
-      JSON.stringify(item.evidenceRefs), item.expiresAt, item.version, item.status, item.updatedAt,
-      item.id, input.expectedVersion,
+    const changes = this.#db.prepare(`UPDATE memory_items SET content=?, evidence_refs_json=?, version=?, updated_at=?
+      WHERE id=? AND version=? AND ${PREFERENCE} AND status='active'`).run(
+      item.content, JSON.stringify(item.evidenceRefs), item.version, item.updatedAt, item.id, input.expectedVersion,
     ).changes;
     if (changes !== 1) {
-      const latest = this.#memory(input.id);
+      const latest = this.#memory(input.id, now);
       return latest
         ? { ok: false, code: 'version_conflict', current: latest }
         : { ok: false, code: 'not_found', current: null };
@@ -306,9 +217,8 @@ export class CognitionRecords {
     nowIso: string;
   }): CognitionWriteResult<MemoryItem> {
     const now = z.iso.datetime().parse(input.nowIso);
-    const tombstone = retractionTombstoneSchema.parse(input.tombstone);
     return runTransaction(this.#db, () => {
-      const current = this.#memory(input.id);
+      const current = this.#memory(input.id, now);
       if (!current) return { ok: false as const, code: 'not_found' as const, current: null };
       if (current.version !== input.expectedVersion) {
         return { ok: false as const, code: 'version_conflict' as const, current };
@@ -316,93 +226,20 @@ export class CognitionRecords {
       const item = memoryItemSchema.parse({ ...current, status: 'retracted',
         version: current.version + 1, updatedAt: now });
       const changes = this.#db.prepare(`UPDATE memory_items SET status=?, version=?, updated_at=?
-        WHERE id=? AND version=?`).run(item.status, item.version, item.updatedAt, item.id, input.expectedVersion).changes;
+        WHERE id=? AND version=? AND ${PREFERENCE} AND status='active'`).run(
+        item.status, item.version, item.updatedAt, item.id, input.expectedVersion,
+      ).changes;
       if (changes !== 1) {
-        const latest = this.#memory(input.id);
+        const latest = this.#memory(input.id, now);
         return latest
           ? { ok: false as const, code: 'version_conflict' as const, current: latest }
           : { ok: false as const, code: 'not_found' as const, current: null };
       }
-      this.#db.prepare(`INSERT INTO retraction_tombstones
-        (id,topic_fingerprint,summary,evidence_cutoff_id,session_id,retracted_at)
-        VALUES(?,?,?,?,?,?)`).run(
-        tombstone.id, tombstone.topicFingerprint, tombstone.summary,
-        tombstone.evidenceCutoffId, tombstone.sessionId, tombstone.retractedAt,
-      );
+      this.addTombstone(input.tombstone);
       return { ok: true as const, item };
     });
   }
 
-  listActiveAttentions(nowIso: string): AttentionItem[] {
-    const now = z.iso.datetime().parse(nowIso);
-    return this.#db.prepare(`SELECT * FROM attention_items
-      WHERE status='active' AND (due_at IS NULL OR due_at > ?)
-      ORDER BY due_at IS NULL, due_at, updated_at DESC, rowid DESC`).all(now)
-      .map(row => parseAttentionRow(row as Record<string, unknown>));
-  }
-
-  upsertAttention(input: AttentionWriteInput): CognitionWriteResult<AttentionItem> {
-    const now = z.iso.datetime().parse(input.nowIso);
-    const fields = {
-      summary: input.summary,
-      dueAt: input.dueAt ?? null,
-      linkedTaskIds: input.linkedTaskIds ?? [],
-      evidenceRef: input.evidenceRef ?? null,
-    };
-    const current = this.#attention(input.id);
-    if (input.expectedVersion === undefined) {
-      if (current) return { ok: false, code: 'duplicate', current };
-      const item = attentionItemSchema.parse({ id: input.id, ...fields, version: 1, status: 'active',
-        createdAt: now, updatedAt: now });
-      this.#db.prepare(`INSERT INTO attention_items
-        (id,summary,due_at,linked_task_ids_json,evidence_ref,version,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(
-        item.id, item.summary, item.dueAt, JSON.stringify(item.linkedTaskIds), item.evidenceRef,
-        item.version, item.status, item.createdAt, item.updatedAt,
-      );
-      return { ok: true, item };
-    }
-    if (!current) return { ok: false, code: 'not_found', current: null };
-    if (current.version !== input.expectedVersion) return { ok: false, code: 'version_conflict', current };
-    const item = attentionItemSchema.parse({ ...current, ...fields, version: current.version + 1, updatedAt: now });
-    const changes = this.#db.prepare(`UPDATE attention_items SET summary=?, due_at=?, linked_task_ids_json=?,
-      evidence_ref=?, version=?, status=?, updated_at=? WHERE id=? AND version=?`).run(
-      item.summary, item.dueAt, JSON.stringify(item.linkedTaskIds), item.evidenceRef,
-      item.version, item.status, item.updatedAt, item.id, input.expectedVersion,
-    ).changes;
-    if (changes !== 1) {
-      const latest = this.#attention(input.id);
-      return latest
-        ? { ok: false, code: 'version_conflict', current: latest }
-        : { ok: false, code: 'not_found', current: null };
-    }
-    return { ok: true, item };
-  }
-
-  resolveAttention(input: {
-    id: string;
-    expectedVersion: number;
-    status: 'resolved' | 'cancelled';
-    nowIso: string;
-  }): CognitionWriteResult<AttentionItem> {
-    const now = z.iso.datetime().parse(input.nowIso);
-    const current = this.#attention(input.id);
-    if (!current) return { ok: false, code: 'not_found', current: null };
-    if (current.version !== input.expectedVersion) return { ok: false, code: 'version_conflict', current };
-    const item = attentionItemSchema.parse({ ...current, status: input.status,
-      version: current.version + 1, updatedAt: now });
-    const changes = this.#db.prepare(`UPDATE attention_items SET status=?, version=?, updated_at=?
-      WHERE id=? AND version=?`).run(item.status, item.version, item.updatedAt, item.id, input.expectedVersion).changes;
-    if (changes !== 1) {
-      const latest = this.#attention(input.id);
-      return latest
-        ? { ok: false, code: 'version_conflict', current: latest }
-        : { ok: false, code: 'not_found', current: null };
-    }
-    return { ok: true, item };
-  }
-
-  /** Without a session the full ledger is returned; with one, that session's rows plus global rows. */
   listTombstones(sessionId?: string): RetractionTombstone[] {
     const rows = sessionId === undefined
       ? this.#db.prepare('SELECT * FROM retraction_tombstones ORDER BY retracted_at DESC, rowid DESC LIMIT 100').all()
@@ -423,49 +260,5 @@ export class CognitionRecords {
   deleteTombstones(topicFingerprint: string): number {
     return Number(this.#db.prepare('DELETE FROM retraction_tombstones WHERE topic_fingerprint=?').run(
       z.string().min(1).max(200).parse(topicFingerprint)).changes);
-  }
-
-  /** Highest live message rowid; detects a deleted tail so a stale watermark cannot skip new rows. */
-  maxMessageRowId(): number {
-    const row = this.#db.prepare('SELECT COALESCE(MAX(rowid),0) AS maxRowId FROM agent_messages').get();
-    return z.number().int().nonnegative().parse((row as { maxRowId?: unknown } | undefined)?.maxRowId);
-  }
-
-  /** True when the last processed message still exists; a missing tail means rowids were recycled. */
-  hasMessage(messageId: string): boolean {
-    return this.#db.prepare('SELECT 1 FROM agent_messages WHERE id=? LIMIT 1').get(
-      z.string().min(1).max(100).parse(messageId)) !== undefined;
-  }
-
-  getMeta<T>(key: string, schema: z.ZodType<T>): T | null {
-    const row = this.#db.prepare('SELECT value_json FROM cognition_meta WHERE key=?').get(
-      z.string().min(1).max(120).parse(key));
-    if (!row) return null;
-    try {
-      const parsed = schema.safeParse(JSON.parse(z.string().parse((row as { value_json: unknown }).value_json)));
-      return parsed.success ? parsed.data : null;
-    } catch {
-      return null;
-    }
-  }
-
-  setMeta(key: string, value: unknown, nowIso = new Date().toISOString()): void {
-    const now = z.iso.datetime().parse(nowIso);
-    this.#db.prepare(`INSERT INTO cognition_meta(key,value_json,updated_at) VALUES(?,?,?)
-      ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`).run(
-      z.string().min(1).max(120).parse(key), JSON.stringify(value), now,
-    );
-  }
-
-  /** Marks stale rows `expired` in place; original rows are never deleted. */
-  expireStaleItems(nowIso: string): { memories: number; attentions: number } {
-    const now = z.iso.datetime().parse(nowIso);
-    return runTransaction(this.#db, () => {
-      const memories = this.#db.prepare(`UPDATE memory_items SET status='expired', version=version+1, updated_at=?
-        WHERE status='active' AND expires_at IS NOT NULL AND expires_at <= ?`).run(now, now).changes;
-      const attentions = this.#db.prepare(`UPDATE attention_items SET status='expired', version=version+1, updated_at=?
-        WHERE status='active' AND due_at IS NOT NULL AND due_at <= ?`).run(now, now).changes;
-      return { memories: Number(memories), attentions: Number(attentions) };
-    });
   }
 }

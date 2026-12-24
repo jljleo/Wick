@@ -28,7 +28,7 @@ import { setCompanionHotkeyInputSchema,
   setCompanionDraftDirtyInputSchema, setAppPreferencesInputSchema,
   openMainWindowInputSchema, setCompanionStealthInputSchema, setCompanionMousePassthroughInputSchema,
   setCompanionHoverInputSchema, setCompanionSurfaceInputSchema,
-  companionDeliveryAckInputSchema, setCompanionFocusTaskInputSchema, companionOfferCollapseInputSchema } from './window-topology.ts';
+  companionDeliveryAckInputSchema, setCompanionFocusTaskInputSchema } from './window-topology.ts';
 import { IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcManifestEntry, IpcMethod } from './ipc-manifest.ts';
 import {
@@ -80,19 +80,10 @@ import type {
 import type { StartVoiceCaptureRequest } from './contract.ts';
 import { cognitionActionSchema } from '../core/cognition-contract.ts';
 import type {
-  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, DreamRunReport,
+  CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot,
 } from '../core/cognition-contract.ts';
 import { cognitionSettingsPatchSchema } from '../core/cognition-settings.ts';
 import type { CognitionSettings, CognitionSettingsPatch } from '../core/cognition-settings.ts';
-import {
-  muteScopeKindSchema, offerResponseActionSchema,
-} from '../core/proactivity-contract.ts';
-import type {
-  MuteScopeKind, OfferAction, OfferHostOutcome, OfferRecord, OfferResponseAction, ProactivityActiveState,
-  RespondToOfferResult,
-} from '../core/proactivity-contract.ts';
-import { proactivitySettingsPatchSchema } from '../core/proactivity-settings.ts';
-import type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 import {
   mcpImportJsonInputSchema,
   mcpServerInputSchema,
@@ -170,7 +161,7 @@ export type VoiceIpcPort = {
 export interface IpcActionDependencies {
   materials?: MaterialWindows;
   lead: Workbench;
-  companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface' | 'ackDelivery' | 'setFocusedTask' | 'collapseOffer'>;
+  companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface' | 'ackDelivery' | 'setFocusedTask'>;
   store: Store;
   agentRuntime: IpcAgentRuntime;
   browserBridge: BrowserBridgeServer;
@@ -193,10 +184,6 @@ export interface IpcActionDependencies {
   cognition?: CognitionIpcPort;
   externalSessions?: import('../codex/codex-coordinator.ts').CodexCoordinator;
   externalAgents?: ExternalAgents;
-  /** Host-built proactivity surface; absent only in minimal test compositions. */
-  proactivity?: ProactivityIpcPort;
-  /** Composite convergence hook: viewing/acking a task also withdraws offers bound to it. */
-  onTaskViewed?: (taskId: string) => void;
   /** Host-built MCP management surface; absent only in minimal test compositions. */
   mcp?: McpIpcPort;
   openExternal(url: string): Promise<void>;
@@ -217,35 +204,6 @@ export type CognitionIpcPort = {
   | Promise<{ snapshot: CognitionInspectionSnapshot; settings: CognitionSettings }>;
   apply(command: CognitionActionCommand): CognitionActionResult | Promise<CognitionActionResult>;
   updateSettings(patch: CognitionSettingsPatch): CognitionSettings | Promise<CognitionSettings>;
-  triggerDream(): DreamRunReport | Promise<DreamRunReport>;
-};
-
-/** Shared refine selection so the host's prefilled label matches the IPC routing outcome. */
-export function selectOfferRefineAction(
-  offer: Pick<OfferRecord, 'actions'>,
-  action: OfferResponseAction,
-): OfferAction | undefined {
-  const actionId = action.kind === 'refine' ? action.actionId ?? null : null;
-  return (actionId ? offer.actions.find(item => item.id === actionId) : undefined)
-    ?? offer.actions.find(item => item.kind !== 'open_workbench')
-    ?? offer.actions[0];
-}
-
-/** Host-owned proactivity surface; Offer accept routing stays inside `ipc-actions` via `Workbench`. */
-export type ProactivityIpcPort = {
-  state(): ProactivityActiveState;
-  updateSettings(patch: ProactivitySettingsPatch): Promise<ProactivitySettings>;
-  cancelCommitment(commitmentId: string): ProactivityActiveState;
-  respondOffer(offerId: string, action: OfferResponseAction): RespondToOfferResult;
-  /** Marks a refined Offer consumed after its edited instruction was sent; never dispatches again. */
-  consumeOffer(offerId: string): ProactivityActiveState;
-  createMute(input: {
-    scopeKind: MuteScopeKind;
-    scopeKey: string;
-    label: string;
-    durationHours?: number | null;
-  }): ProactivityActiveState;
-  revokeMute(muteId: string): ProactivityActiveState;
 };
 
 export function registerIpcActions(registerAction: RegisterIpcAction, dependencies: IpcActionDependencies) {
@@ -274,14 +232,6 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   const requireSkills = (): SkillRegistry => {
     if (!dependencies.skills) throw new UserError('技能能力暂不可用。', 503);
     return dependencies.skills;
-  };
-  const notifyTasksViewed = (taskIds: Iterable<string | null | undefined>) => {
-    const seen = new Set<string>();
-    for (const id of taskIds) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      dependencies.onTaskViewed?.(id);
-    }
   };
   // The bridge must expose the same three desktop channels the island banner and settings page use.
   const requireDesktop = (): DesktopOsPort => {
@@ -449,7 +399,6 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   }), input => lead.taskSubmission(input));
   register('pauseTask', taskInput, input => lead.pauseTask(input.taskId));
   register('cancelTask', taskInput, input => lead.cancelTask(input.taskId));
-  register('exitTask', taskInput, input => lead.exitTask(input.taskId));
   register('deleteTask', taskInput, input => dependencies.materials
     ? dependencies.materials.withTaskClosed(input.taskId, () => lead.deleteTask(input.taskId)) : lead.deleteTask(input.taskId));
   register('interveneTask', taskInput.extend({
@@ -518,12 +467,6 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
       dependencies.autoContext?.clearSummonTarget?.();
       void dependencies.autoContext?.noteSummonTarget?.();
     }
-    // Composite convergence: viewing/consuming a task also withdraws its bound active offer.
-    if (input.action === 'open_preview' || input.action === 'open_drawer') {
-      notifyTasksViewed([input.taskId, ...(input.clearUnreadTaskIds ?? [])]);
-    } else if (input.action !== 'show_item' && input.clearUnreadTaskIds?.length) {
-      notifyTasksViewed(input.clearUnreadTaskIds);
-    }
     return companion.handleSurface(input);
   });
   register('setCompanionHotkey', setCompanionHotkeyInputSchema, async input => {
@@ -535,15 +478,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   });
   register('setCompanionDraftDirty', setCompanionDraftDirtyInputSchema, input => companion.setDraftDirty(input.dirty));
   register('ackCompanionDelivery', companionDeliveryAckInputSchema, input => {
-    // Converge before ack so the returned CompanionWindowState already reflects both states.
-    notifyTasksViewed([input.taskId]);
     return companion.ackDelivery(input.taskId);
   });
   register('setCompanionFocusTask', setCompanionFocusTaskInputSchema, input => {
-    if (input.taskId) notifyTasksViewed([input.taskId]);
     companion.setFocusedTask(input.taskId);
   });
-  register('collapseCompanionOffer', companionOfferCollapseInputSchema, input => companion.collapseOffer(input.offerId));
   register('setAppPreferences', setAppPreferencesInputSchema, input => companion.setPreferences(input));
   register('openMainWindow', openMainWindowInputSchema.optional(), async input => {
     const stagedImageIds = input?.handoff?.stagedImageIds;
@@ -709,56 +648,12 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   });
   const requireCognition = (): CognitionIpcPort => {
     const cognition = dependencies.cognition;
-    if (!cognition) throw new UserError('个人认知尚未就绪。', 503);
+    if (!cognition) throw new UserError('个人偏好尚未就绪。', 503);
     return cognition;
   };
   register('cognitionInspect', empty, () => requireCognition().inspect());
   register('cognitionApplyAction', cognitionActionSchema, input => requireCognition().apply(input));
   register('cognitionUpdateSettings', cognitionSettingsPatchSchema, input => requireCognition().updateSettings(input));
-  register('cognitionTriggerDream', empty, () => requireCognition().triggerDream());
-  const requireProactivity = (): ProactivityIpcPort => {
-    const proactivity = dependencies.proactivity;
-    if (!proactivity) throw new UserError('主动提醒尚未就绪。', 503);
-    return proactivity;
-  };
-  const routeOfferOutcome = async (
-    result: Extract<RespondToOfferResult, { ok: true }>,
-    action: OfferResponseAction,
-  ): Promise<OfferHostOutcome> => {
-    if (result.action === 'accept') {
-      const intent = result.intent;
-      if (intent.kind === 'open_workbench') {
-        companion.openMainWindow({ view: 'workbench', taskId: intent.taskId });
-        return { kind: 'navigation', taskId: intent.taskId, offerId: intent.offerId, actionLabel: intent.actionLabel };
-      }
-      if (intent.kind === 'dispatch_home') {
-        const detail = await lead.sendHomeMessage({ text: intent.prompt });
-        const runId = detail.run.id;
-        if (!runId) throw new UserError('无法启动专属对话执行。', 503);
-        return {
-          kind: 'home_run', taskId: detail.home.id, runId,
-          offerId: intent.sourceOfferId, actionLabel: intent.actionLabel,
-        };
-      }
-      const taskId = intent.taskId;
-      if (!taskId) throw new UserError('该提醒缺少目标任务，无法执行。', 400);
-      // Normal Workbench path: every write/command/MCP approval red line stays in force.
-      const { runId } = lead.sendTaskMessage({ taskId, text: intent.prompt });
-      return {
-        kind: 'task_run', taskId, runId,
-        offerId: intent.sourceOfferId, actionLabel: intent.actionLabel,
-      };
-    }
-    if (result.action === 'refine') {
-      const selected = selectOfferRefineAction(result.offer, action);
-      const text = selected?.prompt?.trim() || result.offer.preview.trim() || result.offer.reason;
-      return {
-        kind: 'refine', offerId: result.offer.id, taskId: result.offer.taskId,
-        actionId: selected?.id ?? null, actionLabel: selected?.label ?? null, text,
-      };
-    }
-    return { kind: 'none' };
-  };
   register('externalAgentsGetState', empty, () => dependencies.externalAgents!.state());
   register('externalAgentsUpdateSettings', externalUpdateSchema, async input => {
     const state = await dependencies.externalAgents!.update(input);
@@ -774,42 +669,14 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
     input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));
   register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
-  const source = externalId.extend({ sourceDispatchId: z.uuid() });
-  register('externalSessionsContinue', z.union([
-    source.extend({ action: z.literal('verify_mobile') }).strict(),
-    source.extend({ action: z.literal('message'), text: z.string().max(20000).refine(text => !!text.trim()) }).strict(),
-  ]), input => dependencies.externalSessions!.continueSession(input));
+  register('externalSessionsContinue', externalId.extend({
+    sourceDispatchId: z.uuid(), action: z.literal('message'), text: z.string().max(20000).refine(text => !!text.trim()),
+  }).strict(), input => dependencies.externalSessions!.continueSession(input));
   register('externalSessionsRetry', externalId.extend({ dispatchId: z.uuid(), receiptState: z.enum(['unknown','failed']), withContext: z.literal(true).optional() }).strict(),
     input => dependencies.externalSessions!.retry(input));
   register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));
   register('externalSessionsSetFollow', externalId.extend({ followState: z.enum(['following', 'stopped']) }).strict(),
     input => dependencies.externalSessions!.setFollow(input.externalSessionId, input.followState));
-  register('proactivityState', empty, () => requireProactivity().state());
-  register('proactivityUpdateSettings', proactivitySettingsPatchSchema,
-    input => requireProactivity().updateSettings(input));
-  register('proactivityCancelCommitment', z.object({ commitmentId: z.uuid() }).strict(),
-    input => requireProactivity().cancelCommitment(input.commitmentId));
-  register('proactivityRespondOffer',
-    z.object({ offerId: z.uuid(), action: offerResponseActionSchema }).strict(),
-    async input => {
-      const result = requireProactivity().respondOffer(input.offerId, input.action);
-      if (!result.ok) {
-        const status = result.code === 'not_found' ? 404 : result.code === 'invalid_action' ? 400 : 409;
-        throw new UserError(result.message, status);
-      }
-      const outcome = await routeOfferOutcome(result, input.action);
-      return { snapshot: result.state, outcome };
-    });
-  register('proactivityConsumeOffer', z.object({ offerId: z.uuid() }).strict(),
-    input => requireProactivity().consumeOffer(input.offerId));
-  register('proactivityCreateMute', z.object({
-    scopeKind: muteScopeKindSchema,
-    scopeKey: z.string().trim().min(1).max(200),
-    label: z.string().trim().min(1).max(120),
-    durationHours: z.number().int().min(1).max(24 * 365).nullable().optional(),
-  }).strict(), input => requireProactivity().createMute(input));
-  register('proactivityRevokeMute', z.object({ muteId: z.uuid() }).strict(),
-    input => requireProactivity().revokeMute(input.muteId));
   const requireMcp = (): McpIpcPort => {
     const mcp = dependencies.mcp;
     if (!mcp) throw new UserError('MCP Server 管理尚未就绪。', 503);

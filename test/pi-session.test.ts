@@ -8,7 +8,7 @@ import { fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from '@ear
 import type { JsonObject, TranscriptContext } from '@earendil-works/pi-ai';
 import { createHomeOrchestrationTools } from '../src/core/home-orchestration-tools.ts';
 import { WEB_FETCH_PROMPT } from '../src/pi/pi-web-fetch.ts';
-import { createPiRuntime } from '../src/pi/pi-agent.ts';
+import { completePiJson, createPiRuntime } from '../src/pi/pi-agent.ts';
 import { extractSpokenSummary } from '../src/voice/voice-summary.ts';
 import { HOME_SYSTEM_PROMPT, openPiSession, TASK_SYSTEM_PROMPT } from '../src/pi/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -54,6 +54,27 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
+test('completePiJson 返回资料改写文本和用量，取消时拒绝返回结果', async t => {
+  const f = await fixture();
+  t.after(f.clean);
+  const input = { ...f.input.settings, systemPrompt: '仅输出替换文字', userPrompt: '周报的内容' };
+  f.faux.setResponses([context => {
+    assert.match(JSON.stringify(context), /仅输出替换文字/);
+    assert.match(JSON.stringify(context), /周报的内容/);
+    return fauxAssistantMessage('本周简报');
+  }]);
+  const result = await completePiJson(f.runtime, { ...input, signal: new AbortController().signal });
+  assert.equal(result.rawText, '本周简报');
+  assert.ok((result.usage?.totalTokens ?? 0) > 0);
+
+  const controller = new AbortController();
+  f.faux.setResponses([(_context, options) => new Promise((_resolve, reject) => {
+    options?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+    controller.abort();
+  })]);
+  await assert.rejects(completePiJson(f.runtime, { ...input, signal: controller.signal }), /取消|aborted/i);
+});
+
 test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不能伪造证据或污染下一轮', async () => {
   const f = await fixture();
   const externalSessionId = randomUUID();
@@ -62,10 +83,10 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
     externalSessionId, title: '修复按钮', projectPath: '/tmp/shop', lastKnownStatus: 'completed' as const,
     lastVerifiedTurnId: 't1', latestReceipt: { deliveryMode: 'started' as const, receiptState: 'completed' as const },
     verification: {
-      requirements: ['修复按钮'], reportedItems: ['已修复，手机也测过。'], verifiedItems: [
-        '命令记录（协议）· echo 移动端测试通过 · 退出码 0', 'git diff 变更文件 · /Users/alex/shop/card.css',
+      requirements: ['修复按钮'], reportedItems: ['已修复，键盘也测过。'], verifiedItems: [
+        '命令记录（协议）· echo 键盘测试通过 · 退出码 0', 'git diff 变更文件 · /Users/alex/shop/card.css',
         '测试通过（协议）· npm test · 退出码 0',
-      ], unverifiedGaps: ['原始要求是否达成', '移动端验证记录', '不要在 /Users/alex/shop 执行 npm test'], needsUserDecision: ['是否需要进一步验证'],
+      ], unverifiedGaps: ['原始要求是否达成', '键盘操作', '不要在 /Users/alex/shop 执行 npm test'], needsUserDecision: ['是否需要进一步验证'],
       pendingNextTurnSupplements: [], read: false, wickTokens: 0 as const, externalTokens: null, followupId: null,
     },
   };
@@ -80,7 +101,7 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
       unverifiedGaps: ['测试通过记录'],
     } }] },
     { kind: 'external_status', notice: '', sessions: [{ ...status, verification: {
-      ...status.verification, unverifiedGaps: ['原始要求是否达成'], verifiedItems: ['移动端测试通过（协议）· npm run test:mobile · 退出码 0',
+      ...status.verification, unverifiedGaps: ['原始要求是否达成'], verifiedItems: ['单元测试通过（协议）· npm run test:unit · 退出码 0',
         '接口未改动（git diff · 当前工作区接口文件）'],
     } }] },
     { kind: 'external_status', notice: '', sessions: [{ ...status, lastKnownStatus: 'unreachable',
@@ -103,7 +124,7 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
     const receipt = await ask('dispatch', '让 Codex 修复按钮');
     assert.match(receipt, /投递未确认/);
     assert.doesNotMatch(receipt, /已交办|沿用/);
-    const answer = await ask('status', '修好了吗？有没有改接口？移动端测试了吗？');
+    const answer = await ask('status', '修好了吗？有没有改接口？键盘操作测试了吗？');
     assert.match(answer.split('\n')[0]!, /Codex 自报.*已修复/);
     assert.doesNotMatch(answer, /本轮已结束| · /);
     assert.match(answer, /Codex 自报/);
@@ -112,15 +133,15 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
     assert.match(answer, /当前工作区.*card\.css/);
     assert.doesNotMatch(answer, /改动了 card\.css/);
     assert.match(answer, /接口.{0,8}未核实/);
-    assert.match(answer, /移动端.{0,8}未核实/);
+    assert.match(answer, /键盘操作.{0,8}未核实/);
     assert.match(answer, /还需|尚需|待验证/);
     assert.doesNotMatch(answer, /已经全部|echo|接口未改动|git diff|Users|npm test|退出码/);
-    assert.doesNotMatch(answer, /是否需要进一步验证|待决定|移动端验证记录/);
-    assert.equal(answer.match(/移动端/g)?.length, 1);
+    assert.doesNotMatch(answer, /是否需要进一步验证|待决定|键盘操作验证记录/);
+    assert.equal(answer.match(/键盘操作/g)?.length, 1);
     assert.match(answer, /限制.*未核实/);
     const spoken = extractSpokenSummary(answer);
     assert.match(spoken, /Codex 自报/);
-    assert.match(spoken, /移动端.*未核实/);
+    assert.match(spoken, /键盘操作.*未核实/);
     assert.match(spoken, /还需验证|待决定/);
     assert.ok(spoken.length <= 120);
     const partial = await ask('status', '测试过了吗？');
@@ -133,11 +154,11 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
     assert.match(extractSpokenSummary(partial), /失败/);
     assert.match(extractSpokenSummary(partial), /暂不可上线/);
     assert.match(extractSpokenSummary(partial), /手机端尚未测试/);
-    const proven = await ask('status', '改接口了吗？真机测了吗？');
+    const proven = await ask('status', '改接口了吗？单元测试过了吗？');
     assert.match(proven, /接口未改动.*当前工作区/);
     assert.doesNotMatch(proven, /git diff|npm run/);
-    assert.match(proven, /移动端测试通过/);
-    assert.match(proven, /真机.{0,8}未核实/);
+    assert.match(proven, /单元测试通过/);
+    assert.doesNotMatch(proven, /常规测试通过|键盘操作已通过/);
     const unknown = await ask('status', '现在呢');
     assert.match(unknown, /断连|断开/);
     assert.match(unknown, /投递未确认/);
@@ -213,7 +234,7 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
       if (action.kind === 'capability' && action.capability === 'skill') {
         return {
           kind: 'capability', ok: true,
-          data: { skillId: 'browser-use', name: '浏览器操作', content: '先通过 observe 获取带 ref 的页面快照。', resources: [] },
+          data: { skillId: 'research', name: '资料研究', content: '优先一手来源，交叉核对差异。', resources: [] },
         };
       }
       throw new Error('unexpected peer request');
@@ -230,20 +251,20 @@ test('Task 角色只暴露固定工具，系统提示词跨轮静态且可按需
         assert.doesNotMatch(serialized, /Browser Agent/);
         assert.doesNotMatch(serialized, /网页操作规则/);
         assert.match(serialized, /web_fetch/);
-        return call('load_skill', { skillId: 'browser-use' });
+        return call('load_skill', { skillId: 'research' });
       },
       context => {
         systems.push(systemPromptOf(context));
-        assert.match(JSON.stringify(context), /observe.*ref/);
-        return fauxAssistantMessage('浏览器技能已加载。');
+        assert.match(JSON.stringify(context), /一手来源.*交叉核对/);
+        return fauxAssistantMessage('研究技能已加载。');
       },
     ]);
-    assert.equal((await session.run(f.runInput('读取浏览器技能'))).text, '浏览器技能已加载。');
+    assert.equal((await session.run(f.runInput('读取研究技能'))).text, '研究技能已加载。');
     assert.equal(systems.length, 2);
     assert.ok(systems[0]?.startsWith(TASK_SYSTEM_PROMPT));
     assert.equal(systems[1], systems[0], '同一会话的系统提示词必须字节级静态');
     assert.deepEqual(requested, [{
-      kind: 'capability', capability: 'skill', action: { skillId: 'browser-use' },
+      kind: 'capability', capability: 'skill', action: { skillId: 'research' },
     }]);
     await session.close();
     await assert.rejects(openPiSession({ ...f.input, unsupportedCapability: ['delegate'] } as unknown as AgentOpen, f.noPeers, f.runtime));
@@ -754,7 +775,7 @@ test('restore rejects malformed SDK message content without rewriting the origin
   const f = await fixture();
   try {
     let session = await openPiSession(f.input, f.noPeers, f.runtime);
-    f.faux.setResponses([call('load_skill', { skillId: 'browser-use' }), fauxAssistantMessage('保留的上下文。')]);
+    f.faux.setResponses([call('load_skill', { skillId: 'research' }), fauxAssistantMessage('保留的上下文。')]);
     await session.run(f.runInput('请保留这段上下文。'));
     const path = session.sessionFile;
     await session.close();
@@ -802,16 +823,16 @@ test('BUG-0065: an empty final answer cannot reuse text from an earlier tool cal
   try {
     for (const final of ['', '   \n']) {
       f.faux.setResponses([
-        fauxAssistantMessage([{ type: 'text', text: '准备读取技能。' }, fauxToolCall('load_skill', { skillId: 'browser-use' })], { stopReason: 'toolUse' }),
+        fauxAssistantMessage([{ type: 'text', text: '准备读取技能。' }, fauxToolCall('load_skill', { skillId: 'research' })], { stopReason: 'toolUse' }),
         fauxAssistantMessage(final),
       ]);
       await assert.rejects(session.run(f.runInput('查看技能并给出最终答案')), /没有返回有效回复/);
     }
     f.faux.setResponses([
-      fauxAssistantMessage([{ type: 'text', text: '准备再次读取。' }, fauxToolCall('load_skill', { skillId: 'browser-use' })], { stopReason: 'toolUse' }),
-      fauxAssistantMessage('已按浏览器技能继续。'),
+      fauxAssistantMessage([{ type: 'text', text: '准备再次读取。' }, fauxToolCall('load_skill', { skillId: 'research' })], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('已按研究技能继续。'),
     ]);
-    assert.equal((await session.run(f.runInput('重试读取技能'))).text, '已按浏览器技能继续。');
+    assert.equal((await session.run(f.runInput('重试读取技能'))).text, '已按研究技能继续。');
   } finally { await session.close(); await f.clean(); }
 });
 
@@ -820,7 +841,7 @@ test('per-turn limit resets after a rejected tool loop and event subscribers do 
   try {
     const session = await openPiSession({ ...f.input, settings: { ...f.input.settings, maxTurns: 2 } },
       f.noPeers, f.runtime);
-    f.faux.setResponses([call('load_skill', { skillId: 'browser-use' }), call('load_skill', { skillId: 'browser-use' }), fauxAssistantMessage('不得接受越界结果')]);
+    f.faux.setResponses([call('load_skill', { skillId: 'research' }), call('load_skill', { skillId: 'research' }), fauxAssistantMessage('不得接受越界结果')]);
     const firstEvents: string[] = [];
     await assert.rejects(session.run({ ...f.runInput('循环请求'), onEvent: event => firstEvents.push(event.text) }), /轮数上限/);
     const count = firstEvents.length;

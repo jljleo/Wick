@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { Store } from '../src/storage/store.ts';
-import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+import { createHostHarness, waitUntil } from './host-harness.ts';
 
 const enabled = { codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } };
 const request = () => ({ dispatchId: randomUUID(), homeRunId: randomUUID(), userRawText: '不要修改接口' });
@@ -16,7 +16,7 @@ async function fixture() {
   const state = { desktop: true, desktopFailed: false, denied: false, steer: 'ok', closed: 0,
     cwd: undefined as string | undefined, rejectNext: false, completedHistory: false,
     lostId: '', nativeStatus: 'inProgress' };
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: state.desktop }; },
     connect(listener: typeof event) {
       event = listener;

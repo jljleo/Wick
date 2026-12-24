@@ -150,7 +150,6 @@ export function TaskDetail({
   };
 
   const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
-  const canExit = participant && !['exited', 'failed', 'interrupted'].includes(participant.status);
   const statusMeta = getTaskStatusMeta(task);
   const activeRunId = detail?.runs?.findLast(run => run.status === 'running')?.id
     ?? (detail?.task.latestRun?.status === 'running' ? detail.task.latestRun.id : undefined);
@@ -275,18 +274,6 @@ export function TaskDetail({
                   <Archive size={12} aria-hidden="true" />
                   <span>{task.archivedAt ? '恢复' : '归档'}</span>
                 </PopoverMenuItem>
-                {canExit && (
-                  <PopoverMenuItem
-                    disabled={working}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      void run(() => getDesktopApi().exitTask({ taskId: task.id }));
-                    }}
-                  >
-                    <Stop size={12} aria-hidden="true" />
-                    <span>释放后台会话</span>
-                  </PopoverMenuItem>
-                )}
                 <PopoverMenuItem
                   tone="danger"
                   disabled={working}

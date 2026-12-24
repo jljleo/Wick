@@ -26,7 +26,7 @@ export const usageOwnerSnapshotSchema = z.object({
 }).strict();
 export type UsageOwnerSnapshot = z.infer<typeof usageOwnerSnapshotSchema>;
 
-export const BUILTIN_SKILL_IDS = ['browser-use', 'research', 'review', 'planning'] as const;
+export const BUILTIN_SKILL_IDS = ['research', 'review'] as const;
 /** Skill identifiers are dynamic once Stage B discovers SKILL.md directories; built-ins stay protected. */
 export const skillIdSchema = z.string().trim().min(1).max(100);
 export type SkillId = z.infer<typeof skillIdSchema>;
@@ -44,7 +44,7 @@ export const DESKTOP_TOOL_IDS = [
 ] as const;
 export const HOME_AGENT_TOOL_IDS = [
   WEB_FETCH_TOOL_ID, COGNITION_TOOL_ID, ...BROWSER_TOOL_IDS, ...DESKTOP_TOOL_IDS, ...LOCAL_FILE_READ_TOOL_IDS,
-  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task', 'manage_commitment',
+  'dispatch_tasks', 'continue_task', 'list_tasks', 'inspect_task',
   'submit_plan', 'request_user_input',
 ] as const;
 export const TASK_AGENT_TOOL_IDS = [
@@ -78,10 +78,10 @@ export const browserAgentSnapshotSchema = z.object({
   skillIds: z.array(skillIdSchema).max(128),
 }).strict().transform(value => {
   // Strict write, loose read: legacy Browser Agent snapshots always normalize to the fixed set.
-  // Wick snapshots keep their dynamic ids (including `mcp__<server>__<tool>`) untouched.
+  // Only remove the retired Home tool. Keep dynamic IDs, including MCP tools.
   const toolIds = value.name === BROWSER_AGENT_NAME
     ? [...BROWSER_AGENT_TOOL_IDS] as ToolId[]
-    : value.toolIds;
+    : value.toolIds.filter(id => id !== 'manage_commitment');
   return { ...value, toolIds };
 });
 
@@ -131,7 +131,7 @@ const artifactSummarySchema = z.object({
   artifacts: z.array(taskArtifactRefSchema).max(TASK_OUTCOME_MAX_ARTIFACTS),
 }).strict();
 const runStatusSchema = z.enum(['running', 'succeeded', 'failed', 'cancelled', 'interrupted']);
-/** Read-only answer to "what happened in this Task?"; shared by Home and ProactivityModule. */
+/** Read-only answer to "what happened in this Task?". */
 export const taskOutcomeSnapshotSchema = z.object({
   taskId: z.uuid(),
   title: z.string().min(1).max(160),

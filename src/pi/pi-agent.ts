@@ -307,7 +307,7 @@ export async function probePiModel(
 }
 
 /**
- * One-shot structured inference for the background Dreamer. It never touches a conversation
+ * One-shot structured inference for material briefs. It never touches a conversation
  * session file: the control worker calls it directly and reports usage back to the host.
  */
 export async function completePiJson(
@@ -339,7 +339,7 @@ export async function completePiJson(
     .map(block => block.text)
     .join('')
     .trim();
-  if (!rawText) throw new UserError('模型没有返回认知整理结果。', 400);
+  if (!rawText) throw new UserError('模型没有返回简报结果。', 400);
   return {
     rawText: rawText.slice(0, 64000),
     usage: {

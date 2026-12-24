@@ -424,8 +424,17 @@ test('活跃任务重命名后 usage().byTask 展示最新标题，已删除与�
     f.store.workspace.recordUsage(deleted.session.id, null, entry('e-deleted-1', 15));
     f.store.workspace.deleteTask(deleted.task.id);
 
-    f.store.workspace.recordCognitiveUsage(entry('e-dreamer', 5));
-    f.store.workspace.recordProactiveUsage(entry('e-proactivity', 7));
+    // Older installations still have background usage, even though no new rows are billed.
+    const db = new DatabaseSync(f.path);
+    try {
+      const insert = db.prepare('INSERT INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)');
+      for (const [id, label, agent, value] of [
+        ['cognition:dreamer', 'Wick 认知整理', 'Dreamer', entry('e-dreamer', 5)],
+        ['proactivity:gate', 'Wick 主动提醒', 'Proactivity', entry('e-proactivity', 7)],
+      ] as const) {
+        insert.run(id, value.entryId, id, label, agent, null, value.timestamp, value.provider, value.model, JSON.stringify(value));
+      }
+    } finally { db.close(); }
 
     const usage = f.store.workspace.usage();
     const activeRow = usage.byTask.find(item => item.taskId === active.task.id);

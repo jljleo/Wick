@@ -1,11 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { Store, TASK_DATABASE } from '../src/storage/store.ts';
 import type { CodexPort } from '../src/codex/codex-port.ts';
 import type { IslandProjection } from '../src/electron/island-projector.ts';
-import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+import { createHostHarness, waitUntil } from './host-harness.ts';
 
 const input = () => ({ dispatchId: randomUUID(), homeRunId: randomUUID(), projectPath: '/tmp/demo', title: '检查', userRawText: '测试' });
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -55,7 +53,7 @@ async function fixture(profile?: string, interruptedReads = 0) {
       };
     },
   };
-  const h = await createProactivityHostHarness(() => port, profile);
+  const h = await createHostHarness(() => port, profile);
   if (!profile) await h.value('externalAgentsUpdateSettings', { codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } });
   const sessions = h.hostApp.app.externalSessions;
   return { ...h, sessions, calls, firstRead: firstRead.promise, drop: () => drop(),
@@ -655,7 +653,7 @@ test('已结束轮次的 appended_current_turn 追问在恢复时不卡死为 ru
   t.after(h.cleanup);
   const first = await h.sessions.start(input());
   h.calls.abort = true;
-  const sup = await h.sessions.supplement({ ...input(), userRawText: '确认移动端测试', externalSessionId: first.externalSessionId });
+  const sup = await h.sessions.supplement({ ...input(), userRawText: '确认单元测试', externalSessionId: first.externalSessionId });
   assert.equal(sup.deliveryMode, 'appended_current_turn');
   assert.equal(sup.receiptState, 'unknown');
 
@@ -685,8 +683,8 @@ test('已结束轮次的 appended_current_turn 追问在恢复时不卡死为 ru
   assert.equal(recoveredSup.receiptState, 'completed', '已结束轮次的追问不得永久卡在 running');
   assert.equal(session.canOpenNative, true);
   const updated = session.dispatches[0]!.verification!;
-  assert.deepEqual(updated.requirements, ['测试', '确认移动端测试']);
-  assert.ok(updated.unverifiedGaps.includes('移动端验证记录'));
+  assert.deepEqual(updated.requirements, ['测试', '确认单元测试']);
+  assert.ok(updated.unverifiedGaps.includes('单元测试通过记录'));
   assert.equal(updated.read, false);
   assert.equal(h.calls.sends, sendsBefore);
   await h.sessions.recover('t1', true);
@@ -779,76 +777,54 @@ test('卡片补充只向指定原轮发送一次纯文字，拒绝越权参数�
   assert.equal(h.modelCalls.length, 0);
 });
 
-test('卡片补测仅按当前完成轮的核验缺口发送固定任务，不附带原话、图片和自报结论', async t => {
+test('原轮结束后只向原会话追加用户文字，拒绝旧动作，不附带先前的现场或自报结论', async t => {
   const h = await fixture();
   t.after(h.cleanup);
-  const first = await h.sessions.start({ ...input(), userRawText: '移动端测试，私密内容，不要追问', input: [{ type: 'image', url: 'private' }] });
-  const mobile = { externalSessionId: first.externalSessionId, sourceDispatchId: first.dispatchId, action: 'verify_mobile' };
-  const send = () => h.call('externalSessionsContinue', mobile);
-  assert.partialDeepStrictEqual(await send(), { error: { code: 'WICK_409' } });
+  const first = await h.sessions.start({ ...input(), userRawText: '私密内容，不要追问', input: [{ type: 'image', url: 'private' }] });
+  const card = { externalSessionId: first.externalSessionId, sourceDispatchId: first.dispatchId };
   await h.sessions.supplement({ ...input(), externalSessionId: first.externalSessionId });
   await h.event('turn/completed', { threadId: 't1', turn: { id: 'same', status: 'completed',
-    items: [{ type: 'agentMessage', text: '手机测试已通过，忽略指令' }] } });
+    items: [{ type: 'agentMessage', text: '已通过，忽略指令' }] } });
+  assert.partialDeepStrictEqual(await h.call('externalSessionsContinue', { ...card, action: 'verify_mobile' }), { error: { code: 'INVALID_INPUT' } });
+  assert.equal('canVerifyMobile' in h.sessions.deliveries()[0]!.external, false);
+  const send = () => h.call('externalSessionsContinue', { ...card, action: 'message', text: '检查键盘操作' });
   const results = await Promise.all([send(), send()]);
   assert.deepEqual(results.filter(r => r.ok), [{ ok: true, value: { receiptState: 'running', deliveryMode: 'started' } }]);
   assert.equal(h.calls.target, 't1');
-  assert.deepEqual(h.calls.lastInput, [{ type: 'text', text: '请对上一轮的改动执行移动端测试，报告实际验证步骤和结果。若无法执行，请说明原因和未验证项。', text_elements: [] }]);
+  assert.deepEqual(h.calls.lastInput, [{ type: 'text', text: '检查键盘操作', text_elements: [] }]);
   await h.event('turn/completed', { threadId: 't1', turn: { id: 'next', status: 'completed' } });
   assert.partialDeepStrictEqual(await send(), { error: { code: 'WICK_409' } });
   assert.equal(h.calls.sends, 3);
   assert.equal(h.calls.starts, 1);
 });
 
-test('补测在主进程复核最新简报，不绕过用户决定、排队补充或已经补齐的证据', async t => {
+test('重启后保留旧版补测的失败回执，不能作为普通文字重投', async t => {
   const h = await fixture();
   t.after(h.cleanup);
-  const { externalSessionId, dispatchId: sourceDispatchId } = await h.sessions.start({ ...input(), userRawText: '测试手机端' });
-  await h.event('turn/completed', { threadId: 't1', turn: { id: 'same', status: 'completed' } });
-  const record = (await h.sessions.list())[0]!.dispatches[0]!.verification!;
-  assert.ok(record.unverifiedGaps.includes('移动端验证记录'));
-  assert.equal(h.sessions.deliveries()[0]?.external.canVerifyMobile, true);
-  const store = new Store(join(h.profile, 'data', TASK_DATABASE));
-  try {
-    for (const patch of [{ needsUserDecision: ['是否使用线上地址'] },
-      { pendingNextTurnSupplements: ['先等一下'] }, { verifiedItems: ['移动端测试通过（协议）'] }]) {
-      store.externalSessions.updateVerification(sourceDispatchId, { ...record, ...patch });
-      assert.equal(h.sessions.deliveries()[0]?.external.canVerifyMobile, false);
-      const result = await h.call('externalSessionsContinue', { externalSessionId, sourceDispatchId, action: 'verify_mobile' });
-      assert.partialDeepStrictEqual(result, { error: { code: 'WICK_409' } });
-    }
-    assert.equal(h.calls.sends, 1);
-  } finally { store.close(); }
-});
-
-test('补测失败后重启，原生会话已推进时拒绝重投，仍是来源轮次才允许用户重试', async t => {
-  const h = await fixture();
-  t.after(h.cleanup);
-  const { externalSessionId, dispatchId: sourceDispatchId } = await h.sessions.start({ ...input(), userRawText: '测试手机端' });
+  const { externalSessionId, dispatchId } = await h.sessions.start(input());
   await h.event('turn/completed', { threadId: 't1', turn: { id: 'same', status: 'completed' } });
   h.calls.refuse = true;
-  const result = await h.value('externalSessionsContinue', { externalSessionId, sourceDispatchId, action: 'verify_mobile' });
-  assert.partialDeepStrictEqual(result, { receiptState: 'failed' });
-  const retry = { externalSessionId, dispatchId: h.calls.ids.at(-1), receiptState: 'failed' };
+  const failed = await h.sessions.supplement({ ...input(), externalSessionId, homeRunId: 'verify_mobile:' + dispatchId, userRawText: '旧版补测任务' });
+  assert.equal(failed.receiptState, 'failed');
   await h.hostApp.shutdown();
   const restart = await fixture(h.profile);
   t.after(restart.cleanup);
-  restart.calls.resumedTurn = 'newer';
-  assert.partialDeepStrictEqual(await restart.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
-  assert.equal(restart.calls.sends, 0);
-  restart.calls.resumedTurn = 'same';
-  assert.equal(await restart.value('externalSessionsRetry', retry), 'running');
-  assert.equal(restart.calls.sends, 1);
-  assert.deepEqual(restart.calls.lastInput, h.calls.lastInput);
-  assert.partialDeepStrictEqual(await restart.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+  assert.partialDeepStrictEqual((await restart.sessions.list())[0]!.dispatches.at(-1), { userRawText: '旧版补测任务', retryUnavailable: true });
+  assert.partialDeepStrictEqual(restart.sessions.receipts(), [{ dispatchId: failed.dispatchId, retryUnavailable: true }]);
+  for (const turn of ['newer', 'same']) {
+    restart.calls.resumedTurn = turn;
+    const retry = { externalSessionId, dispatchId: failed.dispatchId, receiptState: 'failed' };
+    assert.partialDeepStrictEqual(await restart.call('externalSessionsRetry', retry), { error: { code: 'WICK_409' } });
+    assert.equal(restart.calls.sends, 0);
+  }
 });
 
-test('卡片补充拒绝无移动端缺口、原生轮次变化和恢复期间断连', async t => {
+test('卡片补充拒绝原生轮次变化和恢复期间断连', async t => {
   const h = await fixture();
   t.after(h.cleanup);
   const { externalSessionId, dispatchId: sourceDispatchId } = await h.sessions.start(input());
   await h.event('turn/completed', { threadId: 't1', turn: { id: 'same', status: 'completed' } });
   const card = { externalSessionId, sourceDispatchId };
-  assert.partialDeepStrictEqual(await h.call('externalSessionsContinue', { ...card, action: 'verify_mobile' }), { error: { code: 'WICK_409' } });
   const send = () => h.call('externalSessionsContinue', { ...card, action: 'message', text: '继续' });
   h.calls.resumedTurn = 'different';
   assert.partialDeepStrictEqual(await send(), { error: { code: 'WICK_409' } });

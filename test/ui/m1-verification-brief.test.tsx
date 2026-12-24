@@ -17,7 +17,7 @@ test.each([true, false])('双窗按证据分层，按轮确认和打开原会话
     taskId: 'receipt', title: 'Codex 17 · 登录', summary: '核对结果',
     external: { canOpenNative:true, externalSessionId: 'session', turnId: 'turn', verification: {
       reportedItems: verified ? ['未改接口。访客登录失败，暂不可上线。\n\n**根因**为样式错误', '补查无记录'] : ['未改接口'],
-      verifiedItems: verified ? ['命令记录（协议）· pwd · 退出码 0', '测试通过（协议）· npm test · 退出码 0'] : [], unverifiedGaps: ['移动端验证记录'],
+      verifiedItems: verified ? ['命令记录（协议）· pwd · 退出码 0', '测试通过（协议）· npm test · 退出码 0'] : [], unverifiedGaps: ['键盘操作'],
       pendingNextTurnSupplements: ['不能改样式'], needsUserDecision: ['是否继续'], requirements: ['修复登录'],
       read: false, wickTokens: 0 as const, externalTokens: null, followupId: null,
     } } };
@@ -34,7 +34,7 @@ test.each([true, false])('双窗按证据分层，按轮确认和打开原会话
     expect(report.closest('details')).not.toHaveAttribute('open');
     expect(view.getByText(/未改接口.*自报/)).toBeVisible();
     if (verified) expect(view.getByText(/暂不可上线/)).toBeVisible();
-    expect(view.getByText(/未核实.*移动端/)).toBeVisible();
+    expect(view.getByText(/未核实.*键盘操作/)).toBeVisible();
     expect(view.getByText(/下一轮/)).toBeVisible();
     expect(view.getByText(/待决定.*是否继续/)).toBeVisible();
     expect(view.queryByText(/命令记录|退出码/)).toBeNull();

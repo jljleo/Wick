@@ -101,6 +101,15 @@ test('外部回执区分本轮与排队，终端受阻可复制，停止跟进�
   } finally { vi.unstubAllGlobals(); uninstall(); }
 });
 
+test('旧版任务仍可查看失败回执和原话，不提供无效的重新投递', () => {
+  render(<ExternalReceiptCard session={{ externalSessionId: 's', title: '检查', followState: 'following', lastKnownStatus: 'idle' }}
+    receipt={{ dispatchId: 'd', deliveryMode: 'started', receiptState: 'failed', retryUnavailable: true, userRawText: '旧版补测任务' }} />);
+  expect(screen.getByRole('status')).toHaveTextContent('投递失败');
+  expect(screen.queryByRole('button', { name: '重新投递' })).toBeNull();
+  fireEvent.click(screen.getByText('交办详情'));
+  expect(screen.getByText('旧版补测任务')).toBeVisible();
+});
+
 test('未确认回执需先提示重复风险，取消不发送，确认后只传回执标识', async () => {
   const fake = new FakeWickBridge();
   const uninstall = fake.installAsWindowGlobal();
@@ -156,7 +165,7 @@ test('已读回执只显示可核对的结论与风险，报告、原话、项�
     },
   }} />);
   for (const line of screen.queryAllByText(/npm |projects|Login.tsx|git diff|协议|\*\*|##|退出码/)) expect(line).not.toBeVisible();
-  for (const line of [/测试通过$/, /有步骤执行失败/, /未核实.*移动端/, /下一轮/, /登录已修复.*自报/]) {
+  for (const line of [/测试通过$/, /有步骤执行失败/, /未核实.*移动端验证记录/, /下一轮/, /登录已修复.*自报/]) {
     expect(screen.getByText(line)).toBeVisible();
   }
   expect(screen.queryByText(/命令失败|是否需要进一步验证/)).toBeNull();

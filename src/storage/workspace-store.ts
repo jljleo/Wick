@@ -198,30 +198,6 @@ export class WorkspaceRecords {
     );
   }
 
-  /**
-   * Background cognition has no task session row; it still bills the shared usage ledger under a
-   * dedicated, visibly synthetic owner so data/pi/* and task accounting stay untouched.
-   */
-  recordCognitiveUsage(entry: UsageEntry): void {
-    const value = usageEntrySchema.parse(entry);
-    this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
-      'cognition:dreamer', value.entryId, 'cognition:dreamer', 'Wick 认知整理', 'Dreamer', null,
-      new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
-    );
-  }
-
-  /**
-   * Proactivity gate calls bill the same ledger under their own synthetic owner. `byTask.available`
-   * is false because the synthetic task id has no `workspace_tasks` row (LEFT JOIN semantics).
-   */
-  recordProactiveUsage(entry: UsageEntry): void {
-    const value = usageEntrySchema.parse(entry);
-    this.#db.prepare('INSERT OR IGNORE INTO usage_records VALUES(?,?,?,?,?,?,?,?,?,?)').run(
-      'proactivity:gate', value.entryId, 'proactivity:gate', 'Wick 主动提醒', 'Proactivity', null,
-      new Date(value.timestamp).toISOString(), value.provider, value.model, JSON.stringify(value),
-    );
-  }
-
   usage(filter: UsageFilter = {}): UsageSummary {
     const parsed = usageFilterSchema.parse(filter), where: string[] = [], args: string[] = [];
     for (const [key, column] of [['taskId', 'task_id'], ['provider', 'provider'], ['model', 'model']] as const) {

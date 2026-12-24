@@ -15,7 +15,6 @@ export function gapLabel(item: string): string {
   switch (item) {
     case '原始要求是否达成': return '实际效果';
     case '接口是否保持不变': return item;
-    case '移动端验证记录': return '移动端';
     case '桌面端验证记录': return '桌面端';
     case '单元测试通过记录': return '单元测试结果';
     case '测试通过记录': return '常规测试结果';

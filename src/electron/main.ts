@@ -9,7 +9,6 @@ import {
   nativeImage,
   nativeTheme,
   net,
-  powerMonitor,
   protocol,
   safeStorage,
   screen as electronScreen,
@@ -221,13 +220,6 @@ const os: HostOs = {
     getAllDisplays: () => electronScreen.getAllDisplays(),
   },
   screen: screenPort,
-  powerMonitor: {
-    getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
-    getSystemIdleState: threshold => powerMonitor.getSystemIdleState(threshold),
-    isOnBatteryPower: () => powerMonitor.isOnBatteryPower(),
-    on: (event, listener) => { powerMonitor.on(event as never, listener); },
-    removeListener: (event, listener) => { powerMonitor.removeListener(event as never, listener); },
-  },
   fetchFn: (url, init) => net.fetch(url, init),
   voicePermission: {
     requestMicrophonePermission: () => voicePermissions.requestMicrophonePermission(),

@@ -167,7 +167,7 @@ test('H01-4 Home 的 list_tasks 附带结论摘要与产物数量，并始终过
   }
 });
 
-test('H01-5 inspect_task 只读返回最新 Run、待处理原因、产物与空守约/提醒槽位', async () => {
+test('H01-5 inspect_task 只读返回最新 Run、待处理原因、产物', async () => {
   const captured: PeerResult[] = [];
   const runtime = new FakeRuntime(async (turn, agent) => {
     if (agent.role === 'home') {
@@ -214,8 +214,7 @@ test('H01-5 inspect_task 只读返回最新 Run、待处理原因、产物与空
       ['screenshot', '差异截图', 'screens/diff.png'],
       ['file', 'diff.md', 'out/diff.md'],
     ]);
-    assert.deepEqual(result.commitments, []);
-    assert.deepEqual(result.offers, []);
+    assert.deepEqual(Object.keys(result).sort(), ['kind', 'task']);
   } finally {
     await f.close();
   }

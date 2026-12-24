@@ -137,7 +137,7 @@ propTest(
         },
       });
       assert.equal(projection.pendingCount,
-        projection.groupedQueue.approvals.length + projection.groupedQueue.deliveries.length + projection.groupedQueue.offers.length);
+        projection.groupedQueue.approvals.length + projection.groupedQueue.deliveries.length);
       assert.equal(projection.overflowCount, Math.max(0, projection.pendingCount - (projection.focusCard ? 1 : 0)));
       for (const delivery of projection.groupedQueue.deliveries) {
         assert.notEqual(delivery.taskId, homeTaskId);

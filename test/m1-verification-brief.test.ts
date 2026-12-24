@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { IslandProjection } from '../src/electron/island-projector.ts';
-import { createProactivityHostHarness, waitUntil } from './proactivity-host-harness.ts';
+import { createHostHarness, waitUntil } from './host-harness.ts';
 
 async function fixture(profile?: string, diff = true, dropOnFork = false) {
   let emit!: (event: unknown) => void;
@@ -20,7 +20,7 @@ async function fixture(profile?: string, diff = true, dropOnFork = false) {
   const questions: Record<string, unknown>[] = [];
   const paths: string[] = [];
   let n = profile ? 1 : 0;
-  const h = await createProactivityHostHarness(() => ({
+  const h = await createHostHarness(() => ({
     async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: true }; },
     async inspectProjectReadOnly(path: string) {
       paths.push(path);
@@ -101,29 +101,44 @@ test('最后一次测试、后续变更和协议重播决定证据是否有效�
 test('专项测试只证明各自范围，不能覆盖常规测试、失败命令或用户尚未验收的功能', async () => {
   const mobile = command('npm run test:mobile');
   const unit = command('npm run test:unit');
-  const specific = await verify(['确认移动端测试，确认单元测试'], [mobile, unit]);
+  const specific = await verify(['确认单元测试'], [unit]);
   assert.deepEqual(specific.unverifiedGaps, []);
   assert.match(specific.verifiedItems.join(), /单元测试通过/);
   for (const only of [unit, mobile]) {
     assert.match((await verify(['确认测试'], [only])).unverifiedGaps.join(), /测试通过记录/);
   }
-  assert.match((await verify(['确认移动端测试'], [mobile, command('npm run test:mobile', 1)])).unverifiedGaps.join(), /移动端验证/);
+  assert.match((await verify(['确认单元测试'], [unit, command('npm run test:unit', 1)])).unverifiedGaps.join(), /单元测试通过记录/);
+  const custom = await verify(['确认移动端测试'], [mobile, command('npm test')]);
+  assert.deepEqual(custom.unverifiedGaps, ['原始要求是否达成']);
+  assert.match(custom.verifiedItems[0]!, /^命令记录.*test:mobile/);
   assert.match((await verify(['修好登录按钮并确认测试'], [command('npm test')])).unverifiedGaps.join(), /原始要求/);
 });
 
+test('回复说明常规测试的范围，旧版专项记录不升级为效果证明', async () => {
+  const verification = await verify(['确认登录效果'], [command('npm test')]);
+  verification.verifiedItems.push('移动端测试通过（协议）· npm run test:mobile · 退出码 0');
+  const answer = externalReply({ kind: 'external_status', notice: '', sessions: [{
+    externalSessionId: randomUUID(), title: '登录', projectPath: '/demo', lastVerifiedTurnId: 'run1', verification,
+    latestReceipt: { receiptState: 'completed', deliveryMode: 'started' }, lastKnownStatus: 'completed',
+  }] }, '移动端测过了吗？')!;
+  assert.match(answer, /常规测试通过/);
+  assert.match(answer, /实际效果还需验证/);
+  assert.doesNotMatch(answer, /移动端测试通过|test:mobile/);
+});
+
 test('以最后一次明确要求为准，免测、取消和重新要求验证不混淆', async () => {
-  for (const lines of [['不需要验证移动端，只修复桌面端'], ['测试移动端', '改一下，手机这次不用测'], ['不必跑移动端测试']]) {
-    assert.doesNotMatch((await verify(lines)).unverifiedGaps.join(), /移动端验证记录|测试通过记录/);
+  for (const lines of [['不需要验证桌面端，只修复按钮'], ['测试桌面端', '改一下，桌面端这次不用测'], ['不必跑桌面端测试']]) {
+    assert.doesNotMatch((await verify(lines)).unverifiedGaps.join(), /桌面端验证记录|测试通过记录/);
   }
-  assert.match((await verify(['移动端不用测', '还是要测试手机'])).unverifiedGaps.join(), /移动端验证/);
-  assert.match((await verify(['不要漏掉移动端测试'])).unverifiedGaps.join(), /移动端验证/);
+  assert.match((await verify(['桌面端不用测', '还是要测试桌面端'])).unverifiedGaps.join(), /桌面端验证/);
+  assert.match((await verify(['不要漏掉桌面端测试'])).unverifiedGaps.join(), /桌面端验证/);
 });
 
 test('无标点口述不同范围的免测时，只取消对应范围，不抹掉其他必测要求', async () => {
-  for (const text of ['跑单元测试不用测试移动端', '不用测移动端但要跑单元测试', '跑单元测试手机不用测', '手机不用测跑单元测试', '不用测移动端跑单元测试']) {
+  for (const text of ['跑单元测试不用测试桌面端', '不用测桌面端但要跑单元测试', '跑单元测试桌面端不用测', '桌面端不用测跑单元测试', '不用测桌面端跑单元测试']) {
     const result = await verify([text]);
     assert.match(result.unverifiedGaps.join(), /单元测试通过记录/, text);
-    assert.doesNotMatch(result.unverifiedGaps.join(), /移动端验证记录/, text);
+    assert.doesNotMatch(result.unverifiedGaps.join(), /桌面端验证记录/, text);
   }
 });
 
@@ -161,12 +176,12 @@ for (const status of ['failed', 'interrupted'] as const) {
 }
 
 test('混合指令中的免测或禁追问只管对应操作，不能把修复任务直接标为核对完成', async () => {
-  for (const text of ['修复登录按钮不用测试', '修好按钮不要追问', '别再向 Codex 追问并保留接口', '不必跑移动端测试但要修好桌面按钮']) {
+  for (const text of ['修复登录按钮不用测试', '修好按钮不要追问', '别再向 Codex 追问并保留接口', '不必跑单元测试但要修好桌面按钮']) {
     const v = await verify([text], [{ type: 'agentMessage', text: '已完成' }]);
     assert.deepEqual(v.verifiedItems, []);
     assert.match(v.unverifiedGaps.join(), /原始要求/, text);
   }
-  for (const text of ['不要追问', '请不要再问执行者了', '手机这次不用测', '不必跑移动端测试']) {
+  for (const text of ['不要追问', '请不要再问执行者了', '桌面端这次不用测', '不必跑单元测试']) {
     assert.deepEqual((await verify([text])).unverifiedGaps, [], text);
   }
 });
@@ -215,7 +230,7 @@ test('真实 Codex shell 记录只采信已成功退出的单条测试命令，�
 test('只拆一层可信 shell 外壳，不能从命令片段、复合命令或失败状态推断测试通过', () => {
   const fact = (command: string, status = 'completed') =>
     collectEvidence([{ type: 'commandExecution', command, status, exitCode: 0 }]).verifiedItems[0]!;
-  assert.match(fact('/bin/bash -lc "npm run test:mobile"'), /^移动端测试通过/);
+  assert.match(fact('/bin/bash -lc "npm run test:mobile"'), /^命令记录/);
   assert.match(fact("/bin/sh -c 'node --test'"), /^测试通过/);
   assert.match(fact("/bin/zsh -c 'npm test'", 'failed'), /^命令记录/);
   for (const command of ["/tmp/zsh -c 'npm test'", "/bin/zsh -c 'npm test || true'",
@@ -258,14 +273,14 @@ test('按目标轮核对命令、接口与生效补充，追问仅一次且回�
   const h = await fixture();
   t.after(h.cleanup);
   const { externalSessionId } = await h.sessions.start(input('修好登录，别改接口'));
-  await h.sessions.supplement({ ...input('确认移动端表现'), externalSessionId });
+  await h.sessions.supplement({ ...input('确认键盘操作'), externalSessionId });
   h.item({ type: 'commandExecution', command: 'npm test', status: 'completed', exitCode: 0 });
   await h.complete('run1');
   assert.deepEqual(h.forks, [{ threadId: 'parent', lastTurnId: 'run1', ephemeral: true, excludeTurns: true, sandbox: 'read-only', approvalPolicy: 'never' }]);
   assert.deepEqual(await h.deliveries(), []);
   assert.equal((await h.session()).lastNotifiedTurnId, null);
   await h.sessions.acknowledge(externalSessionId, 'run1');
-  await h.complete('answer', '移动端已验证');
+  await h.complete('answer', '键盘操作已验证');
   assert.equal((await h.deliveries()).length, 1);
   await h.complete('run1');
   const s = await h.session();
@@ -278,8 +293,8 @@ test('按目标轮核对命令、接口与生效补充，追问仅一次且回�
   const v = s.dispatches[0]!.verification!;
   assert.match(v.verifiedItems.join(), /测试通过.*npm test/);
   assert.match(v.verifiedItems.join(), /接口未改动.*git diff/);
-  assert.match(v.unverifiedGaps.join(), /移动端验证记录/);
-  assert.ok(v.reportedItems.includes('移动端已验证'));
+  assert.match(v.unverifiedGaps.join(), /原始要求是否达成/);
+  assert.ok(v.reportedItems.includes('键盘操作已验证'));
   assert.equal(s.dispatches.filter(d => d.kind === 'evidence_followup').length, 1);
 });
 
@@ -426,15 +441,15 @@ test('协议变更与工作区冲突时拒绝推断，失败命令和自报不�
   assert.deepEqual(h.questions, []);
 });
 
-test('明确移动端测试的成功退出只证明该命令，不能抹去其他原话限制', async t => {
+test('自定义测试命令的成功退出只证明该命令，不能抹去其他原话限制', async t => {
   const h = await fixture();
   t.after(h.cleanup);
   await h.sessions.start(input('确认移动端测试，禁止修改数据库'));
   h.item({ type: 'commandExecution', status: 'completed', command: 'npm run test:mobile', exitCode: 0 });
   await h.complete('run1');
   const v = (await h.session()).dispatches[0]!.verification!;
-  assert.match(v.verifiedItems.join(), /移动端测试通过.*npm run test:mobile/);
-  assert.doesNotMatch(v.unverifiedGaps.join(), /移动端验证记录/);
+  assert.match(v.verifiedItems.join(), /命令记录.*npm run test:mobile/);
+  assert.deepEqual(v.unverifiedGaps, ['禁止修改数据库', '测试通过记录', '原始要求是否达成']);
   assert.match(v.unverifiedGaps.join(), /禁止修改数据库/);
 });
 
@@ -461,7 +476,7 @@ test('无关命令不能证明新增登录与桌面端表现', async t => {
 test('追问断连后保留缺口并只提醒一次，重启不重发', async t => {
   const h = await fixture();
   t.after(h.cleanup);
-  await h.sessions.start(input('确认移动端'));
+  await h.sessions.start(input('确认键盘操作'));
   await h.complete('run1');
   assert.deepEqual(await h.deliveries(), []);
   h.drop();
@@ -477,7 +492,7 @@ test('追问断连后保留缺口并只提醒一次，重启不重发', async t 
 test('创建只读分支时断连也收尾，不向原线程追问', async t => {
   const h = await fixture(undefined, true, true);
   t.after(h.cleanup);
-  await h.sessions.start(input('确认移动端'));
+  await h.sessions.start(input('确认键盘操作'));
   await h.complete('run1');
   assert.equal((await h.deliveries()).length, 1);
   assert.deepEqual(h.questions, []);
@@ -486,7 +501,7 @@ test('创建只读分支时断连也收尾，不向原线程追问', async t => 
 test('追问超时后仅保留原始证据，迟到回复不再提醒', async t => {
   const h = await fixture();
   t.after(h.cleanup);
-  const { externalSessionId } = await h.sessions.start(input('确认移动端'));
+  const { externalSessionId } = await h.sessions.start(input('确认键盘操作'));
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const done = h.complete('run1');
   for (let i = 0; i < 10000 && !h.questions.length; i++) await new Promise(resolve => setImmediate(resolve));
@@ -525,12 +540,12 @@ test('向 Wick 交办时直接说回执，区分收到、执行、排队和投�
 test('正在核对证据时，卡片补充不能提前结束追问或把追问当作原任务', async t => {
   const h = await fixture();
   t.after(h.cleanup);
-  const { externalSessionId } = await h.sessions.start(input('测试手机端'));
+  const { externalSessionId } = await h.sessions.start(input('确认键盘操作'));
   await h.complete('run1');
   const { dispatches } = await h.session();
   assert.equal(dispatches[0]!.verification?.pendingFollowup, true);
-  for (const d of dispatches) for (const action of [{ action: 'verify_mobile' }, { action: 'message', text: '再检查' }]) {
-    const result = await h.call('externalSessionsContinue', { externalSessionId, sourceDispatchId: d.dispatchId, ...action });
+  for (const d of dispatches) {
+    const result = await h.call('externalSessionsContinue', { externalSessionId, sourceDispatchId: d.dispatchId, action: 'message', text: '再检查' });
     assert.partialDeepStrictEqual(result, { error: { code: 'WICK_409' } });
   }
   assert.deepEqual((await h.session()).dispatches, dispatches);

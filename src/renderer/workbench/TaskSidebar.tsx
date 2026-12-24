@@ -370,7 +370,7 @@ export function TaskSidebar({
           onClick={onSelectCognition}
         >
           <EyeScan size={18} strokeWidth={1.5} aria-hidden="true" />
-          <span>Wick 眼中的我</span>
+          <span>个人偏好</span>
         </Button>
       </div>
 

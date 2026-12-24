@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron';
-import type { WickApi, BridgeResult, CompanionEvent, AppTheme, ProactivityActiveState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from './contract.ts';
+import type { WickApi, BridgeResult, CompanionEvent, AppTheme, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from './contract.ts';
 import { IPC_EVENTS, IPC_MANIFEST } from './ipc-manifest.ts';
 import type { IpcChannel, IpcMethod, IpcPackArgs } from './ipc-manifest.ts';
 
@@ -35,7 +35,7 @@ function packArguments(packArgs: IpcPackArgs, args: unknown[]): unknown {
   }
 }
 
-type ApiMethod = Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>;
+type ApiMethod = Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'getPathForFile'>;
 const invoke = <T>(method: IpcMethod) => (...args: unknown[]): Promise<T> =>
   call(IPC_MANIFEST[method].channel as IpcChannel, packArguments(IPC_MANIFEST[method].packArgs, args));
 
@@ -68,15 +68,6 @@ const api = Object.freeze({
     ipcRenderer.on(IPC_EVENTS.voiceTranscriptDraft, wrapped);
     return () => {
       ipcRenderer.removeListener(IPC_EVENTS.voiceTranscriptDraft, wrapped);
-    };
-  },
-  onProactivityChanged: (listener: (state: ProactivityActiveState) => void) => {
-    const wrapped = (_event: IpcRendererEvent, payload: ProactivityActiveState) => {
-      listener(payload);
-    };
-    ipcRenderer.on(IPC_EVENTS.proactivityChanged, wrapped);
-    return () => {
-      ipcRenderer.removeListener(IPC_EVENTS.proactivityChanged, wrapped);
     };
   },
 }) as WickApi & { cspNonce: string; initialTheme: AppTheme };

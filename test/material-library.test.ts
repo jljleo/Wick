@@ -132,13 +132,13 @@ test('Codex 必须仍在跟进，简报区分自报、证据、缺口和待决�
     dispatches: [{ dispatchId: source.dispatchId, externalSessionId: source.externalSessionId, externalTurnId: 'turn',
       homeRunId: randomUUID(), kind: 'initial', userRawText: '不要暴露额外上下文', receiptState: 'completed',
       deliveryMode: 'started', createdAt: new Date().toISOString(), verification: {
-        requirements: ['修复'], reportedItems: ['修好了'], verifiedItems: ['单测通过'], unverifiedGaps: ['移动端'],
+        requirements: ['修复'], reportedItems: ['修好了'], verifiedItems: ['单测通过'], unverifiedGaps: ['键盘操作'],
         needsUserDecision: ['是否发布'], pendingNextTurnSupplements: [], wickTokens: 0, externalTokens: null, read: true, followupId: null,
       } }],
   });
   const doc = await library.read(source);
   assert.equal(doc.editable, false);
-  assert.match(doc.text, /未核实[\s\S]*移动端[\s\S]*决定[\s\S]*是否发布[\s\S]*自报[\s\S]*修好了[\s\S]*证据[\s\S]*单测通过/);
+  assert.match(doc.text, /未核实[\s\S]*键盘操作[\s\S]*决定[\s\S]*是否发布[\s\S]*自报[\s\S]*修好了[\s\S]*证据[\s\S]*单测通过/);
   assert.ok(!doc.text.includes('额外上下文'));
   await assert.rejects(library.read({ ...source, externalSessionId: randomUUID() }));
   sessions[0]!.followState = 'stopped';

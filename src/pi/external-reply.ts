@@ -46,8 +46,8 @@ export function externalReply(outcome: ExternalResult, question: string): string
   }
   const { reportedItems, verifiedItems, unverifiedGaps, needsUserDecision } = verification;
   const checks = verifiedItems.flatMap(item => {
-    const test = /^(测试|移动端测试|单元测试)通过（协议）· /.exec(item);
-    if (test) return [test[1] + '通过'];
+    if (item.startsWith('测试通过（协议）· ')) return ['常规测试通过'];
+    if (item.startsWith('单元测试通过（协议）· ')) return ['单元测试通过'];
     if (item.startsWith('接口未改动（git diff · ')) return ['接口未改动（仅核对了当前工作区的接口文件）'];
     if (item.startsWith('git diff 变更文件 · ')) {
       const names = item.slice('git diff 变更文件 · '.length).split('、');
@@ -58,8 +58,6 @@ export function externalReply(outcome: ExternalResult, question: string): string
   });
   const unresolved = new Set(unverifiedGaps.map(gapLabel));
   if (/接口|\bapi\b/iu.test(question) && !checks.some(item => item.startsWith('接口未改动'))) unresolved.add('接口是否保持不变');
-  if (/手机|移动端|安卓|iOS|Android|mobile/iu.test(question) && !checks.includes('移动端测试通过')) unresolved.add('移动端');
-  if (/真机/u.test(question)) unresolved.add('真机');
   const prose = reportedItems.join('\n');
   const report = cardLine(prose, '').replace(/[「」<>]/g, '');
   const caution = omittedCaution(prose, report);
@@ -67,7 +65,7 @@ export function externalReply(outcome: ExternalResult, question: string): string
   if (caution) lines.push('Codex 还提到「' + caution.replace(/。$/, '') + '」。');
   const failure = stepFailureNotice(verifiedItems);
   if (failure) lines.push(failure.text + '。');
-  const facts = [...new Set(checks)].filter(item => !failure?.testedLater || item !== '测试通过');
+  const facts = [...new Set(checks)].filter(item => !failure?.testedLater || item !== '常规测试通过');
   if (facts.length) lines.push('我核对了记录，' + facts.join('，') + '。');
   if (unresolved.delete('实际效果')) lines.push('实际效果还需验证。');
   if (unresolved.size) lines.push([...unresolved].map(item => item + '尚未核实。').join(''));

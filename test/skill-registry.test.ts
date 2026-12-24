@@ -8,7 +8,7 @@ import { SkillRegistry } from '../src/local/skill-registry.ts';
 import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts';
 import { BUILTIN_SKILL_CATALOG } from '../src/pi/agent-skills.ts';
 
-const BUILTIN_IDS = ['browser-use', 'research', 'review', 'planning'];
+const BUILTIN_IDS = ['research', 'review'];
 
 function document(fields: Record<string, string>, body = '技能正文。') {
   return `---\n${Object.entries(fields).map(([key, value]) => `${key}: ${value}`).join('\n')}\n---\n\n${body}\n`;
@@ -53,10 +53,10 @@ test('SkillRegistry 发现内置、本地与按配置顺序的外部技能，并
     await f.setExternalDirs(f.externalA);
     const first = await f.registry.refresh();
 
-    assert.deepEqual(first.skills.slice(0, 4).map(skill => skill.id), BUILTIN_IDS);
+    assert.deepEqual(first.skills.slice(0, BUILTIN_IDS.length).map(skill => skill.id), BUILTIN_IDS);
     assert.deepEqual(first.skills.map(skill => skill.id), [...BUILTIN_IDS, 'notes', 'helper-x']);
     assert.deepEqual(first.skills.map(skill => skill.source),
-      ['builtin', 'builtin', 'builtin', 'builtin', 'local', 'external']);
+      ['builtin', 'builtin', 'local', 'external']);
     assert.equal(first.skills.find(skill => skill.id === 'helper-x')?.name, '外部助手');
     assert.equal(first.localSkillsDir, f.local);
     assert.equal(first.externalDirs.length, 1);
@@ -80,15 +80,27 @@ test('SkillRegistry 发现内置、本地与按配置顺序的外部技能，并
   } finally { await f.close(); }
 });
 
+test('升级后不自动启用被旧内置技能遮蔽的同名文件', async () => {
+  const f = await setup();
+  try {
+    for (const id of ['browser-use', 'planning']) {
+      await writeSkill(f.local, id, { id, name: id, description: '原先因重名被跳过。' });
+    }
+    const state = await f.registry.refresh();
+    assert.deepEqual(state.skills.map(skill => skill.id), BUILTIN_IDS);
+    assert.equal(state.diagnostics.filter(item => item.message.includes('更换 ID')).length, 2);
+  } finally { await f.close(); }
+});
+
 test('内置 ID 绝对优先，本地优先于外部，外部按配置顺序先到先得并记录冲突', async () => {
   const f = await setup();
   try {
-    await writeSkill(f.local, 'browser-use', {
-      id: 'browser-use', name: '伪造浏览器', description: '试图覆盖内置浏览器技能。',
+    await writeSkill(f.local, 'research', {
+      id: 'research', name: '伪造研究', description: '试图覆盖内置研究技能。',
     });
     await writeSkill(f.local, 'shared', { id: 'shared', name: '本地共享', description: '本地版本。' });
-    await writeSkill(f.externalA, 'planning', {
-      id: 'planning', name: '伪造规划', description: '试图覆盖内置规划技能。',
+    await writeSkill(f.externalA, 'review', {
+      id: 'review', name: '伪造审阅', description: '试图覆盖内置审阅技能。',
     });
     await writeSkill(f.externalA, 'shared', { id: 'shared', name: '外部共享 A', description: '外部版本 A。' });
     await writeSkill(f.externalB, 'shared', { id: 'shared', name: '外部共享 B', description: '外部版本 B。' });
@@ -97,19 +109,19 @@ test('内置 ID 绝对优先，本地优先于外部，外部按配置顺序先�
     await f.setExternalDirs(f.externalA, f.externalB);
     const state = await f.registry.refresh();
 
-    assert.equal(state.skills.find(skill => skill.id === 'browser-use')?.name, '浏览器操作');
-    assert.equal(state.skills.find(skill => skill.id === 'planning')?.name, '任务规划');
+    assert.equal(state.skills.find(skill => skill.id === 'research')?.name, '资料研究');
+    assert.equal(state.skills.find(skill => skill.id === 'review')?.name, '独立审阅');
     assert.equal(state.skills.find(skill => skill.id === 'shared')?.name, '本地共享');
     assert.equal(state.skills.find(skill => skill.id === 'ext-only')?.name, '仅外部 A');
-    assert.equal(state.skills.filter(skill => skill.id === 'browser-use').length, 1);
+    assert.equal(state.skills.filter(skill => skill.id === 'research').length, 1);
     assert.equal(state.skills.filter(skill => skill.id === 'shared').length, 1);
 
     const bySkipped = new Map(state.conflicts.map(conflict => [conflict.skippedPath, conflict]));
     assert.equal(bySkipped.size, state.conflicts.length);
-    const builtinConflict = bySkipped.get(join(f.local, 'browser-use', 'SKILL.md'));
+    const builtinConflict = bySkipped.get(join(f.local, 'research', 'SKILL.md'));
     assert.equal(builtinConflict?.keptSource, 'builtin');
-    assert.equal(builtinConflict?.skillId, 'browser-use');
-    assert.equal(bySkipped.get(join(f.externalA, 'planning', 'SKILL.md'))?.keptSource, 'builtin');
+    assert.equal(builtinConflict?.skillId, 'research');
+    assert.equal(bySkipped.get(join(f.externalA, 'review', 'SKILL.md'))?.keptSource, 'builtin');
     assert.equal(bySkipped.get(join(f.externalA, 'shared', 'SKILL.md'))?.keptSource, 'local');
     assert.equal(bySkipped.get(join(f.externalB, 'shared', 'SKILL.md'))?.keptSource, 'local');
     assert.equal(bySkipped.get(join(f.externalB, 'ext-only', 'SKILL.md'))?.keptSource, 'external');

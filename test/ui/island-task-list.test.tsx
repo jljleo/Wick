@@ -190,7 +190,7 @@ test('本地多段报告保留修复后的状态，不把修复前的结果单�
   expect(front).not.toHaveTextContent(/失败/);
 });
 
-test('修复前的复现不当作当前失败，保留修复后的失败与手机端缺口', () => {
+test('修复前的复现不当作当前失败，保留修复后的失败与未核实项', () => {
   const { fake, actions } = setup();
   const projection = fake.companionState.projection;
   const verification = {
@@ -207,7 +207,7 @@ test('修复前的复现不当作当前失败，保留修复后的失败与手�
   const { rerender } = render(<IslandTaskCard {...actions} card={card} />);
   const front = screen.getByTestId('island-current-task');
   expect(front).not.toHaveTextContent(/不要看屏|复现失败|npm|失败/);
-  expect(front).toHaveTextContent(/手机端.*待验证/);
+  expect(front).toHaveTextContent(/移动端.*还需核实/);
   expect(front).toHaveTextContent(/限制.*核实/);
   verification.reportedItems[0] = '已修复。\n- 修复前已复现点击测试失败。\n- 修复后 `npm test` 全部通过（2/2）。';
   verification.verifiedItems.unshift('命令记录（协议）· node --test login.test.mjs · 退出码 1');

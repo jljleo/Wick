@@ -19,7 +19,7 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 | 表 | 列与含义 |
 | --- | --- |
 | `external_sessions` | `provider` 固定为 codex，与原生线程 `external_thread_id` 联合唯一。`project_path` 为用户确认的项目目录或无目录线索时 Codex 返回的默认工作目录，不能据此推断用户已授权该目录，`title` 为标题。`follow_state` 为 following / stopped。`last_known_status` 为最后确认的 idle / running / waiting_external / completed / failed / interrupted / unreachable。`active_turn_id`、`last_verified_turn_id`、`last_notified_turn_id` 分别为活跃、最近核对和最近提醒的原生轮次，未知时为空。 |
-| `external_dispatches` | `external_session_id` 指向登记表 id（ON DELETE CASCADE）。`home_run_id` 记录发起交办的主会话轮次。灵动岛直接补充时没有主会话轮次，普通消息用首次投递 ID，手机端补测用 `verify_mobile:<来源投递 ID>`，以便重投时核对原轮次。`kind` 为 initial / supplement / evidence_followup。`user_raw_text` 保存当轮原话与限制。`delivery_mode` 为 started / appended_current_turn / queued_next_turn，`receipt_state` 为 queued / accepted / running / completed / failed / unknown。写入协议前先记 unknown，未确认禁止自动重发。投递 ID 对应原生用户消息 clientId。手动重投另建记录，沿用原 home_run_id 和原话，不将截图及附件写入账本。拒绝某个审批不会改写排队中的补充。当前轮失败、中断或恢复后无法安全出队的补充转为 failed，保留原话供用户决定是否再发。canOpenNative、待决请求、可授予权限和问题草稿仅在运行时使用，不写入账本。withContext 为仅运行时的现场可用标记，现场自首次投递起最多保留 5 分钟，重投不续期，重启后不可恢复。`external_turn_id` 为已确认绑定轮次，未绑定为空。`verification_json` 由宿主在完成时写入该轮首条交办，未核对为空。无追问时快照与核对、提醒水位同事务提交。有追问时先同步写快照和追问占位，收尾时再同步更新快照、追问状态和两项水位。随交办删除。 |
+| `external_dispatches` | `external_session_id` 指向登记表 id（ON DELETE CASCADE）。`home_run_id` 记录发起交办的主会话轮次。灵动岛直接补充时没有主会话轮次，普通消息使用该次投递 ID。旧 `verify_mobile:` 前缀记录仍可读，运行时标记 `retryUnavailable`，禁止重投。`kind` 为 initial / supplement / evidence_followup。`user_raw_text` 保存当轮原话与限制。`delivery_mode` 为 started / appended_current_turn / queued_next_turn，`receipt_state` 为 queued / accepted / running / completed / failed / unknown。写入协议前先记 unknown，未确认禁止自动重发。投递 ID 对应原生用户消息 clientId。手动重投另建记录，沿用原 home_run_id 和原话，不将截图及附件写入账本。拒绝某个审批不会改写排队中的补充。当前轮失败、中断或恢复后无法安全出队的补充转为 failed，保留原话供用户决定是否再发。canOpenNative、待决请求、可授予权限和问题草稿仅在运行时使用，不写入账本。withContext 为仅运行时的现场可用标记，现场自首次投递起最多保留 5 分钟，重投不续期，重启后不可恢复。`external_turn_id` 为已确认绑定轮次，未绑定为空。`verification_json` 由宿主在完成时写入该轮首条交办，未核对为空。无追问时快照与核对、提醒水位同事务提交。有追问时先同步写快照和追问占位，收尾时再同步更新快照、追问状态和两项水位。随交办删除。 |
 | `external_dispatches.verification_json` | `requirements` 为本轮已接收的要求，`pendingNextTurnSupplements` 为当时排队、未在本轮生效的补充。`reportedItems` 为最终回复与追问自报，`verifiedItems` 为有来源的命令、文件或差异事实，`unverifiedGaps` 和 `needsUserDecision` 为缺口和待决定事项。同轮补充回执迟到时，以唯一的 clientId 绑定为准，用已保存的证据重算本轮要求和缺口。查询时返回的 `previousVerification` 表示旧轮快照，属于工具返回值，不增加表列。确定性核对 `wickTokens=0`，外部用量未知 `externalTokens=null`。`followupId` 指向单次追问交办（未触发为空，原生追问轮次由该交办的 external_turn_id 记录），unknown 不重发。可选 `pendingFollowup=true` 表示等待临时分支回复，期间不提醒也不可标为已读，收尾时移除此字段。历史快照无该字段。写入严格校验，读取列表跳过损坏行，投递幂等查询保留其 ID。`read` 为双窗共用已读位，确认不回退水位。 |
 
 ## 会话与工作区
@@ -40,7 +40,7 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
-| `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重，写侧显式传 `UsageOwnerSnapshot` 不强查 `workspace_tasks`，查询侧按活跃任务标题左连接实时刷新；**任务删除或库迁移时严格保留**；Dreamer 用量以合成 `session_id = 'cognition:dreamer'`（`Wick 认知整理`）写入、主动门禁用量以 `session_id = 'proactivity:gate'`（`Wick 主动提醒`）写入，二者 `byTask.available = false` |
+| `usage_records` | `WorkspaceRecords` | 无外键快照表，按 `session_id + entry_id` 去重。写侧传入 `UsageOwnerSnapshot`，查询时左连接活跃任务标题。任务删除或库迁移时保留全部用量，包括旧版 `cognition:dreamer` 和 `proactivity:gate` 两类记录（`byTask.available = false`）。 |
 
 ### 主会话事件
 
@@ -51,23 +51,23 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 `taskDispatch` 与 `dispatchReceipt` 由宿主写入。接收、执行和验收分别判断。`unknown` 是缺少可靠回执时的展示结果。方案、提问和授权以事件中的 `plan`、`interaction`、`approval` 记录阶段。待办键由宿主投影，重启后由 [Workbench](../src/core/workbench.ts) 重新判断待办是否有效。
 
-## 认知与主动提醒
+## 个人偏好与历史记录
 
-[认知表](../src/storage/cognition-store.ts)与[提醒表](../src/storage/proactivity-store.ts)独立保存。除 `cognition_meta` 外各表以 `id` 为主键。`created_at`、`updated_at` 分别表示创建与最近更新时间。引用任务或会话的标识用于定位，不能授予访问权限。
+[偏好表](../src/storage/cognition-store.ts)和[旧提醒表](../src/storage/proactivity-store.ts)沿用原结构。仅 `memory_items` 和 `retraction_tombstones` 参与个人偏好。其余表为兼容旧库保留，停止读写和调度。除 `cognition_meta` 外各表以 `id` 为主键。任务或会话标识不授予访问权限。
 
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
-| `memory_items` | CognitionRecords | `scope/scope_key/condition` 限定适用范围，`content/origin` 区分内容及明确陈述或推测，`evidence_refs_json` 存依据。`version` 防并发覆盖，`status/expires_at` 控制有效期。过期只改状态，撤回时同事务写入墓碑。 |
-| `attention_items` | CognitionRecords | `summary/due_at` 记录关注事项和期限，`linked_task_ids_json/evidence_ref` 记录关联和出处。按 `version` 更新 `status`，过期只标记。 |
+| `memory_items` | CognitionRecords | 仅展示、注入和修改 `scope=global`、`origin=explicit`、`status=active` 且未过期的偏好。旧的 `scope_key/condition/expires_at` 保留。新记录仅写全局内容 `content` 和出处 `evidence_refs_json`，`version` 防止覆盖并发修改。撤回时同事务写入墓碑。 |
+| `attention_items` | 历史 | `summary/due_at` 为关注事项和期限，`linked_task_ids_json/evidence_ref` 记录关联与出处，`version/status` 记录版本与状态。 |
 | `retraction_tombstones` | CognitionRecords | `topic_fingerprint/summary` 标识撤回主题，`evidence_cutoff_id/session_id/retracted_at` 限定撤回的证据范围和时间，避免从旧依据重新学习。 |
-| `cognition_meta` | CognitionRecords | `key` 为主键，`value_json` 按键保存整理水位、最近报告或外部轮询哈希与时间，`updated_at` 记录更新时间。 |
-| `commitments` | `ProactivityRecords` | 一次性守约（`summary`/`condition`/`entity_refs_json`/`task_id`/`check_at`/`expires_at`/`status`/`result_summary`）；`entity_refs_json` 中 `mcp:<sourceId>` 指向已配置只读 MCP 信号源，其余引用继续走 `PathBoundaryGuard`；`pending`→`offered`/`resolved_silently`/`unverifiable`/`expired_missed`/`cancelled` 只改状态不删行 |
-| `proactive_offers` | `ProactivityRecords` | `category/task_id` 对应类别与关联任务，`title/reason` 解释建议，`surfaced_at/responded_at` 记录展示与回应时间。可忽略请缨（`source_kind`/`dedup_key`/`evidence_fingerprint`/`actions_json`/`preview`/`invalidation_json`/`status`/`expires_at`）；`dismissOnce` 仅按 `dedup_key + evidence_fingerprint` 抑制，失效/归档只改状态。`dreamer_candidates` 仅保留对历史记录的兼容 |
-| `proactive_mutes` | `ProactivityRecords` | 类别/实体 `Mute Rule`（`scope_kind`/`scope_key`/`label`/`expires_at`/`revoked_at`）；到期由查询过滤、撤销写 `revoked_at`，永不作用于阻塞型 `Intervention` |
+| `cognition_meta` | 历史 | `key` 为主键，`value_json` 按键保存整理水位、最近报告或外部轮询哈希与时间，`updated_at` 记录更新时间。 |
+| `commitments` | 历史 | `summary/condition/entity_refs_json/task_id` 记录一次性复查的内容和关联对象，`check_at/expires_at/status/result_summary` 记录时间和结果。待处理行不再触发复查。 |
+| `proactive_offers` | 历史 | `category/task_id/source_kind` 为来源，`title/reason/preview/actions_json` 为建议和操作，`dedup_key/evidence_fingerprint/invalidation_json` 为去重和失效依据，`status/expires_at/surfaced_at/responded_at` 为状态及时间。 |
+| `proactive_mutes` | 历史 | `scope_kind/scope_key/label` 为静音范围和名称，`expires_at/revoked_at` 为到期和撤销时间。 |
 
 ## 用户文件与配置
 
-看屏、认知、主动提醒、本地能力和语音偏好分别排队写入，通过[同目录临时文件](../src/storage/settings-file.ts)（`0o600`）和 `rename` 原子替换。缺文件时使用默认值。读取失败或内容无效时保留原文件，语音回退到默认值，其余四类报错（500）。
+看屏、个人偏好、本地能力和语音偏好分别排队写入，通过[同目录临时文件](../src/storage/settings-file.ts)（`0o600`）和 `rename` 原子替换。缺文件时使用默认值。读取失败或内容无效时保留原文件，语音回退到默认值，其余三类报错（500）。
 
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
@@ -75,14 +75,14 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 | `data/external-agents.json` | 宿主 ExternalAgents | 原子替换，权限 `0600`。保存 `codex.enabled`、首次确认共享时间 `codex.consentAcceptedAt`（ISO 时间或 null）、`developerToolOrder`（首位优先，必须含 wick）和 `confirmedProjectPaths`（已确认绝对路径，仅宿主维护）。断开保留顺位和确认记录，不存凭据或探测结果。审批卡及可选授权范围仅在宿主内存中保留至请求失效或决断。Wick 不存持续授权白名单。会话授权和永久规则由 Codex 或对应 MCP 服务管理。 |
 | `data/bridge.json` | 主进程 | `0o600` 每浏览器独立授权凭证 |
 | `data/screen-settings.json` | `ScreenPreferences` | v2 默认开启自动看屏和桌面操控（`autoContextEnabled`、`desktopControlEnabled`），仍受系统权限和角色限制。手动图片默认保存（`ephemeral=false`）。读取 v1 时保留图片偏好，补齐开关并尝试升级 |
-| `data/cognition-settings.json` | `CognitionPreferences` | v1 保存认知和空闲整理开关（`enabled`、`dreamerEnabled`）、空闲分钟数 `idleThresholdMinutes`、每日上限 `maxDreamsPerDay`、电池策略 `allowOnBattery` 和模型 `dreamerModel` |
-| `data/proactivity-settings.json` | `ProactivityPreferences` | v1 保存 `enabled`、`sources`（`internalTasks`、`commitments`、`externalMcp`）、`maxGateCallsPerDay` 和最多 10 条只读 `mcpSources`（每 15 至 1440 分钟轮询）。仅 `tier=B` 且外部开关为真时启用外部源。读取不回写。保存时按外部开关推导 B 或 A，固定 `sources.dreamerCandidates=false`。两项兼容字段均不进入 IPC |
+| `data/cognition-settings.json` | `CognitionPreferences` | v1 只使用 `enabled`。切换时保留旧文件中的其他字段，不将其传给页面或模型。 |
+| `data/proactivity-settings.json` | 历史 | 旧提醒开关、来源、调用预算和 MCP 轮询配置仅留在磁盘，应用不再读取或写入。 |
 | `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | v1 保存长期授权 `folderGrants[{id,path,addedAt}]`、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]` 和 `disabledSkillIds` |
 | `data/mcp-servers.json` | `McpConfigStore` | `version: 1`：每个 Server 的传输定义（`stdio` / `Streamable HTTP`）、启停、单工具禁用集、已信任工具清单缓存与「配置 + 工具清单」SHA-256 指纹；原子 `0o600` 写入 |
 | `data/pi/mcp-credentials.json` | `McpConfigStore` | 系统 `safeStorage` 不可用时的隔离凭据块（`version: 1`，`0o600`），只保存 MCP `env` / HTTP Headers 密文或受限于隔离文件的明文块；Renderer、模型与日志永不回传明文 |
 | `data/artifacts/<taskId>/` | `LocalFileCapability` / `CommandCapability` | 每个 Task 独立可写受管产物目录（目录 `0o700`、文件 `0o600`）；命令完整日志 `command-<id>.log` 也落在此处；随任务删除，不删除授权目录内的用户文件 |
 | `data/backups/<taskId>/` | `LocalFileCapability` | Folder Grant 既有文件首次覆写前的唯一原始副本（`.orig` + `.json`，上限 50 MiB）；对模型与 Seatbelt 子进程完全禁止读写，任务删除时随受管目录隔离清理 |
-| `data/skills/<slug>/SKILL.md` | `SkillRegistry` | 应用管理的本机动态技能目录；内置 4 项只读基线优先，其次本机，最后按设置顺序扫描外部只读目录，冲突写结构化诊断 |
+| `data/skills/<slug>/SKILL.md` | `SkillRegistry` | 内置资料研究、独立审阅优先，其次本机，再按配置顺序扫描外部目录。旧内置 ID `browser-use`、`planning` 的同名文件继续跳过并提示更换 ID，避免升级后静默启用。 |
 
 ### 桌面资料
 

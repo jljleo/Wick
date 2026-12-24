@@ -1,9 +1,8 @@
 import { create } from 'zustand';
 import type {
   BrowserTarget, CognitionActionCommand, CognitionActionResult, CognitionInspectionSnapshot, CognitionSettings,
-  CognitionSettingsPatch, CompanionEvent, CompanionHandoff, CompanionWindowState, DreamRunReport,
-  MainWindowView, MuteScopeKind, OfferHostOutcome, OfferResponseAction, ProactivityActiveState,
-  ProactivitySettings, ProactivitySettingsPatch, SettingsSection,
+  CognitionSettingsPatch, CompanionEvent, CompanionHandoff, CompanionWindowState,
+  MainWindowView, SettingsSection,
   VoiceStateSnapshot, VoiceTranscriptDraftEvent,
 } from '../../electron/contract.ts';
 import type { AgentState } from '../../pi/pi-contract.ts';
@@ -120,16 +119,6 @@ export interface FileContextState {
   stagingEpoch: number;
 }
 
-/** Locally held `refine` context: the host owns the reference, the renderer owns the prefilled text. */
-export interface OfferRefineDraft {
-  offerId: string;
-  taskId: string | null;
-  title: string;
-  reason: string;
-  actionLabel: string | null;
-  text: string;
-}
-
 interface AppStore {
   hydrated: boolean;
   bootstrapFailed: boolean;
@@ -144,15 +133,9 @@ interface AppStore {
   fileContexts: Record<string, FileContextState>;
   taskDetails: Record<string, TaskDetail>;
   activeNavigation: Navigation | null;
-  proactivity: ProactivityActiveState | null;
-  proactivityBusy: boolean;
-  proactivityError: string | null;
-  proactivityNotice: string | null;
-  offerRefine: OfferRefineDraft | null;
   cognitionOpen: boolean;
   cognitionSnapshot: CognitionInspectionSnapshot | null;
   cognitionSettings: CognitionSettings | null;
-  cognitionBusy: boolean;
   cognitionError: string | null;
   cognitionNotice: string | null;
   companionHandoff: CompanionHandoff | null;
@@ -193,29 +176,13 @@ interface AppStore {
   clearStagedImagesForScope(scope: ScreenInputScope, imageIds?: string[]): void;
   clearScreenError(scope: ScreenInputScope): void;
   clearNavigation(): void;
-  refreshProactivity(): Promise<ProactivityActiveState | null>;
-  updateProactivitySettings(patch: ProactivitySettingsPatch): Promise<ProactivitySettings>;
-  cancelProactivityCommitment(commitmentId: string): Promise<void>;
-  createProactivityMute(input: {
-    scopeKind: MuteScopeKind; scopeKey: string; label: string; durationHours?: number | null;
-  }): Promise<void>;
-  revokeProactivityMute(muteId: string): Promise<void>;
-  setProactivityNotice(notice: string | null): void;
-  setProactivityError(error: string | null): void;
-  clearProactivityFeedback(): void;
-  respondToOffer(offerId: string, action: OfferResponseAction): Promise<OfferHostOutcome>;
-  consumeProactivityOffer(offerId: string): Promise<void>;
   ackDelivery(taskId: string): Promise<void>;
   setFocusedTask(taskId: string | null): Promise<void>;
-  clearOfferRefine(): void;
   openCognition(): Promise<void>;
   closeCognition(): void;
   refreshCognition(): Promise<void>;
   applyCognitionAction(command: CognitionActionCommand): Promise<CognitionActionResult>;
   updateCognitionSettings(patch: CognitionSettingsPatch): Promise<CognitionSettings>;
-  triggerCognitionDream(): Promise<DreamRunReport>;
-  setCognitionNotice(notice: string | null): void;
-  setCognitionError(error: string | null): void;
   clearCognitionFeedback(): void;
   consumeCompanionHandoff(): CompanionHandoff | null;
   refreshVoice(): Promise<VoiceStateSnapshot>;
@@ -228,9 +195,7 @@ interface AppStore {
 const initial = () => ({
   hydrated: false, bootstrapFailed: false, companionState: null, workspace: null, homeDetail: null, submittedByRun: {}, agentState: null,
   browserTree: null, browserBridgeInfo: null, screenContexts: {}, fileContexts: {}, taskDetails: {}, activeNavigation: null,
-  proactivity: null, proactivityBusy: false, proactivityError: null, proactivityNotice: null,
-  offerRefine: null,
-  cognitionOpen: false, cognitionSnapshot: null, cognitionSettings: null, cognitionBusy: false,
+  cognitionOpen: false, cognitionSnapshot: null, cognitionSettings: null,
   cognitionError: null, cognitionNotice: null,
   companionHandoff: null, voiceState: null, voiceDrafts: [], voiceDraft: null, ...clearedError,
 });
@@ -315,23 +280,7 @@ const TASK_DETAIL_LIMIT = 12;
 function cognitionActionNotice(command: CognitionActionCommand): string {
   if (command.action === 'remember') return '已记住这条偏好。';
   if (command.action === 'correct') return '偏好已更新。';
-  if (command.action === 'retract') return '已停止使用该偏好，原对话记录仍保留。';
-  if (command.action === 'track_attention') return '已加入关注。';
-  return '关注状态已更新。';
-}
-
-function cognitionDreamNotice(report: DreamRunReport): string {
-  switch (report.status) {
-    case 'committed':
-      return `整理完成：新增 ${report.addedInferred} 条，收窄 ${report.narrowedCount} 条，过期 ${report.expiredCount} 条。`;
-    case 'skipped_no_delta': return '暂时没有新的对话需要整理。';
-    case 'skipped_disabled': return '个人认知或空闲整理已关闭。';
-    case 'skipped_daily_cap': return '今天的整理次数已达上限。';
-    case 'skipped_power': return '当前不满足空闲或电源条件。';
-    case 'aborted': return '整理已中断，未提交任何草稿。';
-    case 'discarded_conflict': return '整理草稿与最新修改冲突，已丢弃。';
-    case 'failed': return report.error ?? '整理失败，请稍后再试。';
-  }
+  return '已停止使用该偏好，原对话记录仍保留。';
 }
 
 export const useAppStore = create<AppStore>((set, get) => {
@@ -465,9 +414,6 @@ let retrying = false;
           applyDocumentTheme(companionState.theme, companionState.reduceMotion);
           set({ companionState, ...clearedError });
         }
-        // The island projection and the proactivity control surface are fed by different host events;
-        // a preferences check-in is the cheap place to re-align both.
-        if (isActive()) void get().refreshProactivity();
       }
     } catch (error) {
       if (isActive()) set({ lastError: formatUiError(error).message, lastErrorScope: scope });
@@ -607,20 +553,10 @@ let retrying = false;
         const voiceDrafts = [...get().voiceDrafts, draft].slice(-20);
         set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
       });
-      const unsubscribeProactivity = api.onProactivityChanged(state => {
-        if (!active) return;
-        const refine = get().offerRefine;
-        const stillActive = refine ? state.activeOffers.some(offer => offer.id === refine.offerId) : false;
-        set({
-          proactivity: state,
-          ...(refine && !stillActive ? { offerRefine: null } : {}),
-        });
-      });
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail, proactivity] = await Promise.all([
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
           api.getHome().catch(() => null),
-          api.proactivityState().catch(() => null),
         ]);
         if (active) {
           if (!changed.has('state') && !changed.has('preferences')) applyDocumentTheme(companionState.theme, companionState.reduceMotion);
@@ -632,7 +568,6 @@ let retrying = false;
             ...(!changed.has('browser') ? { browserTree, browserBridgeInfo } : {}),
             voiceState,
             ...(homeDetail ? { homeDetail } : {}),
-            ...(proactivity && !get().proactivity ? { proactivity } : {}),
             ...(pendingNav && !get().activeNavigation
               ? {
                 activeNavigation: {
@@ -653,17 +588,16 @@ let retrying = false;
       } catch (error) {
         if (active) set({ hydrated: true, bootstrapFailed: true, lastError: formatUiError(error).message });
       }
-      return () => { active = false; unsubscribe(); unsubscribeVoice(); unsubscribeDraft(); unsubscribeProactivity(); };
+      return () => { active = false; unsubscribe(); unsubscribeVoice(); unsubscribeDraft(); };
     },
     async reloadAll() {
       const api = getDesktopApi();
       // 只让最新一次 reloadAll 落地：手动刷新与重试可能并发，旧快照不得覆盖新快照。
       const generation = ++reloadGeneration;
       try {
-        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail, proactivity] = await Promise.all([
+        const [companionState, workspace, agentState, browserTree, browserBridgeInfo, voiceState, homeDetail] = await Promise.all([
           api.getCompanionState(), api.getWorkspace(), api.getAgentState(), api.getBrowserTree(), api.getBrowserBridgeInfo(), api.getVoiceState(),
           api.getHome().catch(() => null),
-          api.proactivityState().catch(() => null),
         ]);
         if (generation !== reloadGeneration) return;
         applyDocumentTheme(companionState.theme, companionState.reduceMotion);
@@ -676,7 +610,6 @@ let retrying = false;
           browserBridgeInfo,
           voiceState,
           ...(homeDetail ? { homeDetail } : {}),
-          ...(proactivity ? { proactivity } : {}),
           ...(pendingNav && !get().activeNavigation
             ? {
               activeNavigation: {
@@ -1131,111 +1064,14 @@ let retrying = false;
       patchScreenContext(scope, { error: null, permissionError: false });
     },
     clearNavigation() { set({ activeNavigation: null, cognitionOpen: false }); },
-    async refreshProactivity() {
-      try {
-        const proactivity = await getDesktopApi().proactivityState();
-        set({ proactivity });
-        return proactivity;
-      } catch {
-        // A transient host error must not erase a still-valid snapshot; the next event refreshes it.
-        return get().proactivity;
-      }
-    },
-    async updateProactivitySettings(patch) {
-      set({ proactivityBusy: true, proactivityError: null });
-      try {
-        const settings = await getDesktopApi().proactivityUpdateSettings(patch);
-        const current = get().proactivity;
-        set({
-          proactivityBusy: false,
-          proactivityNotice: '主动提醒设置已保存。',
-          proactivityError: null,
-          ...(current ? {
-            proactivity: {
-              ...current,
-              settings: {
-                ...current.settings,
-                enabled: settings.enabled,
-                sources: settings.sources,
-                maxGateCallsPerDay: settings.maxGateCallsPerDay,
-                mcpSources: settings.mcpSources,
-              },
-            },
-          } : {}),
-        });
-        return settings;
-      } catch (error) {
-        set({ proactivityBusy: false, proactivityError: formatUiError(error).message });
-        throw error;
-      }
-    },
-    async cancelProactivityCommitment(commitmentId) {
-      try {
-        const proactivity = await getDesktopApi().proactivityCancelCommitment({ commitmentId });
-        set({ proactivity, proactivityNotice: '已取消这次守约。', proactivityError: null });
-      } catch (error) {
-        set({ proactivityError: formatUiError(error).message });
-        throw error;
-      }
-    },
-    async createProactivityMute(input) {
-      try {
-        const proactivity = await getDesktopApi().proactivityCreateMute(input);
-        set({ proactivity, proactivityNotice: '已创建静音规则。', proactivityError: null });
-      } catch (error) {
-        set({ proactivityError: formatUiError(error).message });
-        throw error;
-      }
-    },
-    async revokeProactivityMute(muteId) {
-      try {
-        const proactivity = await getDesktopApi().proactivityRevokeMute({ muteId });
-        set({ proactivity, proactivityNotice: '已撤销静音规则。', proactivityError: null });
-      } catch (error) {
-        set({ proactivityError: formatUiError(error).message });
-        throw error;
-      }
-    },
-    setProactivityNotice(notice) { set({ proactivityNotice: notice }); },
-    setProactivityError(error) { set({ proactivityError: error }); },
-    clearProactivityFeedback() { set({ proactivityNotice: null, proactivityError: null }); },
-    async respondToOffer(offerId, action) {
-      const api = getDesktopApi();
-      const { snapshot, outcome } = await api.proactivityRespondOffer({ offerId, action });
-      const offer = get().proactivity?.activeOffers.find(item => item.id === offerId);
-      set({
-        proactivity: snapshot,
-        ...(outcome.kind === 'refine'
-          ? {
-            offerRefine: {
-              offerId,
-              taskId: outcome.taskId ?? offer?.taskId ?? null,
-              title: offer?.title ?? '主动提醒',
-              reason: offer?.reason ?? '',
-              actionLabel: outcome.actionLabel,
-              text: outcome.text,
-            },
-          }
-          : {}),
-      });
-      // Responding changes the projection host-side (withdrawn offer, accepted intent); pull it now
-      // instead of waiting for the next workspace tick so the card converges immediately.
-      await get().refreshCompanion().catch(() => {});
-      return outcome;
-    },
     async ackDelivery(taskId) {
       const companionState = await getDesktopApi().ackCompanionDelivery({ taskId });
       applyDocumentTheme(companionState.theme, companionState.reduceMotion);
       set({ companionState, ...clearedError });
     },
-    async consumeProactivityOffer(offerId) {
-      const proactivity = await getDesktopApi().proactivityConsumeOffer({ offerId });
-      set({ proactivity });
-    },
     async setFocusedTask(taskId) {
       await getDesktopApi().setCompanionFocusTask({ taskId });
     },
-    clearOfferRefine() { set({ offerRefine: null }); },
     async openCognition() {
       set({ cognitionOpen: true, cognitionError: null, cognitionNotice: null });
       await get().refreshCognition();
@@ -1281,23 +1117,7 @@ let retrying = false;
         throw error;
       }
     },
-    async triggerCognitionDream() {
-      set({ cognitionBusy: true, cognitionError: null, cognitionNotice: null });
-      try {
-        const report = await getDesktopApi().cognitionTriggerDream();
-        set({ cognitionNotice: cognitionDreamNotice(report) });
-        await get().refreshCognition();
-        return report;
-      } catch (error) {
-        set({ cognitionError: formatUiError(error).message });
-        throw error;
-      } finally {
-        set({ cognitionBusy: false });
-      }
-    },
     clearCognitionFeedback() { set({ cognitionError: null, cognitionNotice: null }); },
-    setCognitionNotice(notice) { set({ cognitionNotice: notice, cognitionError: null }); },
-    setCognitionError(error) { set({ cognitionError: error, cognitionNotice: null }); },
     consumeCompanionHandoff() {
       const next = get().companionHandoff;
       if (next) set({ companionHandoff: null });

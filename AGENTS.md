@@ -37,7 +37,7 @@
 - TDD 优先单跑受影响测试，涉及灵动岛或浏览器上下文时补跑对应 E2E；收尾按影响范围运行 `check` / `build` / `test`，严禁删减断言或放宽门槛。
 - UI 或灵动岛变更使用仓库的 [verify](.agents/skills/verify/SKILL.md)，按[功能索引](.agents/skills/verify/features/README.md)跑隔离 smoke。把 `work/verify-evidence/<run-id>/` 与 stdout 摘要带到审查。模拟输入、真实运行和真人验收分别报告。
 - macOS 上启动真实 Electron 窗口的测试与烟测须串行执行。
-- 涉及[认知整理](.agents/skills/cognition-dreamer/SKILL.md)、[主动提醒](.agents/skills/proactivity-lifecycle/SKILL.md)或 [Codex 重投](.agents/skills/codex-redelivery/SKILL.md)的不变量时，先核对模型覆盖路径和同步基线。实现变化时用 `maintain-formal-verification-skill` 核对差异，再用 `statechart` 验证。未同步的结果只证明模型本身。
+- 涉及 [Codex 重投](.agents/skills/codex-redelivery/SKILL.md)的不变量时，先核对模型覆盖路径和同步基线。实现变化时用 `maintain-formal-verification-skill` 核对差异，再用 `statechart` 验证。未同步的结果只证明模型本身。
 - 审阅前完成适用检查。修复后复验原场景。交付时列明版本、范围、实际命令和结果、证据及未覆盖项。要求独立审阅时，注明审阅者和结论，缺失时标为待审。
 
 ## 协作约定

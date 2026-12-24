@@ -14,7 +14,6 @@ import { projectIslandSurface, selectedIslandCard } from './island-projector.ts'
 import type {
   IslandPendingIntervention, IslandProjection, IslandProjectorInput, IslandSelection, IslandTaskSnapshot,
 } from './island-projector.ts';
-import type { CommitmentRecord, OfferRecord } from '../core/proactivity-contract.ts';
 import { desktopControlBannerSchema, type DesktopControlBanner } from './companion-state.ts';
 import type { IslandDisplayGeometry, IslandDrawerTab, IslandSurface } from './island-machine.ts';
 import type { HelperDisplayMetrics, HelperDragState, HelperDragZone, HelperStatus } from './macos-helper-contract.ts';
@@ -150,7 +149,7 @@ const clearUnreadTaskIds = z.array(z.uuid()).max(100).optional();
 export const setCompanionSurfaceInputSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('collapse'), clearUnreadTaskIds }).strict(),
   z.object({
-    action: z.literal('show_item'), kind: z.enum(['approval', 'delivery', 'offer']),
+    action: z.literal('show_item'), kind: z.enum(['approval', 'delivery']),
     key: z.string().min(1).max(2048),
   }).strict(),
   z.object({
@@ -184,11 +183,6 @@ export const setCompanionFocusTaskInputSchema = z.object({
   taskId: z.uuid().nullable(),
 }).strict();
 export type SetCompanionFocusTaskInput = z.infer<typeof setCompanionFocusTaskInputSchema>;
-
-export const companionOfferCollapseInputSchema = z.object({
-  offerId: z.uuid(),
-}).strict();
-export type CompanionOfferCollapseInput = z.infer<typeof companionOfferCollapseInputSchema>;
 
 export const setAppPreferencesInputSchema = z.object({
   theme: appThemeSchema.or(z.literal('system')).optional(),
@@ -229,14 +223,12 @@ export type CompanionEvent =
 
 export const WINDOW_STATE_FILE = 'window-state.json';
 
-/** Content the host feeds from the workspace + proactivity store; island flags stay controller-owned. */
+/** Content the host feeds from the workspace; island flags stay controller-owned. */
 export type IslandProjectionContent = {
   externalReceipts?: IslandProjectorInput['externalReceipts'];
   externalDeliveries?: IslandProjectorInput['externalDeliveries'];
   tasks: readonly IslandTaskSnapshot[];
   pendingInterventions?: readonly IslandPendingIntervention[];
-  activeOffers?: readonly OfferRecord[];
-  dueCommitments?: readonly CommitmentRecord[];
   hasActiveTasks?: boolean;
 };
 
@@ -360,8 +352,7 @@ export class DualWindowController {
   private dismissedPendingKeys = new Set<string>();
   private focusedInterventionKey: string | null = null;
   private focusedTaskId: string | null = null;
-  private collapsedOfferIds: string[] = [];
-  private collapsedDeliveries = new Map<string, string | undefined>();
+  private collapsedDeliveries = new Set<string>();
   private content: IslandProjectionContent | null = null;
   private helperStatus: HelperStatus = 'unsupported';
   private helperDisplays: HelperDisplayMetrics[] = [];
@@ -441,7 +432,6 @@ export class DualWindowController {
     this.permissionSetupActive = false;
     this.permissionSetup = { steps: [], totalSteps: 0, completedCount: 0 };
     this.dismissedPermissionKinds.clear();
-    this.collapsedOfferIds = [];
     this.collapsedDeliveries.clear();
     this.content = null;
     this.selected = undefined;
@@ -507,11 +497,10 @@ export class DualWindowController {
    * callers that only track booleans (window-topology unit tests, minimal compositions).
    */
   private buildProjection(): IslandProjection {
-    const base: Omit<IslandProjectorInput, 'tasks' | 'pendingInterventions' | 'activeOffers' | 'dueCommitments' | 'hasActiveTasks'> = {
+    const base: Omit<IslandProjectorInput, 'tasks' | 'pendingInterventions' | 'hasActiveTasks'> = {
       unreadTaskIds: this.unreadTaskIds,
       focusedTaskId: this.focusedTaskId,
       workbenchFocused: this.mainFocused,
-      collapsedOfferIds: this.collapsedOfferIds,
       collapsedDeliveries: this.collapsedDeliveries,
       dismissedInterventionKeys: this.dismissedPendingKeys,
       currentFocusInterventionKey: this.focusedInterventionKey,
@@ -542,7 +531,6 @@ export class DualWindowController {
           interventionKey: this.pendingInterventionKey,
         }]
         : [],
-      activeOffers: [],
       hasActiveTasks: this.hasActiveTasks,
     });
   }
@@ -634,24 +622,12 @@ export class DualWindowController {
     return this.notify();
   }
 
-  /** Tier-1 auto-popup collapse; never mutates mutes and never drops the queued offer. */
-  collapseOffer(offerId: string): CompanionWindowState {
-    if (this.selected?.kind === 'offer' && this.selected.key === offerId) this.selected = undefined;
-    else if (this.collapsedOfferIds.includes(offerId)) return this.getState();
-    this.collapsedOfferIds = [...this.collapsedOfferIds, offerId];
-    // Collapsing leaves the interactive offer surface for idle/live_tasks: restore click-through.
-    this.passthroughRequested = true;
-    this.applyMousePassthrough();
-    return this.notify();
-  }
-
   private syncFocusedInterventionKey(projection: IslandProjection = this.buildProjection()): void {
     this.focusedInterventionKey = projection.focusCard?.kind === 'approval'
       ? projection.focusCard.interventionKey
       : null;
   }
 
-  /** Host data feed: task summaries, pending interventions, active offers and due commitments. */
   setIslandContent(input: IslandProjectionContent, unreadIds: string[] = []): CompanionWindowState {
     const before = this.buildProjection();
     if (this.collapsedDeliveries.size) {
@@ -672,13 +648,9 @@ export class DualWindowController {
       externalReceipts: input.externalReceipts,
       externalDeliveries: input.externalDeliveries,
       pendingInterventions: input.pendingInterventions ? [...input.pendingInterventions] : undefined,
-      activeOffers: input.activeOffers ? [...input.activeOffers] : [],
-      dueCommitments: input.dueCommitments ? [...input.dueCommitments] : [],
       hasActiveTasks: input.hasActiveTasks,
     };
     if (this.focusedTaskId && !activeIds.has(this.focusedTaskId)) this.focusedTaskId = null;
-    const offerIds = new Set((input.activeOffers ?? []).map(offer => offer.id));
-    this.collapsedOfferIds = this.collapsedOfferIds.filter(id => offerIds.has(id));
     const after = this.buildProjection();
     for (const key of this.dismissedPendingKeys) {
       if (!after.groupedQueue.approvals.some(card => card.interventionKey === key)) this.dismissedPendingKeys.delete(key);
@@ -849,7 +821,7 @@ export class DualWindowController {
     } else if (value.action === 'collapse') {
       const surfaceBefore = before.surface;
       if (focusBefore?.kind === 'delivery') {
-        this.collapsedDeliveries = new Map(before.groupedQueue.deliveries.map(card => [card.taskId, card.mergedOffer?.offerId]));
+        this.collapsedDeliveries = new Set(before.groupedQueue.deliveries.map(card => card.taskId));
       }
       if (surfaceBefore === 'permission_setup') {
         for (const step of this.permissionSetup.steps) this.dismissedPermissionKinds.add(step.kind);

@@ -33,8 +33,7 @@ export function isInteractiveIslandSurface(surface: IslandSurface): boolean {
     || surface === 'input'
     || surface === 'approval'
     || surface === 'permission_setup'
-    || surface === 'delivery'
-    || surface === 'offer';
+    || surface === 'delivery';
 }
 
 /** Only native file drag needs the whole canvas; everything else is renderer hit-tested. */

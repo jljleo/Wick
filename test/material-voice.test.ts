@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { HostWindow } from '../src/electron/host-app.ts';
 import { MaterialWindows } from '../src/electron/material-windows.ts';
-import { MockWindow } from './proactivity-host-harness.ts';
+import { MockWindow } from './host-harness.ts';
 
 const answer = () => ({ kind: 'message' as const, taskId: randomUUID(), messageId: randomUUID() });
 

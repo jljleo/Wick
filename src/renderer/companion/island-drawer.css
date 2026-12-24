@@ -262,7 +262,7 @@
 }
 
 .island-task-heading, .island-task-trigger, .island-task-controls, .island-task-actions,
-.island-task-state, .island-task-facts, .island-task-facts span, .island-run-check,
+.island-task-state, .island-task-facts, .island-task-facts span,
 .island-task-search :is(header, label, footer, [role="option"]) {
   display: flex;
   align-items: center;
@@ -338,26 +338,12 @@
 .island-task-facts > div + div { padding-left: 24px; border-left: 1px solid var(--border-subtle); }
 .island-task-facts span { color: var(--text-secondary); font-size: 14px; }
 .island-task-facts strong { display: block; margin-top: 4px; font-size: 20px; color: var(--status-green); }
-.island-task-facts [data-pending] strong { color: var(--status-amber); }
 .island-task-actions {
-  justify-content: space-between;
-  flex-wrap: wrap;
   border-top: 1px solid var(--border-subtle);
   padding-top: 12px;
   min-height: 44px;
 }
 .island-task-actions .island-text-button { font-size: 14px; padding: 0; gap: 8px; }
-.island-run-check {
-  padding: 7px 14px;
-  border-radius: 32px;
-  border: 1px solid color-mix(in srgb, var(--accent-text) 55%, transparent);
-  color: var(--accent-text);
-  background: transparent;
-  cursor: pointer;
-  font-size: 14px;
-}
-.island-run-check:hover { background: var(--accent-soft); }
-.island-run-check:disabled { opacity: .55; }
 .island-side-task {
   --side-gap: clamp(14px, calc(9vw - 54px), 50px);
   --angle: -4deg;
@@ -480,7 +466,7 @@
   .island-task-trigger { font-size: 16px; gap: 8px; }
   .island-task-heading { gap: 4px; }
   .island-task-badge { font-size: 12px; }
-  .island-task-actions .island-text-button, .island-run-check { font-size: 12px; }
+  .island-task-actions .island-text-button { font-size: 12px; }
 }
 
 .island-live-activity {
@@ -950,7 +936,7 @@
   max-height: min(520px, calc(100vh - var(--island-safe-top, 0px) - 52px));
 }
 
-/* Tier-2 pinned grouped queue (审批 / 交付 / 请缨) at the top of the 任务 tab. */
+/* Tier-2 pinned grouped queue (审批 / 交付) at the top of the 任务 tab. */
 .island-grouped-queue {
   position: sticky;
   top: 0;
@@ -1069,70 +1055,6 @@
   flex: 1;
   overflow: hidden;
   color: var(--text-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.island-grouped-item-flag {
-  flex-shrink: 0;
-  color: var(--accent-text);
-  font-size: 12px;
-}
-
-.island-grouped-item-open {
-  flex-shrink: 0;
-  color: var(--text-muted);
-}
-
-/* `refine` reference bar inside the drawer chat tab; cancelling it never clears user edits. */
-.island-offer-refine-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  padding: 7px 8px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-}
-
-.island-offer-refine-copy {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.island-offer-refine-label {
-  color: var(--accent-text);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.island-offer-refine-title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.island-offer-refine-action {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.island-offer-refine-reason {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

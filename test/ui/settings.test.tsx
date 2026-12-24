@@ -424,8 +424,8 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
   for (const group of ['命令权限', '技能', 'MCP Server']) {
     expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
-  // 命令总开关 + 内置 4 项技能启停开关。
-  expect(screen.getAllByRole('checkbox')).toHaveLength(5);
+  // 命令总开关 + 内置 2 项技能启停开关。
+  expect(screen.getAllByRole('checkbox')).toHaveLength(3);
   expect(screen.getByRole('checkbox', { name: '受控命令总开关' })).toBeChecked();
   expect(screen.getByText('Seatbelt 已启用')).toBeInTheDocument();
   const safetyDetails = screen.getByText('查看命令安全边界').closest('details') as HTMLDetailsElement;

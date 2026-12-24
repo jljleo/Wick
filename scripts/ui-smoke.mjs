@@ -276,15 +276,15 @@ async function assertVisibleInViewport(page, selector, label, { minWidth = 1, mi
 }
 
 const opts = parseArgs(process.argv.slice(2));
-if (opts.preset === 'codex' && opts.theme === 'both') {
-  // Approvals, unread briefs and follow-ups outlive a theme switch. Start each pass with a fresh profile.
+if (['codex', 'workbench', 'all'].includes(opts.preset) && opts.theme === 'both') {
+  // History, unread deliveries and drafts persist. Give each theme the same initial workspace.
   const themes = ['dark', 'light'];
   const reports = themes.map(theme => JSON.parse(execFileSync(process.execPath, [
     process.argv[1], '--preset', opts.preset, '--theme', theme, '--size', `${opts.width}x${opts.height}`, '--out', opts.outDir,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })));
   for (const report of reports) {
     assert.ok(report.ok);
-    assert.equal(report.shots.length, 26);
+    if (opts.preset === 'codex') assert.equal(report.shots.length, 26);
   }
   writeFileSync(1, JSON.stringify({ ...reports[0], themes, shots: reports.flatMap(report => report.shots) }, null, 2) + '\n');
   process.exit(0);
@@ -389,44 +389,18 @@ const secondLiveTask = store.workspace.createTask({ title: '整理面试提纲',
 if (opts.preset === 'cognition' || opts.preset === 'all') {
   const nowIso = new Date().toISOString();
   store.cognition.upsertMemory({
-    id: '11111111-1111-4111-8111-111111111111', scope: 'project', scopeKey: 'Wick',
-    condition: '汇报进展', content: '先给结论，再给三条细节', origin: 'explicit',
+    id: '11111111-1111-4111-8111-111111111111', scope: 'global',
+    content: '先给结论，再给三条细节', origin: 'explicit',
     evidenceRefs: ['session:seed#turn:1'], nowIso,
   });
-  store.cognition.upsertMemory({
-    id: '22222222-2222-4222-8222-222222222222', scope: 'global',
-    condition: '讲技术原理', content: '解释原理时给一个具体例子', origin: 'inferred',
-    evidenceRefs: ['message:12'], nowIso,
-  });
-  store.cognition.upsertAttention({
-    id: '33333333-3333-4333-8333-333333333333', summary: '周五前给出阶段 A 验收',
-    dueAt: '2026-12-18T00:00:00.000Z', linkedTaskIds: [continuedTask.task.id], nowIso,
-  });
-  store.cognition.setMeta('dreamer', {
-    watermarkRowId: 0, day: '', dreamsToday: 0,
-    lastReport: {
-      status: 'committed', ranAt: nowIso, processedTurns: 4, addedInferred: 1,
-      narrowedCount: 1, expiredCount: 0, discardedByTombstone: 1,
-    },
-  }, nowIso);
-  // 高数量与长内容边界：960×640 下卡片与设置区不得横向溢出。
   const bulkIso = new Date(Date.now() - 1000).toISOString();
   for (let index = 0; index < 52; index += 1) {
     store.cognition.upsertMemory({
       id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-      scope: index % 7 === 0 ? 'temporary' : 'global',
-      condition: `场景 ${index}`,
+      scope: 'global',
       content: `第 ${index} 条长期偏好：${'很长的偏好细节'.repeat(30)}`.slice(0, 300),
-      origin: index % 3 === 0 ? 'inferred' : 'explicit',
+      origin: 'explicit',
       evidenceRefs: [`message:${index}`], nowIso: bulkIso,
-    });
-  }
-  for (let index = 0; index < 8; index += 1) {
-    store.cognition.upsertAttention({
-      id: `00000000-0000-4000-9000-${String(index).padStart(12, '0')}`,
-      summary: `持续关注 ${index}：等待阶段 A 的后续确认`,
-      dueAt: `2026-12-${String(20 + index).padStart(2, '0')}T00:00:00.000Z`,
-      linkedTaskIds: [], nowIso: bulkIso,
     });
   }
 }
@@ -475,18 +449,6 @@ await mcpStore.load();
 const mcpFixtureServer = await mcpStore.upsert({ name: '本地工具示例', transport: { transport: 'http', url: 'https://example.invalid/mcp' } });
 // Legacy profile with external polling off plus one paused/not-yet-trusted read-only binding so the workbench panel
 // can prove the「待重新信任」state without inventing trust in the smoke profile.
-await writeFile(join(dataDir, 'proactivity-settings.json'), `${JSON.stringify({
-  version: 1,
-  enabled: true,
-  tier: 'A',
-  sources: { internalTasks: true, commitments: true, dreamerCandidates: false, externalMcp: false },
-  maxGateCallsPerDay: 12,
-  mcpSources: [{
-    id: randomUUID(), serverId: mcpFixtureServer.id, toolName: 'read_today',
-    arguments: { query: 'today' }, category: 'external_signal',
-    label: '今日待办', enabled: false, pollIntervalMinutes: 30,
-  }],
-}, null, 2)}\n`);
 const stageBArtifacts = join(dataDir, 'artifacts', longTask.task.id);
 await mkdir(stageBArtifacts, { recursive: true });
 await writeFile(join(stageBArtifacts, 'weekly-report.md'), '# 周报\n本周完成阶段 B 收口。\n');
@@ -608,14 +570,14 @@ input.on('line', line => {
     fs.writeFileSync(target+'.tmp', JSON.stringify(result));
     return fs.renameSync(target+'.tmp', target);
   }
-  if (params?.threadId?.startsWith('smoke-mobile-')) {
+  if (params?.threadId?.startsWith('smoke-supplement-')) {
     if (method === 'thread/resume' || method === 'thread/read') {
       return send({ id, result: { thread: { id: params.threadId, cwd: '/projects/login',
         status: { type: 'idle' }, turns: [{ id: 'desktop', status: 'completed', items: [] }] } } });
     }
     if (method === 'turn/start') {
       fs.appendFileSync(__dirname+'/'+params.threadId, JSON.stringify(params)+'\\n');
-      return send({ id, result: { turn: { id: 'mobile' } } });
+      return send({ id, result: { turn: { id: 'supplement' } } });
     }
   }
   const turns = params?.threadId === 'smoke-ongoing' ? [{id:'current',status:'inProgress'}] : [];
@@ -722,74 +684,6 @@ try {
     return companion ? companion.isVisible() : null;
   });
   assert.equal(companionVisible, true, 'Main window focus must keep the island visible without blocking it');
-
-  // Stage C quiet rows: commitments/mutes never change the island surface, so they can be seeded
-  // after the startup check and before the cognition panel opens.
-  const seedStageCQuiet = async () => {
-    if (opts.preset === 'onboarding') return;
-    const now = Date.now();
-    const stageCStore = new Store(join(dataDir, TASK_DATABASE));
-    const at = new Date(now).toISOString();
-    stageCStore.proactivity.insertCommitment({
-      id: randomUUID(), summary: '复查登录材料', condition: '两份材料的登录方式仍然不一致',
-      entityRefs: [], taskId: null, checkAt: new Date(now + 3_600_000).toISOString(),
-      expiresAt: new Date(now + 7_200_000).toISOString(), status: 'pending', resultSummary: null,
-      createdAt: at, updatedAt: at,
-    });
-    stageCStore.proactivity.insertCommitment({
-      id: randomUUID(), summary: '核对构建', condition: '构建仍然失败',
-      entityRefs: [], taskId: null, checkAt: new Date(now - 7_200_000).toISOString(),
-      expiresAt: new Date(now - 3_600_000).toISOString(), status: 'resolved_silently',
-      resultSummary: '构建已恢复，无需打扰。', createdAt: at, updatedAt: at,
-    });
-    stageCStore.proactivity.insertMute({
-      id: randomUUID(), scopeKind: 'category', scopeKey: 'review', label: '审阅提醒（24 小时）',
-      expiresAt: new Date(now + 24 * 3_600_000).toISOString(), createdAt: at,
-    });
-    stageCStore.proactivity.insertMute({
-      id: randomUUID(), scopeKind: 'entity', scopeKey: 'task:login', label: '登录材料（永久）',
-      expiresAt: null, createdAt: at,
-    });
-    stageCStore.close();
-  };
-  await seedStageCQuiet();
-
-  const seedStageCOffers = async () => {
-    const now = Date.now();
-    const at = new Date(now).toISOString();
-    const expiresAt = new Date(now + 24 * 3_600_000).toISOString();
-    const stageCStore = new Store(join(dataDir, TASK_DATABASE));
-    const deliveryTask = stageCStore.workspace.createTask({ title: '登录材料待查看', model });
-    const run = stageCStore.agents.startTurn(deliveryTask.session.id, '核对登录材料', null, randomUUID());
-    const standaloneId = randomUUID();
-    stageCStore.proactivity.insertOffer({
-      id: standaloneId, sourceKind: 'dreamer_candidates', dedupKey: 'smoke:standalone-offer',
-      evidenceFingerprint: 'smoke:standalone-fp', category: 'review', taskId: null,
-      title: '晨间候选：先整理今日会议要点', reason: '昨晚提到今天要交周报，可以先列出会议重点。',
-      actions: [{ id: 'ask', label: '让 Wick 看看', kind: 'dispatch_home', prompt: '请先整理今日会议要点' }],
-      preview: '今日 10:00 产品评审 / 14:00 设计对齐',
-      invalidation: { expiresAt }, status: 'active', expiresAt,
-      surfacedAt: at, respondedAt: null, createdAt: new Date(now + 1000).toISOString(),
-    });
-    const mergedOfferId = randomUUID();
-    stageCStore.proactivity.insertOffer({
-      id: mergedOfferId, sourceKind: 'task_settled', dedupKey: 'smoke:task-delivery-offer',
-      evidenceFingerprint: 'smoke:delivery-fp', category: 'task_settled', taskId: deliveryTask.task.id,
-      title: '继续核对登录流程', reason: '登录方式会影响表单和测试用例。',
-      actions: [
-        { id: 'open', label: '查看任务', kind: 'open_workbench', taskId: deliveryTask.task.id },
-        { id: 'ask', label: '继续核对', kind: 'dispatch_task', taskId: deliveryTask.task.id, prompt: '继续核对登录材料' },
-      ],
-      preview: '可整理两种方案的差异，列出待确认项。',
-      invalidation: { expiresAt, boundTaskId: deliveryTask.task.id, boundRunId: run.id },
-      status: 'active', expiresAt, surfacedAt: at, respondedAt: null, createdAt: at,
-    });
-    stageCStore.close();
-    return {
-      taskId: deliveryTask.task.id, sessionId: deliveryTask.session.id, runId: run.id,
-      offerIds: [standaloneId, mergedOfferId],
-    };
-  };
 
   for (const theme of themes) {
     await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), theme);
@@ -925,7 +819,7 @@ try {
         db.externalSessions.receipt(dispatchId, 'running', 'started', turn);
         db.externalSessions.finish(thread, turn, 'completed', { dispatchId, drainQueue: false, verification: {
           requirements: ['检查登录页'], reportedItems: ['修复登录按钮'], verifiedItems: ['接口未改动'],
-          unverifiedGaps: ['移动端表现'], pendingNextTurnSupplements: ['保留配色'], needsUserDecision: [],
+          unverifiedGaps: ['键盘操作'], pendingNextTurnSupplements: ['保留配色'], needsUserDecision: [],
           wickTokens: 0, externalTokens: null, read: false, followupId, pendingFollowup: true,
         }, followup: {
           externalSessionId, homeRunId, dispatchId: followupId, kind: 'evidence_followup', userRawText: '内部只读补查',
@@ -984,7 +878,7 @@ try {
       await brief.getByRole('button', { name: '标为已读', exact: true }).waitFor({ timeout: 5000 });
       for (const panel of [brief, delivery]) {
         await panel.getByRole('button', { name: '打开原会话', exact: true }).waitFor({ timeout: 5000 });
-        for (const text of ['修复登录按钮（Codex 自报）', '接口未改动', '未核实 · 移动端表现', '补充已排到下一轮，本轮未生效']) {
+        for (const text of ['修复登录按钮（Codex 自报）', '接口未改动', '未核实 · 键盘操作', '补充已排到下一轮，本轮未生效']) {
           await panel.getByText(text, { exact: true }).waitFor({ timeout: 5000 });
         }
       }
@@ -1031,8 +925,8 @@ try {
       await smokeCodexMaterial({ app, companion, outDir: opts.outDir, shots, theme, consoleErrors, pageErrors });
       await delivery.getByRole('button', { name: '已读', exact: true }).click();
       await delivery.waitFor({ state: 'hidden' });
-      await brief.getByText(/未核实.*移动端/).waitFor({ state: 'hidden' });
-      await main.getByText(/未核实.*移动端/).first().waitFor();
+      await brief.getByText(/未核实.*键盘操作/).waitFor({ state: 'hidden' });
+      await main.getByText(/未核实.*键盘操作/).first().waitFor();
       await companion.bringToFront();
       await live.getByText('已收到补充').click({ timeout: 5000 });
       await chooseCard('登录页');
@@ -1044,7 +938,7 @@ try {
       assert.equal(recentState.recentExternalDelivery.external.externalSessionId, externalSessionId);
       assert.equal(recentState.recentExternalDelivery.taskId, dispatchId);
       assert.equal(await recent.locator(':scope > strong').innerText(), '登录页');
-      await recent.getByText('未核实 · 移动端表现', { exact: true }).waitFor({ timeout: 5000 });
+      await recent.getByText('未核实 · 键盘操作', { exact: true }).waitFor({ timeout: 5000 });
       await recent.getByRole('button', { name: '打开原会话', exact: true }).waitFor({ timeout: 5000 });
       assert.equal(await recent.getByRole('button', { name: '已读', exact: true }).count(), 0);
       const recentShot = join(opts.outDir, `codex-recent-island-${theme}.png`);
@@ -1217,32 +1111,30 @@ try {
       assert.deepEqual(await readReplyJson(decline),{decision:'decline'});
 
       // Exercise real selection, IPC, SQLite and app-server transport, with a disposable CLI.
-      const mobileSession = randomUUID();
-      const mobileThread = 'smoke-mobile-' + theme;
+      const supplementSession = randomUUID();
+      const supplementThread = 'smoke-supplement-' + theme;
       const original = randomUUID();
-      const mobile = new Store(join(dataDir, TASK_DATABASE));
+      const supplementDb = new Store(join(dataDir, TASK_DATABASE));
       try {
-        mobile.externalSessions.register(mobileSession, mobileThread, '/projects/login', '修复登录按钮');
-        mobile.externalSessions.record({
-          dispatchId: original, externalSessionId: mobileSession, homeRunId: randomUUID(), kind: 'initial',
-          userRawText: '修复登录按钮，检查手机端', deliveryMode: 'started', receiptState: 'running',
+        supplementDb.externalSessions.register(supplementSession, supplementThread, '/projects/login', '修复登录按钮');
+        supplementDb.externalSessions.record({
+          dispatchId: original, externalSessionId: supplementSession, homeRunId: randomUUID(), kind: 'initial',
+          userRawText: '修复登录按钮，检查键盘操作', deliveryMode: 'started', receiptState: 'running',
           externalTurnId: 'desktop', createdAt: new Date().toISOString(),
         });
-        mobile.externalSessions.receipt(original, 'running', 'started', 'desktop');
-        mobile.externalSessions.finish(mobileThread, 'desktop', 'completed', { dispatchId: original, drainQueue: false, verification: {
+        supplementDb.externalSessions.receipt(original, 'running', 'started', 'desktop');
+        supplementDb.externalSessions.finish(supplementThread, 'desktop', 'completed', { dispatchId: original, drainQueue: false, verification: {
           requirements: ['修复登录按钮'], reportedItems: ['登录按钮现在可以点击了。\n- `npm test` 通过'],
           verifiedItems: ['接口未改动（git diff · 当前工作区接口文件）','测试通过（协议）· npm test · 退出码 0'],
-          unverifiedGaps: ['移动端验证记录'], pendingNextTurnSupplements: [], needsUserDecision: ['是否需要进一步验证'],
+          unverifiedGaps: ['键盘操作'], pendingNextTurnSupplements: [], needsUserDecision: ['是否需要进一步验证'],
           wickTokens: 0, externalTokens: null, read: false, followupId: null,
         } });
-      } finally { mobile.close(); }
-      await main.evaluate(externalSessionId => window.wick.externalSessionsSetFollow({ externalSessionId, followState: 'following' }), mobileSession);
+      } finally { supplementDb.close(); }
+      await main.evaluate(externalSessionId => window.wick.externalSessionsSetFollow({ externalSessionId, followState: 'following' }), supplementSession);
       await delivery.getByRole('button', { name: '查看任务 修复登录按钮' }).click({ timeout: 5000 });
       await frontCard.getByText('修复登录按钮', { exact: true }).waitFor({ timeout: 5000 });
       assert.doesNotMatch(await frontCard.innerText(), /\/projects|npm test|命令记录|退出码/);
-      const verifyMobile = frontCard.getByRole('button', { name: '也测下手机端' });
-      await verifyMobile.waitFor({timeout: 5000});
-      assert.match(await frontCard.innerText(), /手机端\s*待验证/);
+      assert.equal(await frontCard.getByRole('button', { name: '也测下手机端' }).count(), 0);
       const captureDeck = async stage => {
         const path = join(opts.outDir, 'codex-' + stage + '-' + theme + '.png');
         await companion.screenshot({path, animations:'disabled'});
@@ -1250,20 +1142,20 @@ try {
       };
       await captureDeck('deck');
       const draft = companion.getByTestId('companion-command-input');
-      await draft.fill('先保留这份草稿');
-      await verifyMobile.click({timeout: 5000});
+      const supplement = '请检查键盘操作并报告实际结果。';
+      await draft.fill(supplement);
+      await draft.press('Enter');
       await expect.poll(() => companion.evaluate(async session => (await window.wick.getCompanionState())
-        .projection.externalReceipts?.filter(r => r.externalSessionId === session && r.receiptState === 'running').length, mobileSession),
+        .projection.externalReceipts?.filter(r => r.externalSessionId === session && r.receiptState === 'running').length, supplementSession),
         {timeout: 5000}).toBe(1);
-      const messages = (await readFile(join(workRoot, mobileThread), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      const messages = (await readFile(join(workRoot, supplementThread), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       assert.equal(messages.length, 1);
-      assert.equal(messages[0].threadId, mobileThread);
-      assert.deepEqual(messages[0].input, [{type:'text', text:'请对上一轮的改动执行移动端测试，报告实际验证步骤和结果。若无法执行，请说明原因和未验证项。', text_elements:[]}]);
-      assert.equal(await draft.inputValue(), '先保留这份草稿');
-      assert.equal(await verifyMobile.count(), 0);
-      assert.doesNotMatch(await frontCard.innerText(), /手机端已通过|移动端测试已通过/);
-      await captureDeck('followup');
+      assert.equal(messages[0].threadId, supplementThread);
+      assert.deepEqual(messages[0].input, [{ type: 'text', text: supplement, text_elements: [] }]);
+      await expect.poll(() => draft.inputValue()).toBe('');
+      await draft.focus();
       assert.equal(await frontCard.locator('#island-front-title').innerText(), '修复登录按钮');
+      await captureDeck('followup');
 
       continue;
     }
@@ -1292,112 +1184,31 @@ try {
 
     if (opts.preset === 'cognition' || opts.preset === 'all') {
       await main.getByTestId('nav-workbench').click();
-      await main.getByRole('button', { name: 'Wick 眼中的我' }).click();
-      await main.getByRole('heading', { name: 'Wick 眼中的我' }).waitFor({ state: 'visible' });
-      await main.getByText('你告诉我的', { exact: true }).first().waitFor({ state: 'visible' });
-      await main.getByText('我推测的', { exact: true }).first().waitFor({ state: 'visible' });
-      await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
+      await main.getByRole('button', { name: '个人偏好', exact: true }).click();
+      await main.getByRole('heading', { name: '个人偏好' }).waitFor({ state: 'visible' });
+      const panel = main.locator('.cognition-panel');
+      await panel.getByText('先给结论，再给三条细节', { exact: true }).waitFor();
+      assert.equal(await panel.locator('article').count(), 53);
+      assert.equal(await panel.getByText(/推测|关注|空闲整理|守约|主动提醒/).count(), 0);
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
       const cognitionMetrics = await main.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         clientWidth: document.documentElement.clientWidth,
       }));
       assert.equal(cognitionMetrics.scrollWidth <= cognitionMetrics.clientWidth + 1, true,
-        `认知面板横向溢出: ${JSON.stringify(cognitionMetrics)}`);
-      const cognitionShot = join(opts.outDir, `cognition-${theme}.png`);
+        `偏好面板横向溢出: ${JSON.stringify(cognitionMetrics)}`);
+      const cognitionShot = join(opts.outDir, `preferences-${theme}.png`);
       await main.screenshot({ path: cognitionShot });
       shots.push(cognitionShot);
-      // 52 条明确偏好会把推测组压到首屏之外；筛到推测来源再证明清空入口真实可见。
-      await main.getByRole('tab', { name: /我推测的/ }).click();
-      assert.equal(await main.getByRole('tab', { name: /我推测的/ }).getAttribute('data-state'), 'active',
-        '推测筛选标签必须处于选中态');
-      assert.equal(await main.getByRole('tab', { name: /我推测的/ }).getAttribute('aria-selected'), 'true',
-        '推测筛选标签必须向读屏器报告选中');
-      const tabStates = await main.evaluate(() => [...document.querySelectorAll('.cognition-panel [role="tab"]')]
-        .map(tab => ({ text: tab.textContent?.trim() ?? '', state: tab.getAttribute('data-state') })));
-
-      const activeTabs = tabStates.filter(tab => tab.state === 'active');
-      assert.equal(activeTabs.length, 1, `同时只能有一个来源标签选中: ${JSON.stringify(tabStates)}`);
-      assert.match(activeTabs[0]?.text ?? '', /我推测的/, `选中的来源标签必须是我推测的: ${JSON.stringify(tabStates)}`);
-      await main.waitForFunction(
-        () => document.getAnimations().every(animation => animation.playState !== 'running'),
-        undefined, { timeout: 2000 },
-      ).catch(() => {});
-      await main.waitForTimeout(60);
-      await main.getByRole('button', { name: '清空推测' }).waitFor({ state: 'visible' });
-      const inferredShot = join(opts.outDir, `cognition-inferred-${theme}.png`);
-      await main.screenshot({ path: inferredShot });
-      shots.push(inferredShot);
-      // 证明来源筛选里的编辑/移除/清空入口真的可操作，但只打开再取消，不改动种子数据。
-      await main.getByRole('button', { name: /编辑 解释原理时给一个具体例子/ }).click();
-      await main.getByLabel('偏好内容').waitFor({ state: 'visible' });
-      await main.locator('article').filter({ has: main.getByLabel('偏好内容') })
-        .getByRole('button', { name: '取消' }).click();
-      await main.getByRole('button', { name: /移除 解释原理时给一个具体例子/ }).click();
-      const retractDialog = main.getByRole('alertdialog');
-      await retractDialog.waitFor({ state: 'visible' });
-      assert.match(await retractDialog.textContent() ?? '', /原始对话记录仍会保留/);
-      await retractDialog.getByRole('button', { name: '取消' }).click();
-      await retractDialog.waitFor({ state: 'hidden' });
-      await main.getByRole('button', { name: '清空推测' }).click();
-      await main.getByRole('alertdialog').waitFor({ state: 'visible' });
-      await main.getByRole('alertdialog').getByRole('button', { name: '取消' }).click();
-      await main.getByRole('alertdialog').waitFor({ state: 'hidden' });
-      const dreamer = main.locator('section').filter({ has: main.getByRole('heading', { name: '空闲整理', exact: true }) });
-      await dreamer.evaluate(section => section.scrollIntoView({ block: 'start', behavior: 'instant' }));
-      await main.getByRole('checkbox', { name: '开启空闲整理' }).waitFor({ state: 'visible' });
-      assert.equal(await dreamer.evaluate(section => {
-        const panel = section.closest('.cognition-panel').getBoundingClientRect();
-        const rect = section.getBoundingClientRect();
-        return rect.top >= panel.top - 1 && rect.bottom <= panel.bottom + 1;
-      }), true, '空闲整理设置应完整出现在截图中');
-      await main.getByRole('button', { name: '现在整理' }).waitFor({ state: 'visible' });
-      const dreamerMetrics = await main.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-      }));
-      assert.equal(dreamerMetrics.scrollWidth <= dreamerMetrics.clientWidth + 1, true,
-        `认知整理设置横向溢出: ${JSON.stringify(dreamerMetrics)}`);
-      const dreamerShot = join(opts.outDir, `cognition-dreamer-${theme}.png`);
-      await main.screenshot({ path: dreamerShot });
-      shots.push(dreamerShot);
-
-      // Stage C: the「守约与主动提醒」control surface lives inside the same cognition panel.
-      await main.getByTestId('proactivity-section').scrollIntoViewIfNeeded();
-      const externalPolling = main.getByRole('checkbox', { name: '外部只读 MCP 信号源' });
-      await externalPolling.waitFor({ state: 'visible' });
-      assert.equal(await main.getByTestId('proactivity-tier-toggle').count(), 0);
-      assert.equal(await main.getByRole('checkbox', { name: 'Dreamer 候选' }).count(), 0);
-      await main.getByTestId('commitment-list').waitFor({ state: 'visible' });
-      assert.equal(await main.getByTestId('commitment-list').getByText('复查登录材料').count(), 1);
-      assert.equal(await main.getByTestId('mute-rule-list').getByText('审阅提醒（24 小时）').count(), 1);
-      assert.equal(await main.getByTestId('mute-rule-list').getByText('登录材料（永久）').count(), 1);
-      assert.equal(await externalPolling.isChecked(), false);
-      assert.equal(await main.getByRole('checkbox', { name: '守约到期提醒' }).isChecked(), true);
-      assert.equal(await main.getByRole('checkbox', { name: '内部任务提醒' }).isChecked(), true);
-      await externalPolling.scrollIntoViewIfNeeded();
-      await main.waitForTimeout(120);
-      const sourcesShot = join(opts.outDir, `proactivity-sources-${theme}.png`);
-      await main.screenshot({ path: sourcesShot });
-      shots.push(sourcesShot);
-      await main.getByTestId('mcp-source-list').scrollIntoViewIfNeeded();
-      await main.getByTestId('mcp-source-list').getByText('今日待办').waitFor({ state: 'visible' });
-      assert.equal(await main.getByTestId('mcp-source-list').getByText('待重新信任', { exact: true }).count(), 1);
-      const proactivityMetrics = await main.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-        panelOverflow: (() => {
-          const panel = document.querySelector('.cognition-panel');
-          return panel ? panel.scrollWidth > panel.clientWidth + 1 : false;
-        })(),
-      }));
-      assert.equal(proactivityMetrics.scrollWidth <= proactivityMetrics.clientWidth + 1, true,
-        `守约与主动提醒分区横向溢出: ${JSON.stringify(proactivityMetrics)}`);
-      assert.equal(proactivityMetrics.panelOverflow, false,
-        `认知面板内部横向溢出: ${JSON.stringify(proactivityMetrics)}`);
-      await main.waitForTimeout(120);
-      const proactivityShot = join(opts.outDir, `proactivity-${theme}.png`);
-      await main.screenshot({ path: proactivityShot });
-      shots.push(proactivityShot);
+      await panel.getByRole('button', { name: '新增偏好' }).click();
+      await panel.getByLabel('偏好内容').fill('给出一个具体例子');
+      assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      const editShot = join(opts.outDir, `preferences-edit-${theme}.png`);
+      await expect.poll(() => panel.getByRole('button', { name: '保存' }).isEnabled()).toBe(true);
+      await main.screenshot({ path: editShot, animations: 'disabled' });
+      shots.push(editShot);
+      await panel.getByRole('button', { name: '取消' }).click();
+      await panel.getByRole('button', { name: '关闭个人偏好' }).click();
     }
 
     if (opts.preset === 'onboarding') {
@@ -1534,9 +1345,7 @@ try {
         })))}`);
       };
 
-      // 桌面操控急停条：横幅来自 WICK_DESKTOP_SMOKE_MOCK=1 的一次启动注入；
-      // 急停后无法再次注入，只在首个主题截屏并验证收起，浅色主题不重复伪造该状态。
-      if (theme === themes[0]) {
+      // Each isolated profile gets one startup banner from WICK_DESKTOP_SMOKE_MOCK.
       await waitForSurface('desktop_control');
       await companion.locator('[aria-label="桌面操控"]').waitFor({ state: 'visible' });
       assert.equal(await companion.getByText('点击「导出」并选择 PDF').count(), 1);
@@ -1559,19 +1368,12 @@ try {
         && rect.x + rect.width <= controlLayout.width + 1 && rect.y + rect.height <= controlLayout.height + 1;
       assert.ok(insideViewport(controlLayout.stop), `急停按钮必须完整可见: ${JSON.stringify(controlLayout)}`);
       await saveIslandShot('companion-desktop-control');
-      if (themes.length > 1) {
-        // 急停横幅只注入一次，切到另一主题补一张真实渲染的浅色文案，再恢复主题继续。
-        const otherTheme = themes.find(t => t !== theme);
-        await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), otherTheme);
-        await companion.waitForFunction(t => document.documentElement.dataset.theme === t, otherTheme, { timeout: 3000 });
+      const otherTheme = theme === 'dark' ? 'light' : 'dark';
+      for (const next of [otherTheme, theme]) {
+        await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), next);
+        await companion.waitForFunction(t => document.documentElement.dataset.theme === t, next, { timeout: 3000 });
+        await companion.waitForTimeout(120);
         await assertIslandBlack(companion);
-        await companion.waitForTimeout(120);
-        const themedPath = join(opts.outDir, `companion-desktop-control-${otherTheme}.png`);
-        await companion.screenshot({ path: themedPath });
-        shots.push(themedPath);
-        await main.evaluate(t => window.wick.setAppPreferences({ theme: t }), theme);
-        await companion.waitForFunction(t => document.documentElement.dataset.theme === t, theme, { timeout: 3000 });
-        await companion.waitForTimeout(120);
       }
       await companion.getByRole('button', { name: /^急停/ }).click();
       for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -1583,7 +1385,6 @@ try {
       await waitForSurface('idle');
       assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
         .find(win => win.webContents.getURL().includes('window=companion'))?.isVisible()), true);
-      }
 
       // 隐藏主窗后启动两条真实运行，验证两翼实况。
       await app.evaluate(({ BrowserWindow }) => {
@@ -2372,58 +2173,44 @@ try {
       await main.screenshot({ path: coexistenceMainShot });
       shots.push(coexistenceMainShot);
 
-      // Stage C: standalone offer, then the same-task unread delivery + offer composite and the
-      // pinned three-group queue. Offers are seeded after the idle proof so they cannot mask it.
-      const stageC = await seedStageCOffers();
-      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
-      await waitForSurface('offer');
-      await companion.getByTestId('island-offer-card').waitFor({ state: 'visible' });
-      assert.equal(await companion.getByTestId('island-offer-card').count(), 1);
-      await companion.getByText('晨间候选：先整理今日会议要点').first().waitFor({ state: 'visible' });
-      await saveIslandShot('island-offer');
-
-      const stageCFinish = new Store(join(dataDir, TASK_DATABASE));
-      stageCFinish.agents.finishTurn(stageC.sessionId, stageC.runId, 'succeeded', '需求写密码，设计稿写验证码，两份材料仍不一致。', null);
-      stageCFinish.close();
-      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      // Two unread results exercise the grouped delivery queue without requiring an approval.
+      const queueDb = new Store(join(dataDir, TASK_DATABASE));
+      const queued = ['登录材料待查看', '会议纪要待查看'].map(title => {
+        const { task, session } = queueDb.workspace.createTask({ title, model });
+        const run = queueDb.agents.startTurn(session.id, '核对材料', null, randomUUID());
+        return { task, session, run };
+      });
+      const syncQueue = () => companion.evaluate(task => window.wick.renameTask({ taskId: task.id, title: task.title }), queued[0].task);
+      try {
+        await syncQueue();
+        for (const { session, run } of queued) queueDb.agents.finishTurn(session.id, run.id, 'succeeded', '材料已核对。', null);
+      } finally { queueDb.close(); }
+      await syncQueue();
       await waitForSurface('delivery');
       await companion.getByTestId('island-delivery-card').waitFor({ state: 'visible' });
-      await companion.getByTestId('island-delivery-merged-offer').waitFor({ state: 'visible' });
-      assert.equal(await companion.getByTestId('island-delivery-merged-offer').count(), 1,
-        '同一任务的未读交付与请缨必须合并为一张复合卡');
-      const stageCOverflow = companion.getByTestId('island-overflow-badge');
-      await stageCOverflow.waitFor({ state: 'visible' });
-      assert.match((await stageCOverflow.textContent()) ?? '', /\+1/);
-      await saveIslandShot('island-delivery-merged-offer');
+      const queueOverflow = companion.getByTestId('island-overflow-badge');
+      await queueOverflow.waitFor({ state: 'visible' });
+      assert.match((await queueOverflow.textContent()) ?? '', /\+1/);
+      await saveIslandShot('island-deliveries');
       await companion.bringToFront();
-      await stageCOverflow.click();
+      await queueOverflow.click();
       await companion.getByTestId('island-grouped-queue').waitFor({ state: 'visible' });
       await companion.locator('.island-drawer').focus();
       assert.equal(await companion.getByRole('group', { name: '交付' }).count(), 1);
-      assert.equal(await companion.getByRole('group', { name: '请缨' }).count(), 1);
-      assert.equal(await companion.getByText('含请缨', { exact: true }).count(), 1);
+      assert.equal(await companion.getByRole('group', { name: '请缨' }).count(), 0);
       await saveIslandShot('island-queue');
       assert.equal(await companion.getByText('登录材料待查看', { exact: true }).count(), 1, '待看结果不重复铺进历史任务');
       assert.equal(await companion.getByTestId('island-grouped-queue').isVisible(), true, '截图完成时待看队列必须仍可见');
 
-      // Clear the seeded Stage C items so later recipes keep their single-card expectations.
       await companion.evaluate(() => window.wick.setCompanionSurface({ action: 'collapse' }));
-      const stageCUnread = await companion.evaluate(async () =>
+      const queueUnread = await companion.evaluate(async () =>
         (await window.wick.getCompanionState()).unreadTaskIds ?? []);
       await companion.evaluate(ids => window.wick.setCompanionSurface({
         action: 'dismiss_delivery', clearUnreadTaskIds: ids,
-      }), stageCUnread.length ? stageCUnread : [stageC.taskId]);
-      await companion.evaluate(async ids => {
-        // Composite convergence already withdrew the task-bound offer when its delivery was dismissed.
-        const state = await window.wick.proactivityState();
-        const active = new Set(state.activeOffers.map(offer => offer.id));
-        for (const offerId of ids) {
-          if (active.has(offerId)) {
-            await window.wick.proactivityRespondOffer({ offerId, action: { kind: 'dismissOnce' } });
-          }
-        }
-      }, stageC.offerIds);
-      await companion.evaluate(id => window.wick.renameTask({ taskId: id, title: '登录材料待查看' }), stageC.taskId);
+      }), queueUnread);
+      for (const { task } of queued) {
+        await companion.evaluate(taskId => window.wick.archiveTask({ taskId, archived: true }), task.id);
+      }
 
       await main.getByTestId('nav-workbench').click();
       await main.locator('.permanent-chat').waitFor({ state: 'visible', timeout: 8000 });
@@ -2467,6 +2254,11 @@ try {
       shots.push(imageHandoffShot);
 
       // Remove the handoff draft before capturing the brief or beginning the next theme.
+      const handoffTarget = main.getByRole('button', { name: '选择浏览器标签页' });
+      assert.match(await handoffTarget.innerText(), /Chrome · Smoke 示例页/);
+      await handoffTarget.click();
+      await main.getByRole('option', { name: '不附带标签页', exact: true }).click();
+      await handoffTarget.waitFor({ state: 'detached', timeout: 3000 });
       await permanentInput.fill('');
       const attachments = main.getByRole('button', { name: /^移除(图片|文件) / });
       for (let count = await attachments.count(); count > 0; count--) {
@@ -2714,6 +2506,7 @@ try {
       const moreButton = main.getByRole('button', { name: '更多任务操作' });
       await moreButton.click();
       await main.getByRole('button', { name: '归档' }).waitFor({ state: 'visible' });
+      assert.equal(await main.getByRole('button', { name: '释放后台会话' }).count(), 0);
       await main.waitForTimeout(160);
       const popoverShot = join(opts.outDir, `workbench-actions-popover-${theme}.png`);
       await main.screenshot({ path: popoverShot });
@@ -2903,6 +2696,10 @@ try {
           await settingsContent.getByRole('button', { name: '刷新', exact: true }).first()
             .waitFor({ state: 'visible', timeout: 5000 });
           await main.getByText(/周报整理/).first().waitFor({ state: 'visible', timeout: 5000 });
+          for (const name of ['资料研究', '独立审阅', '周报整理']) {
+            assert.equal(await settingsContent.getByRole('checkbox', { name: '启用 ' + name, exact: true }).count(), 1);
+          }
+          assert.equal(await settingsContent.getByRole('checkbox', { name: /^启用 (浏览器操作|任务规划)$/ }).count(), 0);
           await main.getByText(/本地工具示例/).first().waitFor({ state: 'visible', timeout: 5000 });
           // Scroll to the seeded skill row, not the heading: at 960x640 the heading can already be
           // at the fold, making scrollIntoViewIfNeeded a no-op and the shot a duplicate of the top.
@@ -2951,36 +2748,29 @@ try {
   }
 
   if (opts.preset === 'cognition' || opts.preset === 'all') {
-    // After both themes are captured, mutate the disposable profile once to prove the actual
-    // edit/remove/clear write path (the per-theme passes only open and cancel dialogs).
     await main.getByTestId('nav-workbench').click();
-    await main.getByRole('button', { name: 'Wick 眼中的我' }).click();
-    await main.getByRole('heading', { name: 'Wick 眼中的我' }).waitFor({ state: 'visible' });
-    await main.getByRole('tab', { name: /我推测的/ }).click();
-    const edited = '烟测编辑后的推测';
-    await main.getByRole('button', { name: /编辑 解释原理时给一个具体例子/ }).click();
-    const editInput = main.getByLabel('偏好内容');
-    await editInput.fill(edited);
-    await main.locator('article').filter({ has: editInput }).getByRole('button', { name: '保存' }).click();
-    // User edits are explicit by contract: the corrected item leaves the inferred filter.
-    await main.getByRole('tab', { name: /你告诉我的/ }).click();
-    await main.getByText(edited, { exact: true }).waitFor({ state: 'visible' });
-    await main.getByRole('button', { name: new RegExp(`移除 ${edited}`) }).click();
-    const retractDialog = main.getByRole('alertdialog');
-    await retractDialog.getByRole('button', { name: '停止使用' }).click();
-    await retractDialog.waitFor({ state: 'hidden' });
-    await main.getByText(edited, { exact: true }).waitFor({ state: 'hidden' });
-    await main.getByRole('tab', { name: /我推测的/ }).click();
-    await main.getByRole('button', { name: '清空推测' }).click();
-    const clearDialog = main.getByRole('alertdialog');
-    await clearDialog.getByRole('button', { name: '清空推测' }).click();
-    await clearDialog.waitFor({ state: 'hidden' });
-    await main.getByText(/还没有推测偏好/).waitFor({ state: 'visible' });
-    assert.equal(await main.getByText(/^已清空 \d+ 条推测偏好，原对话记录仍保留。$/).count(), 1,
-      '清空推测后必须给出批量结果提示，而不是单条撤回文案');
-    const clearedShot = join(opts.outDir, `cognition-cleared-${themes[themes.length - 1] ?? 'dark'}.png`);
-    await main.screenshot({ path: clearedShot });
-    shots.push(clearedShot);
+    await main.getByRole('button', { name: '个人偏好', exact: true }).click();
+    const panel = main.locator('.cognition-panel');
+    const edited = '举例时用中文';
+    await panel.getByRole('button', { name: '新增偏好' }).click();
+    await panel.getByLabel('偏好内容').fill('给出一个具体例子');
+    await panel.getByRole('button', { name: '保存' }).click();
+    await panel.getByRole('button', { name: '编辑 给出一个具体例子' }).click();
+    await panel.getByLabel('偏好内容').fill(edited);
+    await panel.getByRole('button', { name: '保存' }).click();
+    await panel.getByRole('button', { name: '忘记 ' + edited }).click();
+    await main.getByRole('button', { name: '确认忘记' }).click();
+    await panel.getByText(edited, { exact: true }).waitFor({ state: 'hidden' });
+    await expect.poll(() => panel.locator('article').count()).toBe(53);
+    const toggle = panel.getByLabel('启用个人偏好');
+    await toggle.click();
+    await expect.poll(() => toggle.isChecked()).toBe(false);
+    await panel.getByRole('button', { name: '关闭个人偏好' }).click();
+    await main.getByRole('button', { name: '个人偏好', exact: true }).click();
+    assert.equal(await toggle.isChecked(), false);
+    assert.equal(await panel.getByText(edited, { exact: true }).count(), 0);
+    await toggle.click();
+    await expect.poll(() => toggle.isChecked()).toBe(true);
   }
 
   if (opts.preset === 'materials') {

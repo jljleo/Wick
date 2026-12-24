@@ -1,5 +1,5 @@
 import { describeChanges, describePermissions, confirmationOptions, commandGrants, sessionGrant, type Grant, questionsSchema, type CodexQuestion } from './codex-requests.ts';
-import { assessRequirements, canVerifyMobile, collectEvidence, evidence, noFollowup, verifyTurn } from './codex-verifier.ts';
+import { assessRequirements, collectEvidence, evidence, noFollowup, verifyTurn } from './codex-verifier.ts';
 import { basename } from 'node:path';
 import { homedir } from 'node:os';
 import timers from 'node:timers/promises';
@@ -16,9 +16,8 @@ type DispatchText = Pick<ExternalDispatch, 'dispatchId' | 'homeRunId' | 'userRaw
 type DispatchInput = DispatchText & {
   input?: Array<{ type: 'text'; text: string; text_elements: [] } | { type: 'image'; url: string } | { type: 'localImage'; path: string }>;
 };
-type Continuation = { sourceDispatchId: string } & ({ action: 'verify_mobile' } | { action: 'message'; text: string });
-type PendingContinuation = Continuation & { activeTurnId: string | null; retryDispatchId?: string };
-const mobileSourcePrefix = 'verify_mobile:';
+type PendingContinuation = { sourceDispatchId: string; activeTurnId: string | null };
+const retiredActionPrefix = 'verify_mobile:';
 
 const retryLifetimeMs = 5 * 60_000;
 const nativeMessage = z.object({ type: z.literal('userMessage'), clientId: z.string() });
@@ -103,7 +102,8 @@ export class CodexCoordinator {
     await this.#enabled();
     const sessions = this.#records.list();
     for (const s of sessions) for (const d of s.dispatches) {
-      if (this.#retryInput(d.dispatchId)) d.withContext = true;
+      if (d.homeRunId.startsWith(retiredActionPrefix)) d.retryUnavailable = true;
+      else if (this.#retryInput(d.dispatchId)) d.withContext = true;
     }
     return sessions.map(s => ({ ...s, canOpenNative: this.#canOpen(s) }));
   }
@@ -341,7 +341,8 @@ export class CodexCoordinator {
       return s.dispatches.filter(d => d.kind !== 'evidence_followup' && (d === checking || d === lastFailed || ['running','queued'].includes(d.receiptState) ||
         (!d.externalTurnId && ['unknown','failed'].includes(d.receiptState) &&
           !d.superseded)))
-        .map(({ dispatchId, externalSessionId, deliveryMode, receiptState, userRawText }) => ({
+        .map(({ dispatchId, externalSessionId, deliveryMode, receiptState, userRawText, homeRunId }) => ({
+          ...(homeRunId.startsWith(retiredActionPrefix) && { retryUnavailable: true as const }),
           ...(lastFailed?.dispatchId === dispatchId && { executionFailure: failure }),
           ...(checking?.dispatchId === dispatchId && { checkingEvidence: true as const }),
           ...(s.lastKnownStatus === 'unreachable' && receiptState === 'running' && { unreachable: true as const }),
@@ -367,7 +368,6 @@ export class CodexCoordinator {
           summary: warning || (d.verification.unverifiedGaps.length ? '仍有未核实项' : '核对完成'),
           external: {
             projectName: basename(s.projectPath), canOpenNative: this.#canOpen(s),
-            canVerifyMobile: current && !d.superseded && canVerifyMobile(d.verification),
             externalSessionId: s.externalSessionId, turnId: d.externalTurnId, verification: d.verification,
           },
         }];
@@ -733,12 +733,8 @@ export class CodexCoordinator {
           original.kind === 'evidence_followup' || original.externalTurnId || original.receiptState !== receiptState)
         throw new UserError('回执已变化，请先核对原会话。', 409);
       if (receiptState === 'unknown') await this.recover(session.externalThreadId, true);
-      if (original.homeRunId.startsWith(mobileSourcePrefix)) {
-        const sourceDispatchId = original.homeRunId.slice(mobileSourcePrefix.length);
-        const result = await this.#continueCard(externalSessionId, { action: 'verify_mobile', sourceDispatchId },
-          { ...original, withContext });
-        return result.receiptState;
-      }
+      if (original.homeRunId.startsWith(retiredActionPrefix))
+        throw new UserError('这条旧版任务已停止支持，请先核对原会话。', 409);
       const result = await this.#supplement({ externalSessionId, dispatchId: randomUUID(),
         homeRunId: original.homeRunId, userRawText: original.userRawText }, { ...original, withContext });
       return result.receiptState;
@@ -749,26 +745,20 @@ export class CodexCoordinator {
     return this.#supplement(input);
   }
 
-  async continueSession({ externalSessionId, ...request }: Continuation & { externalSessionId: string }) {
-    return this.#continueCard(externalSessionId, request);
-  }
-
-  async #continueCard(externalSessionId: string, request: Continuation, retry?: ExternalDispatch) {
+  async continueSession({ externalSessionId, sourceDispatchId, text }: {
+    externalSessionId: string; sourceDispatchId: string; action: 'message'; text: string;
+  }) {
     if (!this.#enabledForProjection) throw new UserError('未连接 Codex。', 403);
     const { externalThreadId: thread, activeTurnId } = this.#records.get(externalSessionId);
     if (this.#continuations.has(thread)) throw new UserError('正在发送补充，请勿重复操作。', 409);
-    const source = { ...request, activeTurnId, retryDispatchId: retry?.dispatchId };
+    const source = { sourceDispatchId, activeTurnId };
     this.#continuations.set(thread, source);
     try {
       this.#continuationTurn(externalSessionId, source);
       const dispatchId = randomUUID();
-      // Card actions have no Home turn. The retry group keeps the source across restarts.
-      const homeRunId = source.action === 'verify_mobile' ? mobileSourcePrefix + source.sourceDispatchId : dispatchId;
-      const userRawText = source.action === 'message' ? source.text :
-        '请对上一轮的改动执行移动端测试，报告实际验证步骤和结果。若无法执行，请说明原因和未验证项。';
       const { receiptState, deliveryMode } = await this.#supplement({
-        externalSessionId, dispatchId, homeRunId, userRawText,
-      }, retry, source);
+        externalSessionId, dispatchId, homeRunId: dispatchId, userRawText: text,
+      }, undefined, source);
       return { receiptState, deliveryMode };
     } finally {
       if (this.#continuations.get(thread) === source) this.#continuations.delete(thread);
@@ -778,14 +768,6 @@ export class CodexCoordinator {
   #continuationTurn(id: string, source: PendingContinuation) {
     const { activeTurnId } = source;
     const session = this.#records.list().find(s => s.externalSessionId === id)!;
-    if (source.retryDispatchId) {
-      const { latest } = currentDispatches(session);
-      if (latest?.dispatchId !== source.retryDispatchId || latest.externalTurnId ||
-          !['unknown', 'failed'].includes(latest.receiptState)) {
-        throw new UserError('补测回执或轮次已变化，请先核对原会话。', 409);
-      }
-      session.dispatches = session.dispatches.filter(d => d !== latest);
-    }
     const { externalThreadId: thread, dispatches } = session;
     const { latest, checking } = currentDispatches(session);
     if (this.#continuations.get(thread) !== source || session.followState !== 'following' ||
@@ -796,7 +778,7 @@ export class CodexCoordinator {
             (d.receiptState === 'running' && d.externalTurnId !== activeTurnId))))
       throw new UserError('会话状态已变化，请先核对当前轮次和待处理请求。', 409);
     if (activeTurnId) {
-      if (source.action !== 'message' || session.lastKnownStatus !== 'running' || latest.receiptState !== 'running' ||
+      if (session.lastKnownStatus !== 'running' || latest.receiptState !== 'running' ||
           latest.externalTurnId !== activeTurnId || source.sourceDispatchId !== latest.dispatchId)
         throw new UserError('当前轮次无法接收这条补充。', 409);
       return activeTurnId;
@@ -806,8 +788,7 @@ export class CodexCoordinator {
     const owner = owners[0];
     if (session.lastKnownStatus !== 'completed' || latest.receiptState !== 'completed' ||
         session.lastVerifiedTurnId !== latest.externalTurnId || owners.length !== 1 || !owner?.verification ||
-        (source.sourceDispatchId !== latest.dispatchId && source.sourceDispatchId !== owner.dispatchId) ||
-        (source.action === 'verify_mobile' && !canVerifyMobile(owner.verification)))
+        (source.sourceDispatchId !== latest.dispatchId && source.sourceDispatchId !== owner.dispatchId))
       throw new UserError('请核对最新一轮的验证结果。', 409);
     return latest.externalTurnId;
   }

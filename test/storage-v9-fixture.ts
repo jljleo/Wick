@@ -47,13 +47,12 @@ export function seedV9Database(path: string, options: {
       id: 'memory-v9', scope: 'global', content: '升级前记忆', origin: 'explicit',
       evidenceRefs: ['session:v9'], nowIso: timestamp,
     });
-    const attention = cognition.upsertAttention({
-      id: 'attention-v9', summary: '升级前关注', linkedTaskIds: [task.id], nowIso: timestamp,
-    });
-    if (!memory.ok || !attention.ok) throw new Error('v9 fixture failed to seed cognition rows');
+    if (!memory.ok) throw new Error('v9 fixture failed to seed memory');
+    db.prepare(`INSERT INTO attention_items(id,summary,linked_task_ids_json,created_at,updated_at)
+      VALUES(?,?,?,?,?)`).run('attention-v9', '升级前关注', JSON.stringify([task.id]), timestamp, timestamp);
     return {
       taskId: task.id, sessionId: session.id, runId: run.id,
-      memoryId: memory.item.id, attentionId: attention.item.id,
+      memoryId: memory.item.id, attentionId: 'attention-v9',
       piSettings, piAuth,
     };
   } finally {

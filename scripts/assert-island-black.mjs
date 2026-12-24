@@ -12,7 +12,7 @@ export async function assertIslandBlack(page) {
     }
     if (getComputedStyle(document.documentElement).colorScheme !== 'dark') errors.push('原生控件未锁定深色');
     for (const element of document.querySelectorAll(
-      '.island-shell, .island-drawer, .island-card, .island-task-card, .island-side-task, .island-result-pair, .island-delivery-merged-offer, '
+      '.island-shell, .island-drawer, .island-card, .island-task-card, .island-side-task, .island-result-pair, '
       + '.island-quicklook-body, .quick-look, .safe-markdown th, .artifact-gallery li, .island-grouped-queue, .island-grouped-item, '
       + '.island-select-content, [data-radix-popper-content-wrapper] > [role="dialog"]',
     )) {

@@ -15,12 +15,10 @@ import { findLatestEventScreenshot } from '../lib/event-artifacts.ts';
 import { WickMark } from './WickMark.tsx';
 import type { IslandDeliveryCard as IslandDeliveryProjection } from '../../electron/island-projector.ts';
 import { IslandQueueFooter } from './IslandQueue.tsx';
-import { IslandOfferActions } from './IslandOfferCard.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
 export interface IslandDeliveryCardProps {
-  /** Projection focus card; when present it is the single source for the rendered task and merge. */
   card?: IslandDeliveryProjection | null;
   overflowCount?: number;
   onOpenQueue?: () => void;
@@ -163,19 +161,6 @@ export function IslandDeliveryCard({ card, overflowCount = 0, onOpenQueue, onOpe
           <button type="button" className="island-delivery-thumbnail" aria-label="预览交付物" onClick={preview}>
             <img src={thumbnail} alt="交付截图" />
           </button>
-        )}
-        {card?.mergedOffer && (
-          <div className="island-delivery-merged-offer" data-testid="island-delivery-merged-offer">
-            <div className="island-delivery-merged-head">
-              <span className="island-card-status">请缨</span>
-              <strong className="island-delivery-merged-title">{card.mergedOffer.title}</strong>
-            </div>
-            <p className="island-offer-reason">{card.mergedOffer.reason}</p>
-            {card.mergedOffer.preview.trim() && (
-              <p className="island-offer-preview">{card.mergedOffer.preview}</p>
-            )}
-            <IslandOfferActions offer={card.mergedOffer} compact />
-          </div>
         )}
       </div>
 

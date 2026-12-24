@@ -452,8 +452,7 @@ html[data-window="companion"] .artifact-dialog img { display: block; max-width: 
 }
 
 .island-surface-approval,
-.island-surface-delivery,
-.island-surface-offer {
+.island-surface-delivery {
   width: min(468px, calc(100vw - 24px));
   min-height: 108px;
   padding: 10px 14px 12px;
@@ -1021,7 +1020,7 @@ html[data-window="companion"] [data-dialog-content="true"] {
   padding: 16px;
   box-shadow: 0 12px 36px -12px rgba(6, 13, 25, 0.38), 0 0 0 1px var(--border-subtle);
 }
-.island-shell[data-card]:is(.island-surface-delivery, .island-surface-offer) {
+.island-shell[data-card].island-surface-delivery {
   width: min(536px, calc(100vw - 36px));
 }
 .island-shell[data-card]:is(.island-surface-approval, :has(.island-result-pair, .island-brief-actions)) {

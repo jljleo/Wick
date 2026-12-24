@@ -753,101 +753,49 @@ describe('Wick companion', () => {
       answer: { answers: [{ questionId: 'q1', optionId: 'b' }, { questionId: 'q2', text: '原因' }] } }]));
   });
 
-  test('请缨自动弹出在 12 秒无悬停后轻收为顶边计数，悬停与菜单暂停计时', async () => {
+  test('收起交付保留顶边计数，点击计数打开任务队列', async () => {
     const fake = new FakeWickBridge();
-    const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
-    const offer = fake.seedOffer({
-      taskId: task.id,
-      title: '起草澄清',
-      reason: '两份材料仍有分歧',
-      preview: '给出一句话澄清',
-    });
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const task = fake.seedTask({ title: '材料对比', status: 'succeeded' });
+    fake.companionState.unreadTaskIds = [task.id];
+    fake.refreshIslandSurface();
     await mount(fake);
-    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'offer');
-    expect(screen.getByTestId('island-offer-card')).toBeInTheDocument();
-
-    // `shouldAdvanceTime` adds real elapsed time on top of the fake clock; keep a margin below
-    // the 12s boundary so a slow render cannot make the timer fire early. The exact 12s collapse
-    // is asserted below after the menu closes.
-    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
-    expect(fake.recordCalls('collapseCompanionOffer')).toHaveLength(0);
-
-    const card = screen.getByTestId('island-offer-card');
-    fireEvent.pointerEnter(card);
-    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
-    expect(fake.recordCalls('collapseCompanionOffer')).toHaveLength(0);
-
-    fireEvent.pointerLeave(card);
-    fireEvent.click(screen.getByTestId('island-offer-more-trigger'));
-    expect(await screen.findByRole('menu', { name: '提醒操作' })).toBeInTheDocument();
-    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
-    expect(fake.recordCalls('collapseCompanionOffer')).toHaveLength(0);
-
-    await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('menu', { name: '提醒操作' })).not.toBeInTheDocument());
-    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
-    await waitFor(() => expect(fake.recordCalls('collapseCompanionOffer').at(-1)).toEqual([{ offerId: offer.id }]));
-    await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'idle'));
-
-    // 轻收不是拒绝：条目仍在活动队列里，也没有任何静音写入，顶边计数继续可见。
-    expect(useAppStore.getState().proactivity?.activeOffers).toHaveLength(1);
-    expect(useAppStore.getState().companionState?.projection.groupedQueue.offers).toHaveLength(1);
-    expect(fake.recordCalls('proactivityRespondOffer')).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: '收起' }));
+    expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'idle');
+    expect(fake.companionState.projection.groupedQueue.deliveries).toHaveLength(1);
     const badge = screen.getByTestId('island-overflow-badge');
     expect(badge).toHaveTextContent('+1');
     await userEvent.click(badge);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'tasks', focus: true }]);
   });
 
-  test('同一任务的未读交付与请缨合并成单张复合卡，并只清除该条交付的已读', async () => {
+  test('未读交付只展示一张卡，在工作台展开后清除该条未读', async () => {
     const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded', action: '发现分歧' });
     fake.companionState.unreadTaskIds = [task.id];
-    fake.seedOffer({
-      taskId: task.id,
-      title: '起草澄清',
-      reason: '两份材料仍有分歧',
-      preview: '给出一句话澄清',
-      actions: [{ id: 'draft', label: '起草', kind: 'dispatch_task', taskId: task.id, prompt: '起草一句澄清' }],
-    });
     fake.refreshIslandSurface();
     await mount(fake);
 
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'delivery');
     expect(screen.getAllByTestId('island-delivery-card')).toHaveLength(1);
-    expect(screen.queryByTestId('island-offer-card')).not.toBeInTheDocument();
-    const merged = screen.getByTestId('island-delivery-merged-offer');
-    expect(merged).toHaveTextContent('起草澄清');
-    expect(merged).toHaveTextContent('两份材料仍有分歧');
     expect(screen.getAllByText('材料对比')).toHaveLength(1);
-    expect(within(merged).getByRole('button', { name: '起草' })).not.toHaveClass('is-primary');
     expect(screen.getByRole('button', { name: '直接预览' })).toHaveClass('is-primary');
-
-    await userEvent.click(within(merged).getByRole('button', { name: '起草' }));
-    await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
-      { offerId: expect.any(String), action: { kind: 'accept', actionId: 'draft' } },
-    ]));
-    await waitFor(() => expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([
-      { view: 'workbench', taskId: task.id },
-    ]));
-    await waitFor(() => expect(screen.queryByTestId('island-delivery-merged-offer')).not.toBeInTheDocument());
 
     await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
     await waitFor(() => expect(fake.recordCalls('ackCompanionDelivery').at(-1)).toEqual([{ taskId: task.id }]));
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: task.id }]);
   });
 
-  test('desktop-control 等更高优先级表面不会渲染请缨卡，但计数仍保留在投影里', async () => {
+  test('桌面控制期间隐藏交付卡，但计数仍保留在投影里', async () => {
     const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '材料对比', status: 'succeeded' });
-    fake.seedOffer({ taskId: task.id, title: '起草澄清', reason: '两份材料仍有分歧' });
+    fake.companionState.unreadTaskIds = [task.id];
     fake.companionState.desktopControl = {
       taskId: task.id, targetApp: 'Keynote', actionSummary: '点击「导出」', stopShortcutLabel: '⌥Esc',
     };
     fake.refreshIslandSurface();
     await mount(fake);
     expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'desktop_control');
-    expect(screen.queryByTestId('island-offer-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('island-delivery-card')).not.toBeInTheDocument();
     expect(fake.companionState.projection.pendingCount).toBe(1);
   });
 
