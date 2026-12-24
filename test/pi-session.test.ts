@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fauxProvider, fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
 import type { JsonObject, TranscriptContext } from '@earendil-works/pi-ai';
+import { createHomeOrchestrationTools } from '../src/core/home-orchestration-tools.ts';
+import { WEB_FETCH_PROMPT } from '../src/pi/pi-web-fetch.ts';
 import { createPiRuntime } from '../src/pi/pi-agent.ts';
+import { extractSpokenSummary } from '../src/voice/voice-summary.ts';
 import { HOME_SYSTEM_PROMPT, openPiSession, TASK_SYSTEM_PROMPT } from '../src/pi/pi-session.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import type { AgentOpen, PeerAction, PeerResult } from '../src/core/agent-contract.ts';
@@ -51,10 +54,147 @@ async function fixture(providerOptions?: Parameters<typeof fauxProvider>[0]) {
   return { root, input, runtime, faux, noPeers, runInput, clean: () => rm(root, { recursive: true, force: true }) };
 }
 
+test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不能伪造证据或污染下一轮', async () => {
+  const f = await fixture();
+  const externalSessionId = randomUUID();
+  const dispatchId = randomUUID();
+  const status = {
+    externalSessionId, title: '修复按钮', projectPath: '/tmp/shop', lastKnownStatus: 'completed' as const,
+    lastVerifiedTurnId: 't1', latestReceipt: { deliveryMode: 'started' as const, receiptState: 'completed' as const },
+    verification: {
+      requirements: ['修复按钮'], reportedItems: ['已修复，手机也测过。'], verifiedItems: [
+        '命令记录（协议）· echo 移动端测试通过 · 退出码 0', 'git diff 变更文件 · /Users/alex/shop/card.css',
+        '测试通过（协议）· npm test · 退出码 0',
+      ], unverifiedGaps: ['原始要求是否达成', '移动端验证记录', '不要在 /Users/alex/shop 执行 npm test'], needsUserDecision: ['是否需要进一步验证'],
+      pendingNextTurnSupplements: [], read: false, wickTokens: 0 as const, externalTokens: null, followupId: null,
+    },
+  };
+  const results: PeerResult[] = [
+    { kind: 'external_dispatch', executor: 'Codex', userRawText: '修复按钮', projectPath: '/tmp/shop',
+      externalSessionId, dispatchId, receiptState: 'unknown', deliveryMode: 'started',
+      notice: 'Codex 交办回执 · 投递未确认，Wick 将尝试核对，请先勿重发 · ' + dispatchId },
+    { kind: 'external_status', notice: '', sessions: [status] },
+    { kind: 'external_status', notice: '', sessions: [{ ...status, verification: {
+      ...status.verification, reportedItems: ['桌面能用。手机端尚未测试。访客登录失败，暂不可上线。'],
+      verifiedItems: ['命令记录（协议）· npm test · 退出码 1', '单元测试通过（协议）· npm run test:unit · 退出码 0'],
+      unverifiedGaps: ['测试通过记录'],
+    } }] },
+    { kind: 'external_status', notice: '', sessions: [{ ...status, verification: {
+      ...status.verification, unverifiedGaps: ['原始要求是否达成'], verifiedItems: ['移动端测试通过（协议）· npm run test:mobile · 退出码 0',
+        '接口未改动（git diff · 当前工作区接口文件）'],
+    } }] },
+    { kind: 'external_status', notice: '', sessions: [{ ...status, lastKnownStatus: 'unreachable',
+      latestReceipt: { deliveryMode: 'queued_next_turn', receiptState: 'unknown' },
+      previousVerification: status.verification, verification: undefined }] },
+    { kind: 'external_open', result: { target: 'desktop' } },
+  ];
+  const session = await openPiSession({ ...f.input, role: 'home' }, async () => results.shift()!, f.runtime);
+  try {
+    const events: AgentEvent[] = [];
+    async function ask(action: string, text: string) {
+      f.faux.setResponses([
+        () => action === 'dispatch'
+          ? call('dispatch_tasks', { taskKind: 'development', tasks: [{ title: '按钮', prompt: '修复按钮' }] })
+          : call('list_tasks', { externalAction: action }),
+        () => fauxAssistantMessage('已经全部验证成功，沿用旧约束。'),
+      ]);
+      return (await session.run({ ...f.runInput(text), onEvent: event => events.push(event) })).text;
+    }
+    const receipt = await ask('dispatch', '让 Codex 修复按钮');
+    assert.match(receipt, /投递未确认/);
+    assert.doesNotMatch(receipt, /已交办|沿用/);
+    const answer = await ask('status', '修好了吗？有没有改接口？移动端测试了吗？');
+    assert.match(answer.split('\n')[0]!, /Codex 自报.*已修复/);
+    assert.doesNotMatch(answer, /本轮已结束| · /);
+    assert.match(answer, /Codex 自报/);
+    assert.match(answer, /测试通过/);
+    assert.match(answer, /card\.css/);
+    assert.match(answer, /接口.{0,8}未核实/);
+    assert.match(answer, /移动端.{0,8}未核实/);
+    assert.match(answer, /还需|尚需|待验证/);
+    assert.doesNotMatch(answer, /已经全部|echo|接口未改动|git diff|Users|npm test|退出码/);
+    assert.doesNotMatch(answer, /是否需要进一步验证|待决定|移动端验证记录/);
+    assert.equal(answer.match(/移动端/g)?.length, 1);
+    assert.match(answer, /限制.*未核实/);
+    const spoken = extractSpokenSummary(answer);
+    assert.match(spoken, /Codex 自报/);
+    assert.match(spoken, /移动端.*未核实/);
+    assert.match(spoken, /还需验证|待决定/);
+    assert.ok(spoken.length <= 120);
+    const partial = await ask('status', '测试过了吗？');
+    assert.doesNotMatch(partial, /本轮已结束| · /);
+    assert.match(partial, /单元测试通过/);
+    assert.match(partial, /暂不可上线/);
+    assert.match(partial, /手机端尚未测试/);
+    assert.match(partial, /执行.*失败|步骤.*失败/);
+    assert.doesNotMatch(partial, /npm |退出码|命令记录/);
+    assert.match(extractSpokenSummary(partial), /失败/);
+    assert.match(extractSpokenSummary(partial), /暂不可上线/);
+    assert.match(extractSpokenSummary(partial), /手机端尚未测试/);
+    const proven = await ask('status', '改接口了吗？真机测了吗？');
+    assert.match(proven, /接口未改动.*当前工作区/);
+    assert.doesNotMatch(proven, /git diff|npm run/);
+    assert.match(proven, /移动端测试通过/);
+    assert.match(proven, /真机.{0,8}未核实/);
+    const unknown = await ask('status', '现在呢');
+    assert.match(unknown, /断连|断开/);
+    assert.match(unknown, /投递未确认/);
+    assert.doesNotMatch(unknown, /card\.css|已修复/);
+    assert.match(await ask('open', '打开原始会话'), /已请求.*打开/);
+    assert.ok(events.every(event => !event.text.includes('已经全部验证成功')));
+    f.faux.setResponses([() => fauxAssistantMessage('新的普通回答')]);
+    assert.equal((await session.run(f.runInput('另一个问题'))).text, '新的普通回答');
+  } finally { await session.close(); await f.clean(); }
+});
+
+test('Wick 用自然短句交谈，后台按证据写报告，只在适合时给具体追问', () => {
+  assert.match(HOME_SYSTEM_PROMPT, /自然.*短句/);
+  assert.match(HOME_SYSTEM_PROMPT, /回执.*排队.*未确认/);
+  assert.match(HOME_SYSTEM_PROMPT, /不.*套用.*报告/);
+  assert.match(TASK_SYSTEM_PROMPT, /先.*结论.*证据.*未验证/);
+  assert.match(TASK_SYSTEM_PROMPT, /表格/);
+  assert.match(TASK_SYSTEM_PROMPT, /只提取.*字段.*不能.*因果/);
+  assert.match(TASK_SYSTEM_PROMPT, /方位.*原文.*不.*补/);
+  assert.match(TASK_SYSTEM_PROMPT, /位置.*连续.*未说明/);
+  assert.match(TASK_SYSTEM_PROMPT, /追问.*未确认.*前提/);
+  assert.match(TASK_SYSTEM_PROMPT, /用户的口吻.*动词/);
+  assert.match(TASK_SYSTEM_PROMPT, /### 后续建议.*1～2.*28/);
+  assert.match(TASK_SYSTEM_PROMPT, /严格格式.*不添加/);
+  assert.doesNotMatch(HOME_SYSTEM_PROMPT, /### 后续建议/);
+});
+
 test('Home 对新开发请求明确传递开发工具顺位，普通任务不外发', () => {
   assert.match(HOME_SYSTEM_PROMPT, /开发任务.*dispatch_tasks.*taskKind=development/);
+  assert.match(HOME_SYSTEM_PROMPT, /只读.*代码.*taskKind=development/);
   assert.match(HOME_SYSTEM_PROMPT, /非开发任务.*taskKind=general/);
+  assert.match(HOME_SYSTEM_PROMPT, /非开发任务.*dispatch_tasks.*taskKind=general/);
+  assert.match(HOME_SYSTEM_PROMPT, /附件.*授权目录/);
   assert.doesNotMatch(TASK_SYSTEM_PROMPT, /developerTool/);
+});
+
+test('共享抓取说明不指挥 Home 改代码，后台允许必要的授权和重新验证', () => {
+  assert.doesNotMatch(WEB_FETCH_PROMPT, /fs_|修改项目|运行测试|浏览器工具/);
+  assert.match(WEB_FETCH_PROMPT, /公网/);
+  assert.doesNotMatch(TASK_SYSTEM_PROMPT, /保持零审批|只跑必要的一次/);
+  assert.match(TASK_SYSTEM_PROMPT, /重新验证/);
+  assert.match(TASK_SYSTEM_PROMPT, /本机地址.*request_user_input.*目录/);
+  assert.match(TASK_SYSTEM_PROMPT, /fs_list.*审批.*确认/);
+  assert.match(HOME_SYSTEM_PROMPT, /补充.*supplement/);
+});
+
+test('Home 查 Codex 结果时即使只用已有记录也要读取最新状态', () => {
+  assert.match(HOME_SYSTEM_PROMPT, /已有记录.*list_tasks.*externalAction=status/);
+});
+
+test('交办说明区分执行者和回执，补充原会话也要区分排队和执行', () => {
+  const tools = createHomeOrchestrationTools(async () => { throw new Error('unexpected invoke'); });
+  for (const name of ['dispatch_tasks', 'list_tasks']) {
+    const description = tools.find(tool => tool.name === name)!.description;
+    assert.match(description, /receiptState/);
+    assert.match(description, /failed.*失败/);
+    assert.match(description, /unknown.*未确认/);
+    assert.match(description, /queued.*下一轮/);
+  }
 });
 
 test('Home 桌面提示词明确前台归属，不与后台 Task 角色冲突', () => {
@@ -154,7 +294,7 @@ test('Home 角色装配前台浏览器/桌面、只读网页与编排工具，�
   try {
     const session = await openPiSession({ ...f.input, role: 'home' }, async action => {
       requested.push(action);
-      if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', tasks: [{ taskId, title: '资料核对', outcome: 'accepted', status: 'running' }] };
+      if (action.kind === 'dispatch_tasks') return { kind: 'dispatch_tasks', executor: 'wick', tasks: [{ taskId, title: '资料核对', outcome: 'accepted', status: 'running' }] };
       if (action.kind === 'continue_task') return { kind: 'continue_task', taskId, title: '资料核对', outcome: 'accepted', runId: randomUUID(), status: 'running' };
       if (action.kind === 'list_tasks') return { kind: 'list_tasks', tasks: [{ taskId, title: '资料核对', status: 'running', updatedAt: new Date().toISOString(), outcomeSummary: '正在核对三个来源。', artifactCount: 0 }] };
       throw new Error('unexpected peer request');

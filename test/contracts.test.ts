@@ -22,6 +22,8 @@ import { runCommandTool } from '../src/pi/pi-command.ts';
 import { createLocalFileTool } from '../src/pi/pi-local-files.ts';
 import { createSkillTool } from '../src/pi/agent-skills.ts';
 import { loadSkillActionSchema } from '../src/local/skill-contract.ts';
+import { HOME_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT } from '../src/pi/pi-session.ts';
+import { WEB_FETCH_PROMPT } from '../src/pi/pi-web-fetch.ts';
 import {
   BROWSER_AGENT_NAME, BROWSER_AGENT_TOOL_IDS, BROWSER_TOOL_IDS, DESKTOP_TOOL_IDS, HOME_AGENT_TOOL_IDS, TASK_AGENT_TOOL_IDS,
   browserAgentSnapshotSchema, type TaskOutcomeSnapshot,
@@ -560,7 +562,7 @@ test('交办与续接仅允许模型传业务参数，逐项回执必须由宿�
   const taskId = crypto.randomUUID(), runId = crypto.randomUUID();
   const item = { taskId, title: '核对', status: 'running' };
   const tools = createHomeOrchestrationTools(async action => {
-    if (action.kind === 'dispatch_tasks') return { kind: action.kind, tasks: [{ ...item, outcome: 'accepted' }] };
+    if (action.kind === 'dispatch_tasks') return { kind: action.kind, executor: 'wick', tasks: [{ ...item, outcome: 'accepted' }] };
     if (action.kind === 'continue_task') return { kind: action.kind, ...item, runId, outcome: 'unknown' };
     throw Error('unexpected');
   });
@@ -589,10 +591,47 @@ test('交办与续接仅允许模型传业务参数，逐项回执必须由宿�
       assert.equal(peerActionSchema.safeParse({ kind, ...bad }).success, false);
     }
     for (const outcome of ['accepted', 'failed', 'unknown', 'started', undefined]) {
-      const value = dispatch ? { kind, tasks: [{ ...item, outcome }] } : { kind, ...item, runId, outcome };
+      const value = dispatch ? { kind, executor: 'wick', tasks: [{ ...item, outcome }] } : { kind, ...item, runId, outcome };
       assert.equal(peerResultSchema.safeParse(value).success, ['accepted', 'failed', 'unknown'].includes(outcome ?? ''));
     }
+    if (dispatch) {
+      assert.equal(peerResultSchema.safeParse({ kind, tasks: [{ ...item, outcome: 'accepted' }] }).success, false, '内置交办必须声明 executor');
+      assert.equal(peerResultSchema.safeParse({ kind, executor: 'Codex', tasks: [{ ...item, outcome: 'accepted' }] }).success, false, '内置交办不能冒充 Codex');
+    }
   }
+});
+
+test('共享 web_fetch 提示词限定公网且不跨角色指挥', () => {
+  assert.match(WEB_FETCH_PROMPT, /公网/);
+  for (const forbidden of ['fs_', '修改项目', '运行测试', 'run_command', '浏览器工具', 'list_tabs', 'observe']) {
+    assert.equal(WEB_FETCH_PROMPT.includes(forbidden), false, `WEB_FETCH_PROMPT 不得引用角色独占内容 ${forbidden}`);
+  }
+});
+
+test('Home 与 Task 系统提示词角色隔离且不堆砌刚性阻断', () => {
+  assert.match(HOME_SYSTEM_PROMPT, /桌面工具（仅 Home 前台）/);
+  assert.doesNotMatch(HOME_SYSTEM_PROMPT, /桌面工具（仅后台任务）/);
+  for (const forbidden of ['桌面工具（仅 Home 前台）', 'developerTool', 'dispatch_tasks']) {
+    assert.equal(TASK_SYSTEM_PROMPT.includes(forbidden), false, `TASK_SYSTEM_PROMPT 不得包含 ${forbidden}`);
+  }
+  for (const forbidden of ['保持零审批', '只跑必要的一次']) {
+    assert.equal(TASK_SYSTEM_PROMPT.includes(forbidden), false, `TASK_SYSTEM_PROMPT 不得包含死限制 ${forbidden}`);
+  }
+  assert.match(TASK_SYSTEM_PROMPT, /重新验证/);
+});
+
+test('dispatch_tasks 与 list_tasks 工具描述覆盖 receiptState 与 executor 真源', () => {
+  const tools = createHomeOrchestrationTools(async () => { throw new Error('unexpected invoke'); });
+  const dispatch = tools.find(tool => tool.name === 'dispatch_tasks')!.description;
+  const list = tools.find(tool => tool.name === 'list_tasks')!.description;
+  for (const description of [dispatch, list]) {
+    assert.match(description, /receiptState/);
+    for (const state of ['accepted', 'running', 'queued', 'completed', 'failed', 'unknown']) {
+      assert.ok(description.includes(state), `工具描述缺少 receiptState 枚举项 ${state}`);
+    }
+    assert.match(description, /executor=Codex/);
+  }
+  assert.match(dispatch, /executor=wick/);
 });
 
 test('list_tasks 内外参数互斥且拒绝宿主字段', async () => {

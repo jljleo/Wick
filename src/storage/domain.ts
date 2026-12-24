@@ -81,7 +81,7 @@ export type ApprovalEvent = z.infer<typeof approvalEventSchema>;
 
 export const screenAttachmentEventItemSchema = z.object({
   id: z.uuid(),
-  source: z.enum(['screen', 'window', 'paste', 'drop']),
+  source: z.enum(['screen', 'window', 'paste', 'drop', 'picker']),
   label: z.string().min(1).max(200),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']),
   path: z.string().min(1).max(1000).refine(value =>

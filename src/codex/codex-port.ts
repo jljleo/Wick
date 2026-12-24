@@ -80,7 +80,11 @@ export function createCodexPort(local: LocalFileCapability): CodexPort {
         if (pids.length) {
           const cwd = await run('/usr/sbin/lsof', ['-a','-p',pids.join(','),'-d','cwd','-Fn'], options)
             .then(({ stdout }) => stdout, () => '');
-          for (const match of cwd.matchAll(/^n(\/.*)$/gm)) listeners.push(match[1]!);
+          for (const match of cwd.matchAll(/^n(\/.*)$/gm)) {
+            const directory = match[1]!;
+            listeners.push(directory);
+            if (directory !== homedir() && await lstat(directory + '/.git').catch(() => null)) paths.push(directory);
+          }
         }
       }
       return { paths, listeners };

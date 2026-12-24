@@ -13,7 +13,9 @@ async function fixture() {
   const calls: string[] = [];
   let event!: (message: unknown) => void;
   let turn = 0;
-  const state = { desktop: true, desktopFailed: false, denied: false, steer: 'ok', closed: 0 };
+  const state = { desktop: true, desktopFailed: false, denied: false, steer: 'ok', closed: 0,
+    cwd: undefined as string | undefined, rejectNext: false, completedHistory: false,
+    lostId: '', nativeStatus: 'inProgress' };
   const h = await createProactivityHostHarness(() => ({
     async probeEnvironment() { return { version: '0.179.0', loggedIn: true, desktopInstalled: state.desktop }; },
     connect(listener: typeof event) {
@@ -21,7 +23,12 @@ async function fixture() {
       return {
         async request(method: string, params: Record<string, unknown>) {
           calls.push(method);
-          if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread-1' } };
+          if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'thread-1', cwd: state.cwd } };
+          if (method === 'thread/read' && state.completedHistory) return { thread: { id: 'thread-1', turns: [{ id: 'turn-1', status: 'completed' }] } };
+          if (method === 'thread/read' && state.lostId) return { thread: { id: 'thread-1',
+            turns: [{ id: 'turn-2', status: state.nativeStatus, items: [{ type: 'userMessage', clientId: state.lostId }] }] } };
+          if (method === 'turn/start' && params.clientUserMessageId === state.lostId) throw new Error('timeout');
+          if (method === 'turn/start' && state.rejectNext) throw Object.assign(new Error(), { code: -32602 });
           if (method === 'turn/start') return { turn: { id: 'turn-'+(++turn), status: 'inProgress' } };
           if (method === 'turn/steer') {
             assert.equal(params.expectedTurnId, 'turn-'+turn);
@@ -43,6 +50,122 @@ async function fixture() {
   }));
   return { ...h, calls, state, emit: (message: unknown) => event(message), sessions: h.hostApp.app.externalSessions,
     finish: () => event({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } }) };
+}
+
+for (const status of ['inProgress', 'completed']) {
+  test('排队头部送达但回执丢失，未发送的尾部不应遮住真实执行轮次 · ' + status, async t => {
+    const h = await fixture();
+    t.after(h.cleanup);
+    await h.value('externalAgentsUpdateSettings', enabled);
+    const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+    h.state.steer = 'unsupported';
+    const b = await h.sessions.supplement({ externalSessionId, ...request() });
+    await h.sessions.supplement({ externalSessionId, ...request() });
+    h.state.lostId = b.dispatchId;
+    h.state.nativeStatus = status;
+    h.finish();
+    await waitUntil(async () => !!(await h.sessions.list())[0]?.dispatches[1]?.externalTurnId);
+    const session = (await h.sessions.list())[0]!;
+    assert.equal(session.dispatches[2]?.receiptState, 'failed');
+    if (status === 'inProgress') {
+      assert.equal(session.lastKnownStatus, 'running');
+      assert.equal(session.activeTurnId, 'turn-2');
+      assert.equal(session.dispatches[1]?.receiptState, 'running');
+      h.state.nativeStatus = 'completed';
+      await h.sessions.recover('thread-1', true);
+    }
+    const finished = (await h.sessions.list())[0]!;
+    assert.equal(finished.lastVerifiedTurnId, 'turn-2');
+    assert.equal(finished.canOpenNative, true);
+    assert.equal(h.calls.filter(m => m === 'turn/start').length, 2);
+  });
+}
+
+test('新建及恢复会话不能把原话投递到原生返回的另一个目录', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  h.state.cwd = '/tmp/unrelated';
+  await assert.rejects(h.sessions.start({ ...project, ...request() }), /目录/);
+  assert.equal(h.calls.includes('turn/start'), false);
+  h.state.cwd = project.projectPath;
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.finish();
+  await waitUntil(async () => (await h.sessions.list())[0]?.canOpenNative === true);
+  h.state.cwd = '/tmp/unrelated';
+  await assert.rejects(h.sessions.supplement({ ...request(), externalSessionId }), /目录/);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 1);
+});
+
+test('回执丢失后已读到排队轮运行中，查询即复核终态，并区分未送达的后续要求', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'unsupported';
+  const b = await h.sessions.supplement({ externalSessionId, ...request(), userRawText: '任务 B' });
+  await h.sessions.supplement({ externalSessionId, ...request(), userRawText: '任务 C' });
+  h.state.lostId = b.dispatchId;
+  h.finish();
+  await waitUntil(async () => (await h.sessions.list())[0]?.activeTurnId === 'turn-2');
+  h.state.nativeStatus = 'completed';
+  const lead = h.hostApp.app.lead!;
+  lead.ensureHome();
+  h.setRunHandler(async r => ({ text: JSON.stringify(await r.onPeerAction({ kind: 'external_session', externalAction: 'status' })) }));
+  const result = await lead.sendHomeMessage({ text: 'Codex 任务进度如何' });
+  const [item] = JSON.parse(result.run.result!).sessions;
+  assert.equal(item.lastKnownStatus, 'completed');
+  assert.equal(item.latestReceipt.receiptState, 'failed');
+  assert.deepEqual(item.previousVerification.requirements, ['任务 B']);
+  assert.equal(item.verification, undefined);
+  assert.ok((await h.sessions.list())[0]?.canOpenNative);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 2);
+});
+
+test('没有活动轮次且原报文尚未确认时，不把新补充当作另一轮启动', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const initial = request();
+  h.state.lostId = initial.dispatchId;
+  const first = await h.sessions.start({ ...project, ...initial });
+  h.state.lostId = '';
+  assert.equal(first.receiptState, 'unknown');
+  await assert.rejects(h.sessions.supplement({ externalSessionId: first.externalSessionId, ...request() }), /未确认|未投递/);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 1);
+});
+
+for (const ending of ['interrupted', 'failed', 'recovered', 'stopped', 'rejected']) {
+  test('排队补充在原轮失效后不自动开工，不阻塞原会话，仅明确重试可投递 · ' + ending, async t => {
+    const h = await fixture();
+    t.after(h.cleanup);
+    await h.value('externalAgentsUpdateSettings', enabled);
+    const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+    h.state.steer = 'unsupported';
+    if (ending === 'rejected') await h.sessions.supplement({ ...request(), externalSessionId });
+    const queued = await h.sessions.supplement({ ...request(), externalSessionId });
+    assert.equal(queued.receiptState, 'queued');
+    if (ending === 'recovered') {
+      await h.sessions.disconnect();
+      h.state.completedHistory = true;
+      await h.sessions.recover();
+    } else if (ending === 'stopped' || ending === 'rejected') {
+      if (ending === 'stopped') await h.sessions.setFollow(externalSessionId, 'stopped');
+      else h.state.rejectNext = true;
+      h.finish();
+    } else {
+      h.emit({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: ending } } });
+    }
+    await waitUntil(async () => (await h.sessions.list())[0]?.activeTurnId !== 'turn-1');
+    assert.equal(h.calls.filter(m => m === 'turn/start').length, ending === 'rejected' ? 2 : 1);
+    if (ending === 'stopped') await h.sessions.setFollow(externalSessionId, 'following');
+    const [session] = await h.sessions.list();
+    assert.equal(session!.dispatches.at(-1)?.receiptState, 'failed');
+    assert.ok(session!.canOpenNative);
+    h.state.rejectNext = false;
+    assert.equal(await h.sessions.retry({ externalSessionId, dispatchId: queued.dispatchId, receiptState: 'failed' }), 'running');
+    assert.equal(h.calls.filter(m => m === 'turn/start').length, ending === 'rejected' ? 3 : 2);
+  });
 }
 
 test('满 100 项仍能静默交办，按实际回执追加或排队，终态只投递一次', async t => {
@@ -231,4 +354,21 @@ test('等待状态没有请求 ID 时只显示状态，迟到终态不会自动�
   assert.equal(h.calls.some(m=>m.startsWith('codex://')),false);
   assert.equal(h.calls.includes('turn/interrupt'),false);
   assert.equal((await h.sessions.list())[0]!.canOpenNative,true);
+});
+
+test('卡片文字沿用当前轮拒收后排队，排队期间禁止重复补充', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId, dispatchId } = await h.sessions.start({ ...project, ...request() });
+  const send = (sourceDispatchId: string) => h.call('externalSessionsContinue', { externalSessionId, sourceDispatchId, action: 'message', text: '请检查登录' });
+  h.state.steer = 'unsupported';
+  assert.deepEqual(await send(dispatchId), { ok: true, value: { deliveryMode: 'queued_next_turn', receiptState: 'queued' } });
+  const queued = (await h.sessions.list())[0]!.dispatches.at(-1)!;
+  assert.partialDeepStrictEqual(await send(dispatchId), { error: { code: 'WICK_409' } });
+  assert.partialDeepStrictEqual(await send(queued.dispatchId), { error: { code: 'WICK_409' } });
+  h.finish();
+  await waitUntil(async () => (await h.sessions.list())[0]?.activeTurnId === 'turn-2');
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 2);
+  assert.equal(h.calls.filter(m => m === 'turn/steer').length, 1);
 });

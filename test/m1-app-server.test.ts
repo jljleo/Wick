@@ -134,3 +134,34 @@ lines.on('close',()=>require('node:fs').appendFileSync(process.env.LOG,'closed')
     assert.equal(await readFile(log, 'utf8'), 'start closed');
   });
 }
+
+test('connectAppServer 早期断连不触发 unhandledRejection，且中继忽略 stdout null 行并受 drain 超时兜底', async t => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+
+  const dead = connectAppServer({ PATH: '/nonexistent' }, () => {}, () => {});
+  await dead.close();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(unhandled, [], '早期关闭不得触发 unhandledRejection');
+
+  const bin = await mkdtemp(join(tmpdir(), 'wick-relay-guard-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  const log = join(bin, 'log');
+  await writeFile(join(bin, 'codex'), `#!${process.execPath}
+const lines = require('node:readline').createInterface({input:process.stdin});
+lines.on('line', line => {
+  const {id} = JSON.parse(line);
+  console.log('null');
+  console.log(JSON.stringify({id, result:{turn:{id:'stuck',status:'inProgress'}}}));
+});
+lines.on('close',()=>require('node:fs').appendFileSync(process.env.LOG,'closed'));
+`, {mode:0o700});
+  const child = spawnSync(process.execPath, ['src/codex/codex-relay.ts'], {
+    env: { PATH: bin, LOG: log, WICK_CODEX_RELAY_DRAIN_MS: '150' }, encoding: 'utf8', timeout: 2500,
+    input: '{"method":"turn/start","id":1,"params":{"threadId":"t"}}\n',
+  });
+  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+  assert.equal(await readFile(log, 'utf8'), 'closed');
+});

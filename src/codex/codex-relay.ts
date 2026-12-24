@@ -9,8 +9,19 @@ const server = spawn('codex', ['app-server', '-c', 'thread_unload_delay_secs=0']
 const starting = new Map<number, { threadId: string; completed: Set<string> }>();
 const active = new Set<string>();
 const requests = new Set<string | number>();
+const rawDrainMs = Number(process.env.WICK_CODEX_RELAY_DRAIN_MS);
+const drainTimeoutMs = Number.isFinite(rawDrainMs) && rawDrainMs > 0 ? rawDrainMs : 15 * 60 * 1000;
 let detached = false;
 let closing = false;
+let drainTimer: NodeJS.Timeout | undefined;
+
+function closeServer() {
+  if (closing) return;
+  closing = true;
+  if (drainTimer) clearTimeout(drainTimer);
+  server.stdin.end();
+  setTimeout(() => server.kill('SIGKILL'), 2000).unref();
+}
 
 function drain() {
   if (!detached || closing) return;
@@ -19,13 +30,13 @@ function drain() {
   }
   requests.clear();
   if (active.size || starting.size) return;
-  closing = true;
-  server.stdin.end();
-  setTimeout(() => server.kill('SIGKILL'), 2000).unref();
+  closeServer();
 }
 function detach() {
+  if (detached) return;
   detached = true;
   drain();
+  if (!closing) drainTimer = setTimeout(closeServer, drainTimeoutMs);
 }
 const input = createInterface({ input: process.stdin });
 input.on('line', line => {
@@ -47,9 +58,12 @@ server.once('error', () => process.exit(1));
 server.once('close', () => process.exit());
 server.stdin.on('error', () => server.kill());
 const output = createInterface({ input: server.stdout });
+output.on('error', closeServer);
+server.stdout.on('error', closeServer);
 output.on('line', line => {
   let message;
   try { message = JSON.parse(line); } catch { return; }
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return;
   if (message.method) {
     if (message.id != null) requests.add(message.id);
     const turn = message.params?.turn?.id;

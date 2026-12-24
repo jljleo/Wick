@@ -34,7 +34,7 @@ const API_METHODS = [
   'stopVoicePlayback', 'downloadVoiceModel', 'cancelVoiceModelDownload', 'deleteVoiceModel',
   'requestVoicePermission', 'openVoicePermissionSettings',
   'cognitionInspect', 'cognitionApplyAction', 'cognitionUpdateSettings', 'cognitionTriggerDream',
-  'externalSessionsAck', 'externalSessionsRespondApproval', 'externalSessionsList', 'externalSessionsRetry', 'externalSessionsOpenNative', 'externalSessionsSetFollow',
+  'externalSessionsAck', 'externalSessionsRespondApproval', 'externalSessionsList', 'externalSessionsContinue', 'externalSessionsRetry', 'externalSessionsOpenNative', 'externalSessionsSetFollow',
   'externalAgentsGetState', 'externalAgentsUpdateSettings',
   'proactivityState', 'proactivityUpdateSettings', 'proactivityCancelCommitment', 'proactivityRespondOffer',
   'proactivityConsumeOffer', 'proactivityCreateMute', 'proactivityRevokeMute',
@@ -42,10 +42,10 @@ const API_METHODS = [
 ] as const satisfies ReadonlyArray<Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 WickApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 121);
+  assert.equal(API_METHODS.length, 122);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 121);
+  assert.equal(channels.length, 122);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',

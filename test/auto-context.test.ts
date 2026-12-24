@@ -16,10 +16,10 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const IMAGE = { data: PNG.toString('base64'), mimeType: 'image/png' as const };
 const SELF_PID = 999;
 
-function frontmostContext(overrides: Partial<{ appName: string; pid: number; windowTitle: string | null; selectedText: string | null }> = {}) {
+function frontmostContext(overrides: Partial<{ appName: string; pid: number; windowTitle: string | null; selectedText: string | null; windowId: number | null }> = {}) {
   return {
     appName: 'Safari', bundleId: 'com.apple.Safari', pid: 4242,
-    windowTitle: '示例页面', selectedText: null, ...overrides,
+    windowTitle: '示例页面', windowId: 7, selectedText: null, ...overrides,
   };
 }
 
@@ -47,7 +47,7 @@ function desktopPort(overrides: Partial<Record<keyof DesktopOsPort, unknown>> = 
 function coordinator(input: {
   desktop: DesktopOsPort | null;
   autoContextEnabled?: boolean;
-  captureFrame?: () => Promise<{ image: typeof IMAGE; appName: string | null; windowTitle: string | null }>;
+  captureFrame?: () => Promise<{ image: typeof IMAGE; appName: string | null; windowTitle: string | null; windowId: number | null }>;
 }) {
   const calls = { captureFrame: 0 };
   const instance = new AutoContextCoordinator({
@@ -58,7 +58,7 @@ function coordinator(input: {
       calls.captureFrame += 1;
       return input.captureFrame
         ? input.captureFrame()
-        : { image: IMAGE, appName: 'Safari', windowTitle: '示例页面' };
+        : { image: IMAGE, appName: 'Safari', windowTitle: '示例页面', windowId: 7 };
     },
   });
   return { instance, calls };
@@ -105,6 +105,22 @@ test('授权后提交抓一帧，文本块包裹为不可信上下文', async ()
   assert.match(resolved.runtimeContextBlock ?? '', /<\/untrusted_desktop_context>$/);
 });
 
+test('提交时已切换窗口或回退到全屏，自动看屏不得带入其他窗口的画面和选文', async () => {
+  for (const frame of [
+    { appName: 'Mail', windowTitle: '私人邮件' },
+    { appName: 'Safari', windowTitle: '私人邮件' },
+    { appName: null, windowTitle: null },
+    { appName: 'Safari', windowTitle: null },
+  ]) {
+    const { port } = desktopPort({ getFrontmostContext: async () => frontmostContext({ selectedText: '私人选文' }) });
+    const { instance } = coordinator({ desktop: port, captureFrame: async () => ({ image: IMAGE, windowId: 7, ...frame }) });
+    await instance.noteSummonTarget();
+    const result = await instance.resolveForSubmit({ surface: 'global_voice', hasExplicitImages: false });
+    assert.equal(result.ephemeralImage, null);
+    assert.doesNotMatch(result.runtimeContextBlock ?? '', /私人/);
+  }
+});
+
 test('逐项跳过：主工作台 / 关闭开关 / 显式贴图', async () => {
   const { port } = desktopPort();
   const target = coordinator({ desktop: port });
@@ -121,6 +137,38 @@ test('逐项跳过：主工作台 / 关闭开关 / 显式贴图', async () => {
   assert.equal(resolved.skippedReason, 'explicit_image_override');
   assert.equal(resolved.ephemeralImage, null);
   assert.equal(explicit.calls.captureFrame, 0);
+});
+
+test('Chrome AX 标题多了应用名时仅在同一进程同一窗口接受 SC 图像', async () => {
+  const appName = 'Google Chrome';
+  const title = '木屿登录 · http://127.0.0.1:3100';
+  const windowTitle = title + ' - ' + appName;
+  for (const variant of ['same', 'missing', 'process', 'window', 'prefix', 'switched', 'wrong-frame', 'ambiguous']) {
+    let reads = 0;
+    const { port } = desktopPort({ getFrontmostContext: async () => {
+      const next = ++reads > 1;
+      return frontmostContext({
+        appName, windowTitle: variant === 'missing' ? null : next && variant === 'window' ? '私人邮件' : windowTitle,
+        pid: next && variant === 'process' ? 43 : 42, selectedText: next ? '窗口内容' : null,
+        windowId: variant === 'ambiguous' ? null : next && variant === 'switched' ? 8 : 7,
+      });
+    } });
+    const { instance, calls } = coordinator({ desktop: port, captureFrame: async () => ({
+      image: IMAGE, appName, windowTitle: variant === 'prefix' ? '木屿登录' : title,
+      windowId: variant === 'wrong-frame' ? 8 : 7,
+    }) });
+    await instance.noteSummonTarget();
+    const result = await instance.resolveForSubmit({ surface: 'island_text', hasExplicitImages: false });
+    if (variant === 'same') {
+      assert.deepEqual(result.ephemeralImage, IMAGE);
+      assert.match(result.runtimeContextBlock!, /窗口内容/);
+    } else {
+      assert.equal(result.ephemeralImage, null, variant);
+      assert.doesNotMatch(result.runtimeContextBlock!, /私人邮件|窗口内容/);
+      if (variant === 'missing') assert.equal(calls.captureFrame, 0);
+      if (variant === 'ambiguous') assert.equal(calls.captureFrame, 0);
+    }
+  }
 });
 
 test('屏幕录制未授权时零抓屏、零权限弹窗，仅降级为应用名文本', async () => {
@@ -172,6 +220,7 @@ test('Helpers 不可用时 captureSingleFrame 回退到 Electron 屏幕捕获', 
   const frame = await capability.captureSingleFrame({ excludePid: SELF_PID });
   assert.equal(frame.image.mimeType, 'image/png');
   assert.equal(frame.appName, null);
+  await assert.rejects(capability.captureSingleFrame({ windowId: 7 }), /macOS 14/);
 });
 
 test('自动帧强制 ephemeral：零落盘、会话附件不生成本地路径', async () => {
@@ -249,6 +298,21 @@ test('R3 晚到的唤起响应不得复活已清除的目标', async () => {
   assert.equal(await pending, null, '被清除后的唤起响应必须丢弃');
   const resolved = await instance.resolveForSubmit({ surface: 'island_text', hasExplicitImages: false });
   assert.equal(resolved.skippedReason, 'no_external_target');
+});
+
+test('连续唤起按请求次序选目标，首个窗口迟到也不能覆盖后一个窗口', async () => {
+  const first = Promise.withResolvers<ReturnType<typeof frontmostContext>>();
+  let n = 0;
+  const { port } = desktopPort({ getFrontmostContext: async () =>
+    ++n === 1 ? first.promise : frontmostContext() });
+  const { instance } = coordinator({ desktop: port });
+  const old = instance.noteSummonTarget();
+  await instance.noteSummonTarget();
+  first.resolve(frontmostContext({ pid: 222, windowTitle: '私密编辑器' }));
+  assert.equal(await old, null);
+  const current = await instance.resolveForSubmit({ surface: 'island_text', hasExplicitImages: false });
+  assert.doesNotMatch(current.runtimeContextBlock!, /私密编辑器/);
+  assert.ok(current.ephemeralImage);
 });
 
 test('Home 自动看屏只用于首次执行，原请求重放不再捕获，显式附件变化仍拒绝', async () => {

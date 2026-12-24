@@ -133,15 +133,16 @@ export class ScreenCapability implements CapabilityAdapter {
    * One independent frame grab, decoupled from submit callbacks so the future voice
    * annotation canvas can reuse it. ScreenCaptureKit first, Electron captive path otherwise.
    */
-  async captureSingleFrame(input: { excludePid?: number; maxLongEdge?: number } = {}): Promise<{
+  async captureSingleFrame(input: { excludePid?: number; maxLongEdge?: number; windowId?: number } = {}): Promise<{
     image: PromptImage;
     appName: string | null;
     windowTitle: string | null;
+    windowId: number | null;
   }> {
     if (this.#desktop) {
       try {
         const shot = await this.#desktop.captureScreen({
-          target: 'frontmost_window',
+          ...(input.windowId ? { target: 'window' as const, windowId: input.windowId } : { target: 'frontmost_window' as const }),
           ...(input.excludePid ? { excludePid: input.excludePid } : {}),
           maxLongEdge: input.maxLongEdge ?? 1600,
           format: 'jpeg',
@@ -150,17 +151,19 @@ export class ScreenCapability implements CapabilityAdapter {
           image: { data: shot.dataBase64, mimeType: shot.mimeType },
           appName: shot.appName,
           windowTitle: shot.windowTitle,
+          windowId: shot.windowId,
         };
       } catch (error) {
         const mapped = mapDesktopError(error);
         // macOS <14 or a sleeping helper falls back; permission and real failures must not.
-        if (mapped.code !== 'unsupported_os' && mapped.code !== 'helper_unavailable') throw mapped;
+        if (input.windowId || (mapped.code !== 'unsupported_os' && mapped.code !== 'helper_unavailable')) throw mapped;
       }
     }
+    if (input.windowId) throw new UserError('无法确认原窗口，未抓取画面。', 409);
     const fallback = await this.#port.captureCursorDisplay();
     const mimeType = detectImageMime(fallback.png);
     if (mimeType !== 'image/png') throw new UserError('看屏服务没有返回有效 PNG。', 502);
-    return { image: { data: fallback.png.toString('base64'), mimeType }, appName: null, windowTitle: null };
+    return { image: { data: fallback.png.toString('base64'), mimeType }, appName: null, windowTitle: null, windowId: null };
   }
 
   /** Auto-capture frames live only in memory: never staged as a task file, never persisted. */

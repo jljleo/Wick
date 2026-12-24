@@ -793,6 +793,9 @@ export class FakeWickBridge implements WickApi {
     return this.run('externalSessionsList', [], () => []);
   }
 
+  async externalSessionsContinue(input: Parameters<WickApi['externalSessionsContinue']>[0]) {
+    return this.run('externalSessionsContinue', [input], () => ({ receiptState: 'running', deliveryMode: 'started' } as const));
+  }
   async externalSessionsRetry(input: Parameters<WickApi['externalSessionsRetry']>[0]) {
     return this.run('externalSessionsRetry', [input], () => 'running' as const);
   }

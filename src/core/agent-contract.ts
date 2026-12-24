@@ -81,6 +81,12 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('external_status'), notice: z.string(), sessions: z.array(z.object({
     externalSessionId: z.uuid(), title: z.string(), projectPath: z.string(),
     lastVerifiedTurnId: z.string().nullable(), verification: verificationSchema.optional(),
+    previousVerification: verificationSchema.optional(),
+    latestReceipt: z.object({
+      checkingEvidence: z.literal(true).optional(),
+      receiptState: z.enum(['queued','accepted','running','completed','failed','unknown']),
+      deliveryMode: z.enum(['started','appended_current_turn','queued_next_turn']),
+    }).strict().optional(),
     lastKnownStatus: z.enum(['idle','running','waiting_external','completed','failed','interrupted','unreachable']),
   }).strict()) }).strict(),
   z.object({ kind: z.literal('external_open'), result: z.union([
@@ -93,7 +99,7 @@ export const peerResultSchema = z.discriminatedUnion('kind', [
     receiptState: z.enum(['queued','accepted','running','completed','failed','unknown']),
     deliveryMode: z.enum(['started','appended_current_turn','queued_next_turn']), notice: z.string() }).strict(),
   z.object({ kind: z.literal('developer_route'), selected: z.literal('codex').nullable(), notice: z.string().min(1) }).strict(),
-  z.object({ kind: z.literal('dispatch_tasks'), notice: z.string().optional(), tasks: z.array(z.object({
+  z.object({ kind: z.literal('dispatch_tasks'), executor: z.literal('wick'), notice: z.string().optional(), tasks: z.array(z.object({
     taskId: z.uuid(), title: z.string().min(1).max(160), status: z.string().min(1).max(40),
     outcome: dispatchOutcomeSchema,
   }).strict()).min(1).max(8) }).strict(),

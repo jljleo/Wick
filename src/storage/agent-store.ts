@@ -96,6 +96,18 @@ export class AgentRecords {
     });
   }
 
+  // Saved material can outlive the latest 500 messages shown in a conversation.
+  messageById(id: string) {
+    const row = this.#db.prepare('SELECT agent_id AS sessionId,data FROM agent_messages WHERE id=?').get(id);
+    if (!row) throw new UserError('原消息已不可用。', 404);
+    return { ...parseJsonRow(storedAgentMessageSchema, row), sessionId: z.string().parse(row.sessionId) };
+  }
+
+  latestMessage(id: string) {
+    const row = this.#db.prepare('SELECT data FROM agent_messages WHERE agent_id=? ORDER BY rowid DESC LIMIT 1').get(id);
+    return row ? parseJsonRow(storedAgentMessageSchema, row) : undefined;
+  }
+
   messages(id: string): AgentMessage[] {
     this.get(id);
     return this.#db.prepare('SELECT data FROM agent_messages WHERE agent_id=? ORDER BY rowid DESC LIMIT 500').all(id)

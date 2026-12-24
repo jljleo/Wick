@@ -74,8 +74,10 @@ export class ExternalSessionRecords {
   }
 
   latestDelivery(sessionId: string, homeRunId?: string) {
+    const filter = homeRunId ? 'home_run_id=?' :
+      "external_session_id=? AND (external_turn_id IS NOT NULL OR receipt_state NOT IN ('queued','failed'))";
     const row = this.#db.prepare(`SELECT id FROM external_dispatches WHERE kind!='evidence_followup'
-      AND ${homeRunId ? 'home_run_id' : 'external_session_id'}=? ORDER BY rowid DESC LIMIT 1`)
+      AND ${filter} ORDER BY rowid DESC LIMIT 1`)
       .get(homeRunId ?? sessionId);
     return row?.id;
   }
@@ -98,12 +100,14 @@ export class ExternalSessionRecords {
         d.deliveryMode,d.receiptState,d.externalTurnId,d.createdAt,d.createdAt);
   }
 
-  receipt(id: string, state: ExternalDispatch['receiptState'], mode: ExternalDispatch['deliveryMode'], turn: string | null) {
+  receipt(id: string, state: ExternalDispatch['receiptState'], mode: ExternalDispatch['deliveryMode'], turn: string | null,
+    revision?: { dispatchId: string; verification: Verification }) {
     return runTransaction(this.#db, () => {
       const now = nowIso();
       this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,delivery_mode=?,external_turn_id=?,updated_at=? WHERE id=?`)
         .run(state,mode,turn,now,id);
       const d = this.dispatch(id)!;
+      if (revision) this.updateVerification(revision.dispatchId, revision.verification);
       if (turn && state === 'running' && mode !== 'appended_current_turn') this.#db.prepare(`UPDATE external_sessions SET
         last_known_status='running',active_turn_id=?,updated_at=? WHERE id=?`).run(turn,now,d.externalSessionId);
       return d;
@@ -115,7 +119,7 @@ export class ExternalSessionRecords {
       .get(thread) as Omit<ExternalSession, 'dispatches'> | undefined;
   }
 
-  progress(thread: string, turn: string, status: 'running' | 'waiting_external') {
+  progress(thread: string, turn: string, status: 'running' | 'waiting_external' | 'unreachable') {
     return this.#db.prepare(`UPDATE external_sessions SET last_known_status=?,updated_at=?
       WHERE provider='codex' AND external_thread_id=? AND active_turn_id=? AND follow_state='following' AND last_known_status<>?`)
       .run(status,nowIso(),thread,turn,status).changes;
@@ -127,8 +131,10 @@ export class ExternalSessionRecords {
   }
 
   finalizeFollowup(owner: ExternalDispatch, reports?: string[]) {
-    const v = owner.verification;
-    if (!v?.pendingFollowup || !v.followupId || !owner.externalTurnId) return;
+    const saved = this.#db.prepare('SELECT verification_json FROM external_dispatches WHERE id=?').get(owner.dispatchId);
+    if (typeof saved?.verification_json !== 'string') return;
+    const v = verificationSchema.parse(JSON.parse(saved.verification_json));
+    if (!v.pendingFollowup || !v.followupId || v.followupId !== owner.verification?.followupId || !owner.externalTurnId) return;
     const { pendingFollowup, ...final } = v;
     runTransaction(this.#db, () => {
       this.updateVerification(owner.dispatchId, { ...final, reportedItems: [...v.reportedItems, ...reports ?? []] });
@@ -139,8 +145,13 @@ export class ExternalSessionRecords {
     });
   }
 
+  failUnsentQueuedDispatches(id: string) {
+    return this.#db.prepare("UPDATE external_dispatches SET receipt_state='failed',updated_at=? WHERE external_session_id=? AND receipt_state='queued'")
+      .run(nowIso(), id).changes;
+  }
+
   finish(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted',
-    result?: { dispatchId: string; verification: Verification; followup?: ExternalDispatch }) {
+    result?: { dispatchId: string; verification: Verification; followup?: ExternalDispatch; drainQueue: boolean }) {
     return runTransaction(this.#db, () => {
       const now = nowIso();
       const session = this.#db.prepare(`UPDATE external_sessions SET last_known_status=?,active_turn_id=NULL,updated_at=?
@@ -155,8 +166,25 @@ export class ExternalSessionRecords {
       this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,updated_at=?
         WHERE external_session_id=? AND external_turn_id=? AND receipt_state IN ('running','accepted')`)
         .run(status === 'completed' ? 'completed' : 'failed',now,session.id!,turn);
+      if (status !== 'completed' || !result?.drainQueue) {
+        this.failUnsentQueuedDispatches(String(session.id));
+        return null;
+      }
       return this.#db.prepare(dispatchQuery+" WHERE external_session_id=? AND receipt_state='queued' ORDER BY rowid LIMIT 1")
         .get(session.id!) as unknown as ExternalDispatch | undefined ?? null;
+    });
+  }
+
+  clearStoppedTurn(thread: string, turn: string, status: 'completed' | 'failed' | 'interrupted') {
+    runTransaction(this.#db, () => {
+      const now = nowIso();
+      const session = this.#db.prepare(`UPDATE external_sessions SET active_turn_id=NULL,updated_at=?
+        WHERE external_thread_id=? AND active_turn_id=? AND follow_state='stopped' RETURNING id`).get(now, thread, turn) as { id: string } | undefined;
+      if (!session) return;
+      this.failUnsentQueuedDispatches(session.id);
+      this.#db.prepare(`UPDATE external_dispatches SET receipt_state=?,updated_at=?
+        WHERE external_session_id=? AND external_turn_id=? AND receipt_state IN ('running','accepted')`)
+        .run(status === 'completed' ? 'completed' : 'failed', now, session.id, turn);
     });
   }
 

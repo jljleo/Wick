@@ -20,7 +20,7 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   fs_list: {
     name: 'fs_list',
     label: '列出本地文件',
-    description: '列出本轮可读取的本地文件 Context、或后台任务受管产物目录。path 省略时：专属对话返回已附带 Context，后台任务返回自己的受管产物目录。返回每个条目的绝对路径与类型。',
+    description: '列出可读取的本地文件：Home 为本轮附带的文件 Context；后台任务为受管产物目录、本轮 Context 与已授权文件夹（已授权文件夹免逐次审批）。path 省略时：Home 返回已附带 Context，后台任务返回自己的受管产物目录。返回每项的绝对路径与类型。后台任务传入用户指定的项目绝对目录时，若无权限，宿主会请求该目录的读写授权。只读资料请让用户附带文件。',
     parameters: Type.Object({
       path: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })),
       depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
@@ -29,7 +29,7 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   fs_read: {
     name: 'fs_read',
     label: '读取本地文件',
-    description: '只读读取一个本地文本文件，单次最多 256 KiB 或 500 行；可用 offsetLine / limitLines 分页。二进制文件只返回类型与字节数，不返回乱码。',
+    description: '只读读取一个本地文本文件（Home 限本轮附带 Context；后台任务可用受管产物目录、本轮 Context 与已授权文件夹，免逐次审批），单次最多 256 KiB 或 500 行；可用 offsetLine / limitLines 分页。二进制文件只返回类型与字节数，不返回乱码。读取项目文件优先用本工具而不是 shell cat/head/tail。',
     parameters: Type.Object({
       path: Type.String({ minLength: 1, maxLength: 2000 }),
       offsetLine: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -39,7 +39,7 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   fs_search: {
     name: 'fs_search',
     label: '搜索本地文件',
-    description: '在本轮可读取的本地文件 Context 或后台任务受管产物目录内按字面文本搜索，返回路径、行号与匹配行。',
+    description: '在可读取的本地文件边界内按字面文本搜索，返回路径、行号与匹配行。Home 搜索本轮附带 Context；后台任务可搜索受管产物目录、本轮 Context 与已授权文件夹（免逐次审批）。搜索已授权项目目录请显式传 path，后台省略 path 搜索受管产物目录与本轮 Context。',
     parameters: Type.Object({
       query: Type.String({ minLength: 1, maxLength: 500 }),
       path: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })),
@@ -49,7 +49,7 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   fs_write: {
     name: 'fs_write',
     label: '写入受管产物',
-    description: '在后台任务自己的受管产物目录内创建或覆盖文本文件。path 可以是相对受管目录的相对路径或其中已存在的绝对路径。',
+    description: '在后台任务自己的受管产物目录或已授权文件夹内创建或覆盖文本文件。相对路径写入受管目录，项目文件传绝对路径。目录授权和大文件覆盖由宿主审批。',
     parameters: Type.Object({
       path: Type.String({ minLength: 1, maxLength: 2000 }),
       content: Type.String({ maxLength: 1_000_000 }),
@@ -59,7 +59,7 @@ const TOOL_SPECS: Record<LocalFileToolId, ToolSpec> = {
   fs_edit: {
     name: 'fs_edit',
     label: '编辑受管产物',
-    description: '在后台任务自己的受管产物目录内替换文本：先找到 oldText，再替换为 newText；replaceAll 为 true 时替换全部出现。',
+    description: '替换受管产物或授权项目文件中的文本。项目文件传绝对路径，oldText 包含足以定位的上下文，newText 写最终文本。默认替换首处，replaceAll 为 true 时替换全部。目录授权和大文件覆盖由宿主审批。',
     parameters: Type.Object({
       path: Type.String({ minLength: 1, maxLength: 2000 }),
       oldText: Type.String({ minLength: 1, maxLength: 20_000 }),

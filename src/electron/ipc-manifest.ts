@@ -108,6 +108,7 @@ export const IPC_MANIFEST = {
   externalSessionsRespondApproval: { channel: 'external-sessions:approval', packArgs: 'single', syncScope: 'workspace' },
   externalSessionsAck: { channel: 'external-sessions:ack', packArgs: 'single', syncScope: 'workspace' },
   externalSessionsList: { channel: 'external-sessions:list', packArgs: 'none' },
+  externalSessionsContinue: { channel: 'external-sessions:continue', packArgs: 'single', syncScope: 'workspace' },
   externalSessionsRetry: { channel: 'external-sessions:retry', packArgs: 'single', syncScope: 'workspace' },
   externalSessionsOpenNative: { channel: 'external-sessions:open-native', packArgs: 'single' },
   externalSessionsSetFollow: { channel: 'external-sessions:set-follow', packArgs: 'single', syncScope: 'workspace' },

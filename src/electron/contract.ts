@@ -1,4 +1,4 @@
-import type { ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
+import type { ExternalDispatch, ExternalSession, NativeResult } from '../storage/external-session-contract.ts';
 import type { ExternalState, ExternalUpdate } from '../codex/codex-contract.ts';
 import type { AgentState, AgentModelSettings, PiModelSelection } from '../pi/pi-contract.ts';
 import type { UserAnswer } from '../storage/domain.ts';
@@ -198,6 +198,8 @@ export interface WickApi {
   externalSessionsRespondApproval(input: { interventionKey: string; approved: boolean } | { interventionKey: string; grant: 'session' | 'persistent' } | { interventionKey: string; answers: string[] }): Promise<void>;
   externalSessionsAck(input: { externalSessionId: string; turnId: string }): Promise<void>;
   externalSessionsList(): Promise<Array<ExternalSession & { canOpenNative: boolean }>>;
+  externalSessionsContinue(input: { externalSessionId: string; sourceDispatchId: string } &
+    ({ action: 'verify_mobile' } | { action: 'message'; text: string })): Promise<Pick<ExternalDispatch, 'receiptState' | 'deliveryMode'>>;
   externalSessionsRetry(input: { externalSessionId: string; dispatchId: string; receiptState: 'unknown' | 'failed'; withContext?: true }): Promise<ExternalSession['dispatches'][number]['receiptState']>;
   externalSessionsOpenNative(input: { externalSessionId: string }): Promise<NativeResult>;
   externalSessionsSetFollow(input: { externalSessionId: string; followState: ExternalSession['followState'] }): Promise<void>;

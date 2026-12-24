@@ -44,7 +44,7 @@ export const captureScreenInputSchema = z.discriminatedUnion('mode', [
 ]);
 export type CaptureScreenInput = z.infer<typeof captureScreenInputSchema>;
 
-export const stagedImageSourceSchema = z.enum(['screen', 'window', 'paste', 'drop']);
+export const stagedImageSourceSchema = z.enum(['screen', 'window', 'paste', 'drop', 'picker']);
 export type StagedImageSource = z.infer<typeof stagedImageSourceSchema>;
 
 export const stagedImageViewSchema = z.object({

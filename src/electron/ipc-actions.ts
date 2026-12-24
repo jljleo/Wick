@@ -688,6 +688,11 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
     input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));
   register('externalSessionsList', empty, () => dependencies.externalSessions!.list());
+  const source = externalId.extend({ sourceDispatchId: z.uuid() });
+  register('externalSessionsContinue', z.union([
+    source.extend({ action: z.literal('verify_mobile') }).strict(),
+    source.extend({ action: z.literal('message'), text: z.string().max(20000).refine(text => !!text.trim()) }).strict(),
+  ]), input => dependencies.externalSessions!.continueSession(input));
   register('externalSessionsRetry', externalId.extend({ dispatchId: z.uuid(), receiptState: z.enum(['unknown','failed']), withContext: z.literal(true).optional() }).strict(),
     input => dependencies.externalSessions!.retry(input));
   register('externalSessionsOpenNative', externalId, input => dependencies.externalSessions!.openNative(input.externalSessionId));

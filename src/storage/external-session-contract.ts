@@ -37,6 +37,18 @@ export type ExternalSession = {
   dispatches: ExternalDispatch[];
 };
 
+export function currentDispatches(session: ExternalSession) {
+  const { dispatches, followState, lastKnownStatus, activeTurnId } = session;
+  const latest = dispatches.findLast(d => !d.superseded && d.kind !== 'evidence_followup');
+  // The last input can be a supplement. Only the owner of that same turn carries its evidence.
+  const checking = followState === 'following' && lastKnownStatus === 'completed' && !activeTurnId &&
+    latest?.receiptState === 'completed' && latest.externalTurnId
+    ? dispatches.find(d => !d.superseded && d.kind !== 'evidence_followup' && d.receiptState === 'completed' &&
+        d.externalTurnId === latest.externalTurnId && d.verification?.pendingFollowup)
+    : undefined;
+  return { latest, checking };
+}
+
 export type NativeResult = { target: 'desktop' | 'terminal' } | {
   target: 'manual_command'; message: string; command: string; projectPath: string; externalThreadId: string;
 };

@@ -116,6 +116,7 @@ export type IslandGroupedQueue = {
 };
 
 export type IslandProjection = {
+  recentExternalDelivery?: IslandDeliveryCard;
   externalReceipts?: Array<Pick<import('../storage/external-session-contract.ts').ExternalDispatch,
     'withContext' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & { executor: 'Codex'; projectPath: string }>;
   surface: IslandSurface;
@@ -371,7 +372,10 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     if (offer.taskId && !offerByTaskId.has(offer.taskId)) offerByTaskId.set(offer.taskId, offer);
   }
 
-  const deliveries: IslandDeliveryCard[] = [...input.externalDeliveries ?? []];
+  const externalDeliveries = input.externalDeliveries;
+  const recentExternalDelivery = input.island.drawerOpen
+    ? externalDeliveries?.find(card => card.external?.verification.read) : undefined;
+  const deliveries = externalDeliveries?.filter(card => !card.external?.verification.read) ?? [];
   const knownDeliveryTasks = workTasks
     .filter(task => unreadSet.has(task.id))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
@@ -446,6 +450,7 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;
   return {
     surface,
+    ...(recentExternalDelivery && { recentExternalDelivery }),
     ...(input.externalReceipts?.length ? { externalReceipts: input.externalReceipts } : {}),
     priority: ISLAND_SURFACE_PRIORITY[surface],
     focusCard,

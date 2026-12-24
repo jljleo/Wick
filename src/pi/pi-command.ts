@@ -18,7 +18,7 @@ export function runCommandTool(
   return {
     name: RUN_COMMAND_TOOL_ID,
     label: '执行受控命令',
-    description: '在后台任务中执行受控命令。只读白名单（ls/stat/file/wc/head/tail/cat/rg/find/du/shasum/md5/git 只读子命令）在可读边界内免审批；解释器、shell 管道、写入或联网命令会先弹出审批卡展示完整命令。直调程序用 executable + args；shell 命令用 command 并同时设置 shell: true。不要用它删除文件（改用 fs_trash）。',
+    description: '后台受控命令。优先直调 executable + args，测试和构建传项目 cwd，按退出码判断结果。可读范围内的固定只读白名单可免审批。仅确需 shell 语法时传 command 和 shell: true。解释器、管道、写入、联网或非白名单程序需要审批。文件探查和修改优先用 fs_*，避免 shell 管道、sed -i 或重定向，删除用 fs_trash。',
     parameters: Type.Object({
       executable: Type.Optional(Type.String({ minLength: 1, maxLength: 300 })),
       command: Type.Optional(Type.String({ minLength: 1, maxLength: 8000 })),

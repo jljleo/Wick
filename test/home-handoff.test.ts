@@ -436,6 +436,8 @@ test('sendHomeMessage 携带有效 BrowserTargetContext 注入上下文，后台
     });
     assert.equal(seenPrompts.length, 1);
     assert.match(seenPrompts[0] ?? '', /<untrusted_browser_target_metadata>/);
+    assert.match(seenPrompts[0] ?? '', /仅在.*查看或操作.*observe/);
+    assert.doesNotMatch(seenPrompts[0] ?? '', /请优先针对该标签页执行/);
     assert.match(seenPrompts[0] ?? '', /https:\/\/example\.com\/demo/);
 
     assert.throws(

@@ -5,10 +5,19 @@ import type { ScreenSettings } from './screen-contract.ts';
 
 export type AutoContextEntrySurface = 'island_text' | 'global_voice' | 'workbench';
 
+export function requestsCurrentScreen(text: string) {
+  return /看屏|屏幕|截图|画面|选中|眼前|(?:当前|这(?:个|张)?|现在的)(?:网页|页面|界面|窗口|图片|图|报错|按钮)/u.test(text);
+}
+
+export function forbidsScreenContext(text: string) {
+  return /只发文字|纯文字|(?:不要|别|无需|禁止|不用|不需要|不必|不许|不能|不允许|不得|不想)[^，。；,;!?\n]{0,14}(?:看屏|截屏|截图|屏幕|画面|选中文本|当前窗口)|(?:截图|截屏|屏幕|画面|选中文本|当前窗口)[^，。；,;!?\n]{0,6}(?:不要|别|禁止|不许|不能|不得|不允许|不用|不需要|不必|无需|不)(?:发|传|分享|外发|外传|上传)/u.test(text);
+}
+
 export type CapturedTargetRef = {
   appName: string;
   bundleId: string | null;
   pid: number;
+  windowId: number | null;
   windowTitle: string | null;
 };
 
@@ -17,6 +26,7 @@ export type AutoContextSkipReason =
   | 'disabled'
   | 'explicit_image_override'
   | 'permission_not_granted'
+  | 'target_changed'
   | 'no_external_target';
 
 export type ResolvedAutoContext = {
@@ -29,6 +39,7 @@ export type ResolvedAutoContext = {
 
 export type AutoContextFrame = {
   image: PromptImage;
+  windowId: number | null;
   appName: string | null;
   windowTitle: string | null;
 };
@@ -38,7 +49,7 @@ export type AutoContextDeps = {
   desktop: DesktopOsPort | null;
   /** Our own pid, so a summon that lands on Wick never becomes the capture target. */
   selfPid: number;
-  captureFrame(input: { excludePid: number }): Promise<AutoContextFrame>;
+  captureFrame(input: { excludePid: number; windowId: number }): Promise<AutoContextFrame>;
 };
 
 const MAX_BLOCK_CHARS = 2000;
@@ -74,7 +85,8 @@ export class AutoContextCoordinator {
   async noteSummonTarget(): Promise<CapturedTargetRef | null> {
     const desktop = this.#deps.desktop;
     if (!desktop) return null;
-    const generation = this.#generation;
+    this.#target = null;
+    const generation = ++this.#generation;
     let context: FrontmostAppContext | null;
     try {
       context = await desktop.getFrontmostContext({ includeSelectedText: false });
@@ -91,6 +103,7 @@ export class AutoContextCoordinator {
       appName: context.appName,
       bundleId: context.bundleId,
       pid: context.pid,
+      windowId: context.windowId ?? null,
       windowTitle: context.windowTitle,
     };
     return { ...this.#target };
@@ -113,32 +126,40 @@ export class AutoContextCoordinator {
     if (!settings.autoContextEnabled) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'disabled' };
     if (input.hasExplicitImages) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'explicit_image_override' };
     if (!target && input.surface === 'global_voice' && this.#deps.desktop) {
-      const frontmost = await this.#deps.desktop.getFrontmostContext({ includeSelectedText: true }).catch(() => null);
+      const frontmost = await this.#deps.desktop.getFrontmostContext({ includeSelectedText: false }).catch(() => null);
       if (frontmost && frontmost.pid !== this.#deps.selfPid) target = {
         appName: frontmost.appName, bundleId: frontmost.bundleId, pid: frontmost.pid, windowTitle: frontmost.windowTitle,
+        windowId: frontmost.windowId ?? null,
       };
     }
     if (!target) return { runtimeContextBlock: null, ephemeralImage: null, skippedReason: 'no_external_target' };
 
     const permission = await this.#screenRecordingPermission();
-    const textOnly = (selectedText?: string | null): ResolvedAutoContext => ({
+    const textOnly = (skippedReason: AutoContextSkipReason = 'permission_not_granted'): ResolvedAutoContext => ({
       runtimeContextBlock: wrapUntrustedDesktopContext({
         appName: target.appName,
         windowTitle: target.windowTitle,
-        selectedText,
       }),
       ephemeralImage: null,
-      skippedReason: 'permission_not_granted',
+      skippedReason,
     });
     if (permission !== 'granted') return textOnly();
+    if (!target.windowId || !target.windowTitle?.trim()) return textOnly('target_changed');
 
     try {
-      const frame = await this.#deps.captureFrame({ excludePid: this.#deps.selfPid });
+      const frame = await this.#deps.captureFrame({ excludePid: this.#deps.selfPid, windowId: target.windowId });
+      if (frame.windowId !== target.windowId || !frame.windowTitle?.trim() || frame.appName !== target.appName ||
+          (frame.windowTitle !== target.windowTitle && frame.windowTitle + ' - ' + frame.appName !== target.windowTitle)) {
+        return textOnly('target_changed');
+      }
+      const current = await this.#deps.desktop?.getFrontmostContext({ includeSelectedText: true });
+      if (!current || current.pid !== target.pid || current.windowId !== target.windowId ||
+          current.windowTitle !== target.windowTitle) return textOnly('target_changed');
       return {
         runtimeContextBlock: wrapUntrustedDesktopContext({
           appName: frame.appName ?? target.appName,
           windowTitle: frame.windowTitle ?? target.windowTitle,
-          selectedText: await this.#selectedText(target),
+          selectedText: current.selectedText,
         }),
         ephemeralImage: frame.image,
       };
@@ -161,15 +182,6 @@ export class AutoContextCoordinator {
     }
   }
 
-  async #selectedText(target: CapturedTargetRef): Promise<string | null> {
-    if (!this.#deps.desktop) return null;
-    try {
-      const context = await this.#deps.desktop.getFrontmostContext({ includeSelectedText: true });
-      return context && context.pid === target.pid ? context.selectedText : null;
-    } catch {
-      return null;
-    }
-  }
 }
 
 export type AutoContextSubmission = { stagedImageIds?: string[]; runtimeContextBlock?: string | null };

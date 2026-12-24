@@ -1,8 +1,15 @@
 import type { BrowserTargetContext, Workbench } from '../core/workbench.ts';
-import type { AutoContextEntrySurface, AutoContextSubmitter } from '../screen/auto-context.ts';
+import { forbidsScreenContext, requestsCurrentScreen, type AutoContextEntrySurface, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { HomeDetail, TaskSummary } from '../storage/workspace-contract.ts';
 
 type HomeBrowserTargetInput = BrowserTargetContext | (() => BrowserTargetContext | undefined);
+
+function textOnlyFollowup(text: string) {
+  if (forbidsScreenContext(text)) return true;
+  if (requestsCurrentScreen(text)) return false;
+  return /^(?:请|帮我|这次|再|只|记得|\s)*(?:补充|追加|不要|不能|禁止|不许|别(?:改|动|碰|提交)|只能|只允许)/u.test(text)
+    || /(?:任务|执行|查询|查一下|看看|目前|现在|当前|什么|^)(?:的)?(?:进度|状态)|(?:修好|完成|处理好|改好|做完|结束)了?[吗没]|打开\s*(?:刚才|之前|上次)|打开.{0,16}(?:会话|线程)/u.test(text);
+}
 
 /** Host-side owner of Home lifecycle; keeps window state out of the Workbench. */
 export class HomeCoordinator {
@@ -43,7 +50,9 @@ export class HomeCoordinator {
     surface?: AutoContextEntrySurface;
   }) {
     this.ensureMigrated();
-    const auto = this.#autoContext;
+    const skipScreen = textOnlyFollowup(input.text);
+    if (skipScreen) this.#autoContext?.clearSummonTarget?.();
+    const auto = skipScreen ? undefined : this.#autoContext;
     const result = await this.#lead.sendHomeMessage({
       text: input.text,
       requestId: input.requestId,

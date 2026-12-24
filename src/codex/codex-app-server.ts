@@ -17,9 +17,9 @@ export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknow
     if (stopped) return;
     stopped = true;
     for (const settle of pending.values()) settle(null, new Error('Codex 连接中断'));
-    onDisconnect();
     child.stdin.end();
     child.stdout.destroy();
+    onDisconnect();
   }
   child.once('error', disconnect);
   child.once('close', disconnect);
@@ -58,6 +58,8 @@ export function connectAppServer(env: NodeJS.ProcessEnv, onEvent: (event: unknow
   }
   const ready = call('initialize', { clientInfo: { name: 'wick', title: 'Wick', version: '1.0.0' } })
     .then(() => send({ method: 'initialized' }));
+  // Prevent unhandledRejection when close()/disconnect() runs before any caller awaits ready.
+  ready.catch(() => {});
   let starting = Promise.resolve();
   return {
     async request(method, params) { await ready; return call(method, params); },

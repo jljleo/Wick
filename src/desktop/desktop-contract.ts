@@ -31,6 +31,7 @@ export const frontmostAppContextSchema = z.object({
   bundleId: z.string().nullable(),
   pid: z.number().int().positive(),
   windowTitle: z.string().nullable(),
+  windowId: z.number().int().positive().nullable().optional(),
   selectedText: z.string().nullable(),
 }).strict();
 export type FrontmostAppContext = z.infer<typeof frontmostAppContextSchema>;

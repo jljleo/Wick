@@ -159,7 +159,6 @@ test('真实 Chromium 扩展与桥接经中转读取标签，并保留原标签'
     await popup.locator('#advanced-options summary').click();
     await popup.locator('#port-input').fill(String(port));
     await popup.locator('#save-port-btn').click();
-    await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'pending_approval');
     let pendingRequestId = '';
     for (let attempt = 0; attempt < 200 && !pendingRequestId; attempt++) {
       pendingRequestId = bridge.getTree().pendingPairings[0]?.requestId ?? '';
@@ -167,6 +166,10 @@ test('真实 Chromium 扩展与桥接经中转读取标签，并保留原标签'
     }
     const pending = bridge.getTree().pendingPairings[0];
     assert.ok(pending);
+    // The default port can also be awaiting approval while the popup switches to the test bridge.
+    await popup.waitForFunction(code =>
+      document.querySelector('#status-dot')?.getAttribute('data-status') === 'pending_approval' &&
+      document.querySelector('#verification-code')?.textContent === code, pending.verificationCode, { timeout: 5000 });
     assert.equal(await popup.locator('#verification-code').textContent(), pending.verificationCode);
     await bridge.respondPairing(pending.requestId, true);
     await popup.waitForFunction(() => document.querySelector('#status-dot')?.getAttribute('data-status') === 'connected');
