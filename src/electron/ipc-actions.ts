@@ -40,7 +40,7 @@ import type { ScreenCapability } from '../screen/screen-capability.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
 import type { PermissionSetupStep } from './contract.ts';
-import type { AutoContextSubmitter } from '../screen/auto-context.ts';
+import { taskAutoContext, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   addFolderGrantInputSchema,
   adoptFileContextInputSchema,
@@ -422,7 +422,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     }
     void dependencies.voice?.interruptPlayback();
     const surface = meta.senderIsMain ? 'workbench' : 'island_text';
-    const auto = await dependencies.autoContext?.apply({ surface, stagedImageIds: input.stagedImageIds });
+    const auto = await taskAutoContext(dependencies.autoContext, input.text, surface, input.stagedImageIds);
     return lead.sendTaskMessage({
       ...input,
       stagedImageIds: auto?.stagedImageIds ?? input.stagedImageIds,

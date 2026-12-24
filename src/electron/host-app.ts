@@ -1301,24 +1301,17 @@ export class HostApp {
         }),
         helper.onVoiceHotkey(action => {
           if (voice.getState().dictation) return;
-          if (this.#companion?.hasPendingPermissions()) {
-            if (action === 'ptt_start' || action === 'hands_free_toggle') {
-              this.#companion.summonCommand();
-            } else if (action === 'cancel') {
-              if (this.#voiceWakeTimer) {
-                clearTimeout(this.#voiceWakeTimer);
-                this.#voiceWakeTimer = null;
-              }
-              this.#companion.setVoiceListeningActive(false);
-            }
-            return;
-          }
           if (action === 'ptt_prepare') {
+            if (this.#companion?.hasPendingPermissions()) return;
             if (!this.#companion?.getState().drawerOpen && voice.getState().phase === 'idle') this.#wakeForVoice();
             return;
           }
           if (action === 'ptt_start' || action === 'hands_free_toggle') {
             if (!voice.isCapturing()) {
+              if (this.#companion?.hasPendingPermissions()) {
+                this.#companion.summonCommand();
+                return;
+              }
               this.#voiceCoordinator?.prepareHotkeyCapture();
               this.#wakeForVoice();
             }
@@ -1476,6 +1469,7 @@ export class HostApp {
     const phase = voice.getState().phase;
     if (phase === 'listening') void voice.stopCapture();
     else if (phase === 'starting' || phase === 'transcribing') void voice.cancelCapture();
+    else if (this.#companion?.hasPendingPermissions()) this.#companion.summonCommand();
     else {
       this.#voiceCoordinator?.prepareHotkeyCapture();
       // startCapture publishes `starting` synchronously before its first await.

@@ -10,7 +10,7 @@ export function requestsCurrentScreen(text: string) {
 }
 
 export function forbidsScreenContext(text: string) {
-  return /只发文字|纯文字|(?:不要|别|无需|禁止|不用|不需要|不必|不许|不能|不允许|不得|不想)[^，。；,;!?\n]{0,14}(?:看屏|截屏|截图|屏幕|画面|选中文本|当前窗口)|(?:截图|截屏|屏幕|画面|选中文本|当前窗口)[^，。；,;!?\n]{0,6}(?:不要|别|禁止|不许|不能|不得|不允许|不用|不需要|不必|无需|不)(?:发|传|分享|外发|外传|上传)/u.test(text);
+  return /只发文字|纯文字|(?:不要|别|勿|无需|禁止|不用|不需要|不必|不许|不能|不允许|不得|不想|不(?=看|截|读|获取|采集|发|传|分享|上传))[^，。；,;!?\n]{0,14}(?:看屏|截屏|截图|屏幕|画面|选中文本|当前窗口)|(?:截图|截屏|屏幕|画面|选中文本|当前窗口)[^，。；,;!?\n]{0,6}(?:不要|别|勿|禁止|不许|不能|不得|不允许|不用|不需要|不必|无需|不)(?:发|传|分享|外发|外传|上传)/u.test(text);
 }
 
 export type CapturedTargetRef = {
@@ -192,6 +192,15 @@ export interface AutoContextSubmitter {
   /** Optional summon hooks so the entry point that raised the window can remember its target. */
   noteSummonTarget?(): Promise<unknown>;
   clearSummonTarget?(): void;
+}
+
+export function taskAutoContext(submitter: AutoContextSubmitter | undefined, text: string,
+  surface: AutoContextEntrySurface, stagedImageIds?: string[]) {
+  if (forbidsScreenContext(text)) {
+    submitter?.clearSummonTarget?.();
+    return;
+  }
+  return submitter?.apply({ surface, stagedImageIds });
 }
 
 export function createAutoContextSubmitter(input: {

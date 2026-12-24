@@ -7,7 +7,7 @@ import type { BrowserTargetContext } from '../core/workbench.ts';
 import type { FocusBrowserTabInput } from '../browser/browser-bridge-contract.ts';
 import { UserError } from '../storage/domain.ts';
 import type { HomeCoordinatorPort } from './home-coordinator.ts';
-import type { AutoContextEntrySurface, AutoContextSubmitter } from '../screen/auto-context.ts';
+import { taskAutoContext, type AutoContextEntrySurface, type AutoContextSubmitter } from '../screen/auto-context.ts';
 import type { StartVoiceCaptureRequest, VoiceTranscriptDraftEvent } from './contract.ts';
 
 import type { ResponseMode } from './window-topology.ts';
@@ -224,7 +224,7 @@ export class VoiceCoordinator {
           operationId: crypto.randomUUID(),
         }).id)
         : delivery.target.taskId;
-      const auto = await this.#autoContext?.apply({ surface });
+      const auto = await taskAutoContext(this.#autoContext, delivery.text, surface);
       stagedImageIds = auto?.stagedImageIds;
       const result = this.#lead.sendTaskMessage({
         taskId,
