@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test } from 'vitest';
 import type { SettingsSection } from '../../src/electron/contract.ts';
@@ -178,7 +178,7 @@ test('识别与播报设置可保存，API 失败时展示错误并可恢复', a
   await userEvent.click(screen.getByLabelText('识别后直接发送'));
   await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({ autoSendAfterTranscription: false }));
 
-  await userEvent.click(screen.getByLabelText('语音提问后口语播报'));
+  await userEvent.click(screen.getByLabelText('语音提问后播报回答'));
   await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({ ttsEnabled: false }));
 
   await userEvent.click(screen.getByLabelText('播报引擎策略'));
@@ -198,6 +198,56 @@ test('识别与播报设置可保存，API 失败时展示错误并可恢复', a
   await waitFor(() => expect(screen.queryByText('保存语音设置失败，请重试。')).not.toBeInTheDocument());
 });
 
+test('Apple 语音识别被拒且未安装本地模型时，顶栏徽章不得误报语音输入可用', async () => {
+  const fake = new FakeWickBridge();
+  fake.voiceState.permissions.microphone = 'granted';
+  fake.voiceState.permissions.speechRecognition = 'denied';
+  fake.voiceState.models['stt-sensevoice-int8'].installed = false;
+  await mount(fake, 'voice');
+  expect(screen.queryByText('语音输入可用')).not.toBeInTheDocument();
+  expect(screen.getByText('待配置识别引擎')).toBeInTheDocument();
+});
+
+test('自定义语音快捷键录制器支持组合键与单修饰键，拒绝裸键并用 Esc 取消', async () => {
+  const fake = new FakeWickBridge();
+  fake.voiceState.settings.voiceHotkey = 'Custom';
+  await mount(fake, 'hotkey-companion');
+
+  const recordBtn = screen.getByRole('button', { name: '录入实际按键' });
+  await userEvent.click(recordBtn);
+  expect(screen.getByRole('button', { name: '请按下要使用的按键' })).toBeInTheDocument();
+
+  // Esc 取消录制，不绑定全局 Escape。
+  fireEvent.keyDown(recordBtn, { key: 'Escape', code: 'Escape' });
+  expect(screen.getByRole('button', { name: '录入实际按键' })).toBeInTheDocument();
+  expect(fake.recordCalls('setVoiceSettings')).toHaveLength(0);
+
+  // 裸按普通字符键不得绑定为全局热键。
+  await userEvent.click(recordBtn);
+  fireEvent.keyDown(recordBtn, { key: 'a', code: 'KeyA' });
+  expect(fake.recordCalls('setVoiceSettings')).toHaveLength(0);
+  expect(screen.getByRole('button', { name: '请按下要使用的按键' })).toBeInTheDocument();
+
+  // 先按修饰键再按字符键，必须成功录成组合键，而不是在按下修饰键瞬间提前结束。
+  fireEvent.keyDown(recordBtn, { key: 'Control', code: 'ControlLeft', location: 1, ctrlKey: true });
+  expect(fake.recordCalls('setVoiceSettings')).toHaveLength(0);
+  fireEvent.keyDown(recordBtn, { key: 'k', code: 'KeyK', ctrlKey: true });
+  await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({
+    voiceHotkey: 'Custom',
+    recordedVoiceHotkey: { accelerator: 'Control+K' },
+  }));
+
+  // 单独按下并松开左 Control，在 keyup 时录成单修饰键。
+  await userEvent.click(screen.getByRole('button', { name: /Control|⌃/ }));
+  const activeBtn = screen.getByRole('button', { name: '请按下要使用的按键' });
+  fireEvent.keyDown(activeBtn, { key: 'Control', code: 'ControlLeft', location: 1, ctrlKey: true });
+  fireEvent.keyUp(activeBtn, { key: 'Control', code: 'ControlLeft', location: 1, ctrlKey: false });
+  await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({
+    voiceHotkey: 'Custom',
+    recordedVoiceHotkey: { accelerator: 'Control', keyCode: 59, modifier: 'control' },
+  }));
+});
+
 test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提示冲突', async () => {
   const fake = new FakeWickBridge();
   await mount(fake, 'hotkey-companion');
@@ -213,7 +263,7 @@ test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提�
   expect(screen.getByRole('heading', { name: '灵动岛与快捷键' })).toBeInTheDocument();
 
   await userEvent.click(screen.getByLabelText('语音快捷键'));
-  expect(await screen.findByRole('option', { name: '右 ⌥（推荐，长按/短按）' })).toBeInTheDocument();
+  expect(await screen.findByRole('option', { name: '右 ⌥（推荐，按住说话）' })).toBeInTheDocument();
   await userEvent.click(await screen.findByRole('option', { name: '关闭' }));
   await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({ voiceHotkey: 'disabled' }));
 
@@ -226,4 +276,31 @@ test('语音交互与灵动岛双向交叉链接，语音快捷键保存并提�
   await userEvent.click(await screen.findByRole('option', { name: '⌥ ⇧ V' }));
   await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({ voiceHotkey: 'Alt+Shift+V' });
+});
+
+test('听写快捷键与整理偏好保留原有对话键', async () => {
+  const fake = new FakeWickBridge();
+  fake.voiceState.settings.voiceHotkey = 'LeftOption';
+  await mount(fake, 'hotkey-companion');
+  await userEvent.click(screen.getByLabelText('听写快捷键'));
+  await userEvent.click(await screen.findByRole('option', { name: '右 ⌥' }));
+  await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({
+    voiceHotkey: 'LeftOption', dictationHotkey: 'RightOption',
+  }));
+  await userEvent.click(screen.getByRole('button', { name: '前往语音交互设置' }));
+  await userEvent.click(screen.getByLabelText('听写文字'));
+  await userEvent.click(await screen.findByRole('option', { name: '原始转写' }));
+  await waitFor(() => expect(fake.recordCalls('setVoiceSettings').at(-1)?.[0]).toMatchObject({
+    voiceHotkey: 'LeftOption', dictationHotkey: 'RightOption', dictationMode: 'raw',
+  }));
+});
+
+test('听写键冲突时保留已保存的配置并反馈原因', async () => {
+  const fake = new FakeWickBridge();
+  await mount(fake, 'hotkey-companion');
+  fake.setNextCallError('setVoiceSettings', { message: '听写快捷键与语音快捷键冲突，请更换其中一个。' });
+  await userEvent.click(screen.getByLabelText('听写快捷键'));
+  await userEvent.click(await screen.findByRole('option', { name: '右 ⌥' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('听写快捷键与语音快捷键冲突');
+  expect(screen.getByLabelText('听写快捷键')).toHaveTextContent('关闭');
 });

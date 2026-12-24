@@ -167,6 +167,54 @@ test('运行期 Folder Grant 审批默认仅本次任务：批准后免批写入
   }
 });
 
+test('后台首次列出项目绝对目录走一次真实审批，读写和命令边界复用本任务授权', async t => {
+  const f = await grantFixture();
+  t.after(f.close);
+  const css = join(f.projects, 'login.css');
+  await writeFile(css, 'button { pointer-events:none }');
+  const run = f.run();
+  const list = { name: 'fs_list', path: f.projects };
+  const calls: LocalFileApprovalRequest[] = [];
+  f.capability.setApprovalHandler(async (_, request) => {
+    calls.push(request);
+    return { approved: calls.length === 1, grantScope: 'task' };
+  });
+  const listed = await f.capability.execute(run, list);
+  assert.match(JSON.stringify(listed.data), /login.css/);
+  assert.match(calls[0]!.actionSummary, /读写.*demo/);
+  assert.deepEqual(calls[0]!.grantScopeOptions, ['task', 'persistent']);
+  assert.match(JSON.stringify((await f.capability.execute(run, { name: 'fs_read', path: css })).data), /pointer-events/);
+  await f.capability.execute(run, { name: 'fs_edit', path: css, oldText: 'pointer-events:none', newText: '' });
+  assert.equal(await readFile(css, 'utf8'), 'button {  }');
+  assert.equal(calls.length, 1);
+  assert.deepEqual((await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID)).writableGrants, [await f.real(f.projects)]);
+  assert.deepEqual((await f.capability.getState()).folderGrants, []);
+  await assert.rejects(f.capability.execute(f.run({ taskId: crypto.randomUUID() }), list), /拒绝/);
+  f.capability.clearTaskGrants(TASK_ID);
+  await assert.rejects(f.capability.execute(run, list), /拒绝/);
+  assert.deepEqual((await f.capability.resolveTaskBoundaries(TASK_ID, SESSION_ID)).writableGrants, []);
+});
+
+test('列目录审批不扩大 Home、单文件或禁止目录权限，等待期间目录被替换时失效', async t => {
+  const f = await grantFixture();
+  t.after(f.close);
+  const file = join(f.projects, 'login.css');
+  await writeFile(file, 'original');
+  const list = (path: string) => ({ name: 'fs_list', path });
+  await assert.rejects(f.capability.execute(f.run({ role: 'home' }), list(f.projects)), /边界/);
+  for (const path of [file, f.home, f.data, join(f.projects, '.env'), join(f.projects, 'missing')]) {
+    await assert.rejects(f.capability.execute(f.run(), list(path)), UserError);
+  }
+  assert.equal(f.approvals.length, 0);
+  const pending = f.capability.execute(f.run(), list(f.projects));
+  await until(() => f.approvals.length === 1);
+  await rm(f.projects, { recursive: true });
+  await symlink(f.home, f.projects);
+  f.approvals[0]!.decide({ approved: true, grantScope: 'persistent' });
+  await assert.rejects(pending, /目录已变化/);
+  assert.deepEqual((await f.capability.getState()).folderGrants, []);
+});
+
 test('生效 Folder Grant 可被 Task 读取/列目录/搜索，硬禁 .env 仍 403，Home 不可读', async () => {
   const f = await grantFixture();
   try {

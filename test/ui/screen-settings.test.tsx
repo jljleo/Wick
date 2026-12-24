@@ -31,7 +31,9 @@ test('看屏与桌面操控读取三开关与双权限状态，不再显示即�
   expect(await screen.findByRole('checkbox', { name: '发送时自动附带画面' })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: '仅当轮内存发送、不落盘保存' })).toBeChecked();
   expect(screen.getByRole('checkbox', { name: '允许专属对话操控桌面' })).not.toBeChecked();
-  expect(screen.getByText(/可能截取光标所在的整块屏幕/)).toBeInTheDocument();
+  expect(screen.getByText(/无法确认原窗口时跳过截图/)).toBeInTheDocument();
+  expect(screen.queryByText(/可能截取光标所在的整块屏幕/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Codex 可能在原会话中保存/)).toBeInTheDocument();
   expect(screen.getByText(/后台任务无权操控桌面/)).toBeInTheDocument();
   for (const title of ['自动看屏', '手动看屏', '桌面操控', '系统权限']) expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
   expect(screen.getByText('屏幕录制：未授权')).toBeInTheDocument();
@@ -150,9 +152,14 @@ test('ExecutionTimeline 区分已落盘屏幕附件与阅后即焚记录并可�
   ];
   fake.screenshots.set('screen-persisted.png', 'data:image/png;base64,iVBORw0KGgo=');
   uninstall = fake.installAsWindowGlobal();
-  render(<ExecutionTimeline detail={detail} runId={null} />);
+  const view = render(<ExecutionTimeline detail={{ ...detail, events: detail.events.slice(1) }} runId={null} />);
+  expect(screen.getByText('已仅当轮发送 1 张图片（未落盘）')).toBeVisible();
+  expect(view.container.querySelector('details')).toBeNull();
+  expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(0);
 
-  await userEvent.click(screen.getByText('已执行 2 步 · 含 1 张截图'));
+  view.rerender(<ExecutionTimeline detail={detail} runId={null} />);
+  await userEvent.click(screen.getByText('1 张截图'));
+  expect(screen.queryByText('已附带 1 张图片。')).toBeNull();
   expect(screen.getByText('已仅当轮发送 1 张图片（未落盘）')).toBeInTheDocument();
   const preview = await screen.findByRole('button', { name: '预览截图' });
   expect(fake.recordCalls('getTaskScreenshot')).toEqual([[

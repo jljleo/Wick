@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -49,13 +50,17 @@ async function mount(fake: FakeWickBridge, taskId: string | null, bootstrap = tr
       unsubscribe = await useAppStore.getState().bootstrap();
     });
   }
-  render(
-    <WorkbenchView
-      selectedTaskId={taskId}
-      onSelectTask={() => {}}
-      onOpenSettings={vi.fn()}
-    />,
-  );
+  function Workbench() {
+    const [selected, setSelected] = useState(taskId);
+    return <WorkbenchView selectedTaskId={selected} onSelectTask={setSelected} onOpenSettings={vi.fn()} />;
+  }
+  render(<Workbench />);
+}
+
+async function mountImageBar(fake: FakeWickBridge) {
+  uninstall = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  render(<ImageContextBar scope="permanent" />);
 }
 
 async function mountCompanion(fake: FakeWickBridge) {
@@ -100,13 +105,14 @@ function seedBrowser(fake: FakeWickBridge) {
 }
 
 describe('Wick multimodal context', () => {
-  test('任务 Composer 可截取当前屏并显示图片 Context 芯片', async () => {
+  test('任务 Composer 展示已捕获的屏幕并可预览，不提供常驻看屏入口', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
     const task = fake.seedTask({ title: '看屏任务' });
     await mount(fake, task.id);
 
-    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    expect(screen.queryByRole('button', { name: '看屏幕' })).toBeNull();
+    await act(async () => useAppStore.getState().captureScreen(`task:${task.id}`, { mode: 'cursor-display' }));
 
     await waitFor(() => expect(fake.recordCalls('captureScreen')).toEqual([[{ mode: 'cursor-display' }]]));
     expect(await screen.findByText('光标所在屏幕')).toBeInTheDocument();
@@ -114,13 +120,15 @@ describe('Wick multimodal context', () => {
     expect(fake.stagedImages.size).toBe(1);
   });
 
-  test('常驻对话与伴侣命令栏复用同一个看屏入口', async () => {
+  test('主聊和灵动岛只展示已暂存画面，加号选文件且不读屏', async () => {
     const permanentFake = new FakeWickBridge();
     configure(permanentFake);
     await mount(permanentFake, null);
-    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    expect(screen.queryByRole('button', { name: '看屏幕' })).toBeNull();
+    await act(async () => useAppStore.getState().captureScreen('permanent', { mode: 'cursor-display' }));
     await waitFor(() => expect(permanentFake.recordCalls('captureScreen')).toHaveLength(1));
-    expect(screen.getByRole('button', { name: '选择特定窗口' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '选择特定窗口' })).toBeNull();
+    expect(await screen.findByRole('button', { name: '预览图片 光标所在屏幕' })).toBeVisible();
 
     unsubscribe?.();
     uninstall?.();
@@ -132,9 +140,15 @@ describe('Wick multimodal context', () => {
     const companionFake = new FakeWickBridge();
     configure(companionFake);
     await mountCompanion(companionFake);
-    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
-    await waitFor(() => expect(companionFake.recordCalls('captureScreen')).toHaveLength(1));
-    expect(screen.getByRole('button', { name: '选择特定窗口' })).toBeInTheDocument();
+    companionFake.pickedFileContextPaths = ['/tmp/附件.md'];
+    await userEvent.click(await screen.findByRole('button', { name: '添加文件' }));
+    expect(await screen.findByRole('button', { name: '移除文件 附件.md' })).toBeVisible();
+    expect(companionFake.recordCalls('captureScreen')).toHaveLength(0);
+    expect(companionFake.recordCalls('listScreenWindows')).toHaveLength(0);
+    await act(async () => useAppStore.getState().captureScreen('companion', { mode: 'cursor-display' }));
+    expect(await screen.findByRole('button', { name: '预览图片 光标所在屏幕' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '看屏幕' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '选择特定窗口' })).toBeNull();
   });
 
   test('窗口下拉展示缩略图并按 sourceId 捕获指定窗口', async () => {
@@ -145,8 +159,7 @@ describe('Wick multimodal context', () => {
       name: '邮件窗口',
       thumbnailDataUrl: 'data:image/png;base64,AA==',
     }];
-    const task = fake.seedTask({ title: '窗口任务' });
-    await mount(fake, task.id);
+    await mountImageBar(fake);
 
     await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
     await waitFor(() => expect(fake.recordCalls('listScreenWindows')).toHaveLength(1));
@@ -182,7 +195,31 @@ describe('Wick multimodal context', () => {
     }
   });
 
-  test('图片芯片可放大预览并独立移除', async () => {
+  test('主聊只显示并发送本次草稿的图片，不重复带上仍在执行的附件', async () => {
+    const fake = new FakeWickBridge();
+    configure(fake);
+    const task = fake.seedTask({ title: '已交办的图' });
+    await mount(fake, null);
+    const input = screen.getByLabelText('Wick 消息');
+    fireEvent.paste(input, { clipboardData: fileTransfer(['甲', '乙', '丙'].map(name => imageFile(name + '.png'))) });
+    await screen.findByRole('button', { name: '预览图片 丙.png' });
+    const store = useAppStore.getState();
+    const images = store.screenContexts.permanent!.stagedImages;
+    await act(async () => {
+      for (const image of images.slice(0, 2)) {
+        store.trackImageSubmission('permanent', { taskId: task.id, runId: crypto.randomUUID(), imageIds: [image.id] });
+      }
+    });
+    expect(screen.getAllByRole('button', { name: /^预览图片 / })).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '预览图片 丙.png' })).toBeVisible();
+    expect(screen.getByText('将发送 1 张图片')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
+      stagedImageIds: [images[2]!.id],
+    }));
+  });
+
+  test('缩略图可放大预览，移除后回到当前草稿', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
     seedBrowser(fake);
@@ -193,6 +230,11 @@ describe('Wick multimodal context', () => {
     fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('页面截图.png')]) });
 
     const preview = await screen.findByRole('button', { name: '预览图片 页面截图.png' });
+    expect(preview).toHaveAttribute('title', '页面截图.png');
+    expect(within(preview).getByText('页面截图.png')).toHaveClass('sr-only');
+    const staged = useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages[0];
+    expect(preview.querySelector('img')).toHaveAttribute('src', staged?.previewDataUrl);
+    expect(screen.getByRole('button', { name: '移除图片 页面截图.png' })).toHaveAttribute('title', '移除图片 页面截图.png');
     await userEvent.click(preview);
     expect(await screen.findByRole('dialog')).toHaveTextContent('页面截图.png');
     expect(screen.getByRole('img', { name: '页面截图.png' })).toBeInTheDocument();
@@ -201,6 +243,7 @@ describe('Wick multimodal context', () => {
     await userEvent.click(screen.getByRole('button', { name: '移除图片 页面截图.png' }));
     await waitFor(() => expect(fake.recordCalls('discardStagedImage')).toHaveLength(1));
     expect(screen.queryByRole('button', { name: '预览图片 页面截图.png' })).not.toBeInTheDocument();
+    expect(textarea).toHaveFocus();
   });
 
   test('目录内模型统一支持看图：粘贴图片直接随消息发送且无设置跳转提示', async () => {
@@ -232,7 +275,7 @@ describe('Wick multimodal context', () => {
     const task = fake.seedTask({ title: '权限降级任务' });
     await mount(fake, task.id);
 
-    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    await act(async () => useAppStore.getState().captureScreen(`task:${task.id}`, { mode: 'cursor-display' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('需要屏幕录制权限');
     expect(fake.recordCalls('captureScreen')).toHaveLength(1);
     await userEvent.click(screen.getByRole('button', { name: '前往系统设置' }));
@@ -251,8 +294,7 @@ describe('Wick multimodal context', () => {
       configure(fake);
       fake.screenPermission = status;
       fake.screenWindows = [{ id: 'window-first', name: '首次授权窗口', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
-      const task = fake.seedTask({ title: '首次授权任务' });
-      await mount(fake, task.id);
+      await mountImageBar(fake);
 
       await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
       await waitFor(() => expect(fake.recordCalls('captureScreen')).toEqual([[{ mode: 'cursor-display' }]]));
@@ -269,8 +311,7 @@ describe('Wick multimodal context', () => {
     const restrictedFake = new FakeWickBridge();
     configure(restrictedFake);
     restrictedFake.screenPermission = 'restricted';
-    const restrictedTask = restrictedFake.seedTask({ title: '系统限制' });
-    await mount(restrictedFake, restrictedTask.id);
+    await mountImageBar(restrictedFake);
     await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('系统策略限制');
     expect(restrictedFake.recordCalls('captureScreen')).toHaveLength(0);
@@ -281,8 +322,7 @@ describe('Wick multimodal context', () => {
 
     const fake = new FakeWickBridge();
     configure(fake);
-    const task = fake.seedTask({ title: '捕获失败' });
-    await mount(fake, task.id);
+    await mountImageBar(fake);
     fake.setNextCallError('captureScreen', { message: '捕获服务暂时不可用' });
     await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('捕获服务暂时不可用');
@@ -295,8 +335,7 @@ describe('Wick multimodal context', () => {
     const fake = new FakeWickBridge();
     configure(fake);
     fake.screenPermission = 'denied';
-    const task = fake.seedTask({ title: '权限拒绝窗口选择' });
-    await mount(fake, task.id);
+    await mountImageBar(fake);
 
     await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('需要屏幕录制权限');
@@ -435,9 +474,12 @@ describe('Wick multimodal context', () => {
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
     expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '预览图片 失败保图.png' })).toBeNull());
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
     act(() => { fake.failLatestRun(task.id); });
     await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.submitted).toBeUndefined());
     expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
+    expect(await screen.findByRole('button', { name: '预览图片 失败保图.png' })).toBeVisible();
 
     fake.completeImagesImmediately = true;
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
@@ -494,7 +536,8 @@ describe('Wick multimodal context', () => {
     });
     const handoffIds = handoff?.stagedImageIds ?? [];
     expect(handoffIds).toHaveLength(2);
-    expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(2);
+    expect(useAppStore.getState().screenContexts[`companion:${task.id}`]?.stagedImages).toHaveLength(2);
+    expect(useAppStore.getState().screenContexts.companion).toBeUndefined();
 
     await mount(fake, task.id, false);
     const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
@@ -504,7 +547,7 @@ describe('Wick multimodal context', () => {
     const workbench = document.querySelector<HTMLElement>('.workbench');
     if (!workbench) throw new Error('workbench missing');
     await within(workbench).findByRole('button', { name: '预览图片 交接二.png' });
-    await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toEqual([]));
+    await waitFor(() => expect(useAppStore.getState().screenContexts[`companion:${task.id}`]?.stagedImages).toEqual([]));
     expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages.map(image => image.id)).toEqual(handoffIds);
     expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages.some(image => image.id === old.id)).toBe(false);
     expect(fake.recordCalls('adoptStagedImages').at(-1)?.[0]).toMatchObject({ discardIds: [old.id] });
@@ -594,6 +637,7 @@ describe('Wick multimodal context', () => {
   test('切换输入框后待确认交接作废并拒绝岛内核销', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
+    fake.seedTask({ title: '切换目标' });
     await mount(fake, null);
     await userEvent.type(screen.getByLabelText('Wick 消息'), '已有草稿');
 
@@ -601,7 +645,8 @@ describe('Wick multimodal context', () => {
       useAppStore.setState({ companionHandoff: { text: '岛上的草稿', taskId: null, handoffId: 'handoff-expire' } });
     });
     await screen.findByRole('region', { name: '伴侣草稿待确认' });
-    await userEvent.click(screen.getByTestId('create-task'));
+    await userEvent.click(screen.getByRole('button', { name: /切换目标/ }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('切换目标');
 
     await waitFor(() => expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).not.toBeInTheDocument());
     expect(fake.recordCalls('acknowledgeCompanionHandoff')).toEqual([[{ handoffId: 'handoff-expire', ok: false }]]);
@@ -645,38 +690,33 @@ describe('Wick multimodal context', () => {
     expect(screen.getByLabelText('Wick 消息')).toHaveValue('新交接');
   });
 
-  test('新建任务发送失败后收到新任务交接，重试创建独立新任务', async () => {
+  test('已有任务发送失败后拒收旧新建交接，重试保留原草稿和请求身份', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
-    await mount(fake, null);
-    await userEvent.click(screen.getByTestId('create-task'));
+    const task = fake.seedTask({ title: '继续原任务' });
+    await mount(fake, task.id);
     const textarea = await screen.findByLabelText('任务消息');
     await userEvent.type(textarea, '第一次发送');
     fake.setNextCallError('sendTaskMessage', { code: 'WICK_409', message: '当前有任务正在执行。' });
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('当前有任务正在执行。'));
-    const firstTask = fake.workspace.tasks.find(task => task.title === '第一次发送');
-    expect(firstTask).toBeDefined();
+    const first = fake.recordCalls('sendTaskMessage')[0]?.[0];
+    expect(first).toMatchObject({ taskId: task.id, text: '第一次发送', requestId: expect.any(String) });
 
     act(() => {
       useAppStore.setState({ companionHandoff: {
         text: '岛上的新任务', taskId: null, newTask: true, handoffId: 'h-new-task',
       } });
     });
-    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
-    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
-    await waitFor(() => expect(textarea).toHaveValue('岛上的新任务'));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff')).toEqual([[{ handoffId: 'h-new-task', ok: false }]]));
+    expect(screen.queryByRole('region', { name: '伴侣草稿待确认' })).toBeNull();
+    expect(textarea).toHaveValue('第一次发送');
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(2));
-    const secondTask = fake.workspace.tasks.find(task => task.title === '岛上的新任务');
-    expect(secondTask).toBeDefined();
-    expect(secondTask?.id).not.toBe(firstTask?.id);
-    expect(fake.recordCalls('sendTaskMessage').at(-1)?.[0]).toMatchObject({
-      taskId: secondTask?.id,
-      text: '岛上的新任务',
-    });
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).toEqual(first);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
   });
 
   test('发送成功返回时不会清掉期间接手的交接草稿', async () => {
@@ -692,8 +732,8 @@ describe('Wick multimodal context', () => {
     }
     const fake = new SlowSendBridge();
     configure(fake);
-    await mount(fake, null);
-    await userEvent.click(screen.getByTestId('create-task'));
+    const task = fake.seedTask({ title: '交接任务' });
+    await mount(fake, task.id);
     const textarea = await screen.findByLabelText('任务消息');
     await userEvent.type(textarea, '发送中的旧草稿');
 
@@ -701,7 +741,7 @@ describe('Wick multimodal context', () => {
     await waitFor(() => expect(fake.sendStarted).toBe(1));
     act(() => {
       useAppStore.setState({ companionHandoff: {
-        text: '新交接草稿', taskId: null, newTask: true, handoffId: 'h-during-send',
+        text: '新交接草稿', taskId: task.id, handoffId: 'h-during-send',
       } });
     });
     const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
@@ -709,8 +749,11 @@ describe('Wick multimodal context', () => {
     await waitFor(() => expect(textarea).toHaveValue('新交接草稿'));
 
     await act(async () => { fake.releaseSend(); });
-    await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument());
-    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(screen.getByLabelText('任务消息')).toHaveValue('新交接草稿');
+    expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: '暂停' }));
+    expect(await screen.findByRole('button', { name: '发送介入指令' })).toBeEnabled();
     expect(screen.getByLabelText('任务消息')).toHaveValue('新交接草稿');
   });
 
@@ -745,11 +788,13 @@ describe('Wick multimodal context', () => {
 });
 
 describe('Wick companion fixed canvas', () => {
-  test('伴侣窗口列表在固定画布内打开且不改变 OS 窗口尺寸', async () => {
+  test('独立挂载紧凑窗口选择器时弹层仍受画布高度限制', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
     fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
-    await mountCompanion(fake);
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    render(<ImageContextBar scope="companion" compact />);
     await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
     const listbox = await screen.findByRole('listbox', { name: '选择窗口' });
     const content = listbox.parentElement;
@@ -774,12 +819,11 @@ describe('Wick companion fixed canvas', () => {
   test('内层下拉打开时 Escape 只关闭下拉，不收起伴侣小窗', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
-    fake.screenWindows = [{ id: 'window-1', name: '窗口一', thumbnailDataUrl: 'data:image/png;base64,AA==' }];
     await mountCompanion(fake);
-    await userEvent.click(await screen.findByRole('button', { name: '选择特定窗口' }));
-    await screen.findByRole('listbox', { name: '选择窗口' });
+    await userEvent.click(await screen.findByRole('combobox', { name: '发送目标' }));
+    await screen.findByRole('listbox');
     await userEvent.keyboard('{Escape}');
-    await waitFor(() => expect(screen.queryByRole('listbox', { name: '选择窗口' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
     expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
     expect(fake.companionState.drawerOpen).toBe(true);
 
@@ -796,7 +840,18 @@ describe('Wick companion fixed canvas', () => {
     fireEvent.paste(textarea, { clipboardData: fileTransfer(Array.from({ length: 4 }, (_, index) => imageFile(`伴侣 ${index + 1}.png`))) });
     await waitFor(() => expect(fake.recordCalls('stageImageAttachment')).toHaveLength(4));
     expect(screen.getByRole('combobox', { name: '发送目标' })).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: /预览图片 伴侣/ })).toHaveLength(4);
+    const previews = screen.getAllByRole('button', { name: /预览图片 伴侣/ });
+    expect(previews).toHaveLength(4);
+    for (const preview of previews) {
+      expect(textarea.closest('.island-composer-row')).toContainElement(preview);
+      expect(preview).toAppearBefore(textarea);
+    }
+    const count = screen.getByText('将发送 4 张图片');
+    expect(count).toHaveRole('status');
+    expect(count).toHaveClass('sr-only');
+    await userEvent.click(screen.getByRole('button', { name: '移除图片 伴侣 4.png' }));
+    expect(await screen.findByText('将发送 3 张图片')).toBe(count);
+    expect(textarea).toHaveFocus();
     expect(fake.companionState.bounds).toEqual({ x: 0, y: 0, width: 720, height: 560 });
   });
 
@@ -806,7 +861,7 @@ describe('Wick companion fixed canvas', () => {
     fake.setNextCallError('captureScreen', { message: '屏幕捕获失败，请重试。' });
     const task = fake.seedTask({ title: '看屏报错' });
     await mount(fake, task.id);
-    await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+    await act(async () => useAppStore.getState().captureScreen(`task:${task.id}`, { mode: 'cursor-display' }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('屏幕捕获失败，请重试。');
     expect(alert.parentElement?.className).toContain('w-full');
@@ -817,14 +872,15 @@ describe('Wick companion fixed canvas', () => {
 
 
 describe('Wick image context scope isolation', () => {
-  test('常驻对话与新任务草稿的暂存图片相互隔离', async () => {
+  test('常驻对话与已有任务草稿的暂存图片相互隔离', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
+    fake.seedTask({ title: '处理插图' });
     await mount(fake, null);
     fireEvent.paste(screen.getByLabelText('Wick 消息'), { clipboardData: fileTransfer([imageFile('常驻图.png')]) });
     await screen.findByRole('button', { name: '预览图片 常驻图.png' });
 
-    await userEvent.click(screen.getByTestId('create-task'));
+    await userEvent.click(screen.getByRole('button', { name: /处理插图/ }));
     const draftInput = await screen.findByLabelText('任务消息');
     expect(screen.queryByRole('button', { name: '预览图片 常驻图.png' })).not.toBeInTheDocument();
     fireEvent.paste(draftInput, { clipboardData: fileTransfer([imageFile('草稿图.png')]) });
@@ -836,22 +892,22 @@ describe('Wick image context scope isolation', () => {
   });
 });
 
-describe('Wick new-task draft multimodal input', () => {
-  test('新建任务 Composer 支持仅图片发送并携带暂存图片', async () => {
+describe('Wick task multimodal input', () => {
+  test('已有任务 Composer 支持仅图片发送并携带暂存图片', async () => {
     const fake = new FakeWickBridge();
     configure(fake);
-    await mount(fake, null);
-    await userEvent.click(screen.getByTestId('create-task'));
+    const task = fake.seedTask({ title: '仅图片发送' });
+    await mount(fake, task.id);
     const textarea = await screen.findByLabelText('任务消息');
-    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('新任务图.png')]) });
-    await screen.findByRole('button', { name: '预览图片 新任务图.png' });
+    fireEvent.paste(textarea, { clipboardData: fileTransfer([imageFile('任务图.png')]) });
+    await screen.findByRole('button', { name: '预览图片 任务图.png' });
     const send = screen.getByRole('button', { name: '发送' });
     expect(send).toBeEnabled();
     await userEvent.click(send);
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: 'Wick 新任务' });
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({
-      text: '', stagedImageIds: [expect.any(String)],
+      taskId: task.id, text: '', stagedImageIds: [expect.any(String)],
     });
   });
 });

@@ -85,6 +85,8 @@ export function IslandQuickLook({
       <div className="island-quicklook-body">
         {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 放弃草稿并收起</p>}
         <QuickLookView
+          key={taskId}
+          showVoiceInput
           taskId={taskId}
           onClose={onClose}
           onOpenInWorkbench={onOpenInWorkbench}

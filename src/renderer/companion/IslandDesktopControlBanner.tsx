@@ -12,6 +12,7 @@ export function IslandDesktopControlBanner({ form }: { form: IslandDisplayForm }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const label = banner?.stopShortcutLabel ?? '点击急停';
+  const summary = error || banner?.actionSummary || '等待桌面动作';
 
   const stop = async () => {
     setBusy(true);
@@ -31,7 +32,7 @@ export function IslandDesktopControlBanner({ form }: { form: IslandDisplayForm }
         <span className="island-pulse-dot" aria-hidden="true" />
         <span className="island-wing-copy">
           <span className="island-wing-title">{banner?.targetApp ?? '桌面操控'}</span>
-          <span className="island-wing-meta">{error || banner?.actionSummary || '等待桌面动作'}</span>
+          <span className="island-wing-meta" title={summary}>{summary}</span>
         </span>
       </div>
       <div

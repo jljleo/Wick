@@ -15,9 +15,12 @@ export function useCopyFeedback(resetDelayMs = 2000) {
     }
   }, []);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    clearTimer();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+    };
   }, [clearTimer]);
 
   const scheduleReset = useCallback((next: Exclude<CopyFeedbackStatus, 'idle'>) => {

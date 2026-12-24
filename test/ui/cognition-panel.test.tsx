@@ -256,21 +256,21 @@ test('A05-2 五十条以上偏好与长内容仍完整渲染且提供清空推�
   expect(screen.getAllByRole('button', { name: /^(编辑|移除) / })).toHaveLength(112);
 });
 
-test('A05-1 新任务草稿在切入/切出认知面板后仍保留', async () => {
+test('A05-1 已有任务草稿在切入/切出认知面板后仍保留', async () => {
   const fake = new FakeWickBridge();
+  const task = fake.seedTask({ title: '保留草稿' });
   uninstall = fake.installAsWindowGlobal();
   act(() => {
-    useAppStore.setState({ workspace: { ...fake.workspace, tasks: [] }, cognitionOpen: false });
+    useAppStore.setState({ workspace: fake.workspace, cognitionOpen: false });
   });
   const { WorkbenchView } = await import('../../src/renderer/workbench/WorkbenchView.tsx');
-  render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} />);
-  await userEvent.click(screen.getByTestId('create-task'));
-  const composer = screen.getByLabelText('任务消息');
-  await userEvent.type(composer, '新建任务但还没发送');
+  render(<WorkbenchView selectedTaskId={task.id} onSelectTask={() => {}} onOpenSettings={() => {}} />);
+  const composer = await screen.findByLabelText('任务消息');
+  await userEvent.type(composer, '已有任务但还没发送');
   await userEvent.click(screen.getByRole('button', { name: 'Wick 眼中的我' }));
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Wick 眼中的我' })).toBeInTheDocument());
-  await userEvent.click(screen.getByRole('button', { name: 'Wick · 专属对话' }));
-  await waitFor(() => expect(screen.getByLabelText('任务消息')).toHaveValue('新建任务但还没发送'));
+  await userEvent.click(screen.getByRole('button', { name: /保留草稿/ }));
+  await waitFor(() => expect(screen.getByLabelText('任务消息')).toHaveValue('已有任务但还没发送'));
 });
 
 test('A05-2 编辑 project 偏好的范围标识会随 correct 提交', async () => {

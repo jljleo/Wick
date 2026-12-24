@@ -7,6 +7,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  nativeTheme,
   net,
   powerMonitor,
   protocol,
@@ -157,6 +158,13 @@ const screenPort: ScreenOsPort = {
 // The only Electron-aware module: it maps OS primitives onto the host composition seam
 // and hands startup over to `createHostApp`.
 const os: HostOs = {
+  systemTheme: {
+    isDark: () => nativeTheme.shouldUseDarkColors,
+    subscribe(listener) {
+      nativeTheme.on('updated', listener);
+      return () => nativeTheme.removeListener('updated', listener);
+    },
+  },
   platform: process.platform,
   app: {
     get isPackaged() { return app.isPackaged; },
@@ -168,6 +176,7 @@ const os: HostOs = {
     requestSingleInstanceLock: () => app.requestSingleInstanceLock(),
     whenReady: () => app.whenReady(),
     quit: () => app.quit(),
+    relaunch: () => app.relaunch(),
     on: (event, listener) => app.on(event as never, listener),
     removeListener: (event, listener) => app.removeListener(event as never, listener),
   },
@@ -230,6 +239,13 @@ const os: HostOs = {
     showItemInFolder: path => { shell.showItemInFolder(path); },
   },
   trashItem: path => shell.trashItem(path),
+  showMaterialSaveDialog: async parent => {
+    const result = await dialog.showSaveDialog(parent as unknown as BrowserWindow, {
+      title: '另存 Wick 草稿', defaultPath: 'Wick 草稿.md',
+      filters: [{ name: '文字草稿', extensions: ['md', 'txt'] }],
+    });
+    return result.canceled ? undefined : result.filePath;
+  },
   showOpenDialog: options => showNativeOpenDialog(
     { showOpenDialog: dialogOptions => dialog.showOpenDialog(dialogOptions) },
     options,

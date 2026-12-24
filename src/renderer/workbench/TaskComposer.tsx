@@ -3,11 +3,11 @@ import { Pause, Stop } from 'reicon-react';
 import type { TaskDetail, TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar } from '../components/ai-elements/prompt-input.tsx';
-import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
-import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
-import { FileContextBar } from '../components/FileContextBar.tsx';
+import { PromptInput, PromptInputTextarea } from '../components/ai-elements/prompt-input.tsx';
+import { acceptReplyTab, FollowUpSuggestions } from '../components/TaskReply.tsx';
+import { ComposerRow } from './ComposerRow.tsx';
+import { useDraftImageContext } from '../components/ImageContextBar.tsx';
+import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { Button } from '../components/ui/button.tsx';
 import { needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
@@ -23,12 +23,14 @@ export type PendingSubmission = {
 };
 
 export function TaskComposer({
+  suggestions,
   task,
   detail,
   draft,
   onDraftChange,
   submissions,
 }: {
+  suggestions?: string[];
   task: TaskSummary;
   detail: TaskDetail;
   draft: ComposerDraft;
@@ -41,23 +43,12 @@ export function TaskComposer({
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const scope: ScreenInputScope = `task:${task.id}`;
-  const screenContext = useAppStore(state => state.screenContexts[scope]);
+  const screenContext = useDraftImageContext(scope);
   const stagedImages = screenContext?.stagedImages ?? [];
   const fileContext = useAppStore(state => state.fileContexts[scope]);
   const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
   const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
-  const stageImageFiles = useAppStore(state => state.stageImageFiles);
-  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
-  const imageDrop = useImagePasteDrop({
-    stage: (files, source) => {
-      void (async () => {
-        const images = files.filter(isImageFile);
-        const others = files.filter(file => !isImageFile(file));
-        if (images.length) await stageImageFiles(scope, images, source);
-        if (others.length) await stageFileContextFiles(scope, others, task.id);
-      })();
-    },
-  });
+  const imageDrop = useImagePasteDrop({ scope });
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -68,9 +59,6 @@ export function TaskComposer({
   const unconfigured = !agent?.available || !agent.settings.agent.provider || !agent.settings.agent.model;
   const limit = paused ? 4000 : 20000;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const participant = task.participants.find(item => item.sessionId === task.primarySessionId);
-  const model = participant?.model.provider && participant.model.model ? participant.model : agent?.settings.agent;
-
   useEffect(() => {
     if (!blocked && !busy && task.status !== 'running') textareaRef.current?.focus();
   }, [task.id]);
@@ -94,6 +82,14 @@ export function TaskComposer({
     setNotice('');
   };
 
+  const candidate = !busy && !blocked && !paused && task.status !== 'running' && !draft.text
+    && !screenContext?.busy && !fileContext?.busy && !stagedImages.length && !stagedFileContextIds.length
+    ? suggestions?.[0] ?? task.title : undefined;
+  const choose = (text: string) => {
+    update({ text });
+    textareaRef.current?.focus();
+  };
+
   const refresh = async () => {
     await refreshWorkspace();
     await refreshTask(task.id);
@@ -115,7 +111,7 @@ export function TaskComposer({
   const send = async () => {
     const text = draft.text.trim();
     const stagedImageIds = stagedImages.map(image => image.id);
-    if (busy || blocked || task.status === 'running'
+    if (busy || blocked || task.status === 'running' || screenContext?.busy || fileContext?.busy
       || (!text && !stagedImageIds.length && !stagedFileContextIds.length)) return;
     if (text.length > limit) {
       setNotice(`内容不能超过 ${limit} 字。`);
@@ -139,6 +135,12 @@ export function TaskComposer({
       return;
     }
     submissions.current[task.id] = pending;
+    const clearSubmittedDraft = () => {
+      if (pending.stagedFileContextIds.length) clearFileContextsForScope(scope, pending.stagedFileContextIds);
+      if (submissions.current[task.id] !== pending) return;
+      delete submissions.current[task.id];
+      onDraftChange({ text: '' });
+    };
     let committed = false;
     setBusy(true);
     setNotice('');
@@ -158,10 +160,8 @@ export function TaskComposer({
         runId: sent.runId,
         imageIds: pending.stagedImageIds,
       });
-      clearFileContextsForScope(scope);
       committed = true;
-      onDraftChange({ text: '' });
-      delete submissions.current[task.id];
+      clearSubmittedDraft();
       await refresh();
     } catch (error) {
       const failure = formatUiError(error);
@@ -185,8 +185,7 @@ export function TaskComposer({
             if (appliedRun) trackImageSubmission(scope, {
               taskId: task.id, runId: appliedRun.id, imageIds: pending.stagedImageIds,
             });
-            onDraftChange({ text: '' });
-            delete submissions.current[task.id];
+            clearSubmittedDraft();
             try {
               await refresh();
             } catch {
@@ -211,9 +210,10 @@ export function TaskComposer({
   };
 
   return (
-    <div className="task-composer shrink-0 bg-[var(--bg-app)] px-8 pt-2 pb-6">
+    <div className="task-composer shrink-0 bg-[var(--bg-app)] px-6 pt-2 pb-6">
       <div className="mx-auto w-full max-w-[768px]">
-        <PromptInput
+        {candidate && suggestions && <FollowUpSuggestions items={suggestions} onChoose={choose} />}
+        <PromptInput className="rounded-[24px] px-2 py-1 shadow-none"
           onPaste={imageDrop.onPaste}
           onDragOver={imageDrop.onDragOver}
           onDrop={imageDrop.onDrop}
@@ -222,30 +222,55 @@ export function TaskComposer({
             void send();
           }}
         >
-          <PromptInputTextarea
-            ref={textareaRef}
-            aria-label="任务消息"
-            placeholder={
-              blocked
-                ? ''
-                : paused
-                  ? '输入介入指令…'
-                  : task.status === 'running'
-                    ? '任务正在执行，可暂停或停止后再输入…'
-                    : '告诉 Wick 你想做什么…'
-            }
-            value={draft.text}
-            disabled={busy || blocked}
-            readOnly={task.status === 'running'}
-            aria-readonly={task.status === 'running'}
-            onChange={event => update({ ...draft, text: event.target.value })}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void send();
+          <ComposerRow scope={scope} text={draft.text} target={{ kind: 'task', taskId: task.id }}
+            disabled={busy || blocked || task.status === 'running'} secondary={blocked || unconfigured} limit={limit}
+            sendLabel={paused ? '发送介入指令' : '发送'}
+            controls={task.status === 'running' && (
+              <>
+                <Button variant="secondary" size="sm" disabled={busy}
+                  onClick={() => void control(() => getDesktopApi().pauseTask({ taskId: task.id }))}>
+                  <Pause size={12} aria-hidden="true" />暂停
+                </Button>
+                <Button variant="secondary" size="sm" disabled={busy}
+                  onClick={() => void control(() => getDesktopApi().cancelTask({ taskId: task.id }))}>
+                  <Stop size={12} aria-hidden="true" />停止
+                </Button>
+              </>
+            )}>
+            <PromptInputTextarea
+              className="min-w-0 flex-1 px-1 py-2"
+              ref={textareaRef}
+              aria-label="任务消息"
+              aria-keyshortcuts={candidate ? 'Tab' : undefined}
+              placeholder={
+                blocked
+                  ? ''
+                  : paused
+                    ? '输入介入指令…'
+                    : task.status === 'running'
+                      ? '任务正在执行，可暂停或停止后再输入…'
+                      : `给「${task.title}」发消息…`
               }
-            }}
-          />
+              value={draft.text}
+              disabled={busy || blocked}
+              readOnly={task.status === 'running'}
+              aria-readonly={task.status === 'running'}
+              onChange={event => update({ ...draft, text: event.target.value })}
+              onKeyDown={event => {
+                acceptReplyTab(event, candidate, choose);
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  if (!event.repeat) void send();
+                }
+              }}
+            />
+            {candidate && !suggestions?.length && (
+              <button type="button" tabIndex={-1} className="size-8 shrink-0" aria-label="填入任务标题"
+                title="按 Tab 填入任务标题" onClick={() => choose(candidate)}>
+                <kbd className="reply-tab-key" aria-hidden="true">Tab</kbd>
+              </button>
+            )}
+          </ComposerRow>
 
           {task.archivedAt ? (
             <p className="mt-1 mb-0 text-[12px] text-[var(--text-muted)]">恢复归档后可继续</p>
@@ -266,59 +291,6 @@ export function TaskComposer({
               <span>{notice}</span>
             </p>
           )}
-
-          <PromptInputToolbar className="composer-actions">
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              <ImageContextBar
-                scope={scope}
-                disabled={busy || blocked}
-              />
-              <FileContextBar
-                scope={scope}
-                taskId={task.id}
-                disabled={busy || blocked}
-              />
-            </div>
-            <div className="ml-auto flex min-w-0 items-center gap-2">
-              <ComposerCharacterCount length={draft.text.length} limit={limit} />
-              <VoiceInputButton
-                target={{ kind: 'task', taskId: task.id }}
-                stagedImageIds={stagedImages.map(image => image.id)}
-                disabled={busy || blocked}
-              />
-              <ComposerModelPicker taskId={task.id} model={model} align="end" />
-              {task.status === 'running' ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void control(() => getDesktopApi().pauseTask({ taskId: task.id }))}
-                  >
-                    <Pause size={12} aria-hidden="true" />
-                    <span>暂停</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void control(() => getDesktopApi().cancelTask({ taskId: task.id }))}
-                  >
-                    <Stop size={12} aria-hidden="true" />
-                    <span>停止</span>
-                  </Button>
-                </>
-              ) : (
-                <ComposerSendButton
-                  label={paused ? '发送介入指令' : '发送'}
-                  variant={blocked || unconfigured ? 'secondary' : 'primary'}
-                disabled={busy || blocked || (!draft.text.trim() && !stagedImages.length && !stagedFileContextIds.length)}
-                />
-              )}
-            </div>
-          </PromptInputToolbar>
         </PromptInput>
       </div>
     </div>

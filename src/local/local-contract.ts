@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { StagedImageView } from '../screen/screen-contract.ts';
 
 /** Capability id for the main-process local file sandbox (Stage B tickets 02–03). */
 export const LOCAL_FILES_CAPABILITY_ID = 'local_files' as const;
@@ -12,7 +13,7 @@ export const MAX_READ_LINES = 500;
 export const fileContextScopeSchema = z.enum(['companion', 'workbench', 'task']);
 export type FileContextScope = z.infer<typeof fileContextScopeSchema>;
 
-/** One Folder Grant approval: only local file writes and Trash requests carry scopes. */
+/** A Folder Grant approval exposes the scope choices shared by directory listing and writes. */
 export type LocalFileApprovalRequest = {
   actionSummary: string;
   targetApp: string;
@@ -73,6 +74,7 @@ export const pickLocalFilesInputSchema = z.object({
   mode: z.enum(['file', 'directory']),
 }).strict().superRefine(scopeRefine);
 export type PickLocalFilesInput = z.infer<typeof pickLocalFilesInputSchema>;
+export type PickLocalFilesResult = StagedFileContextResult & { images?: StagedImageView[] };
 
 export const discardFileContextInputSchema = z.object({ id: z.uuid() }).strict();
 export type DiscardFileContextInput = z.infer<typeof discardFileContextInputSchema>;

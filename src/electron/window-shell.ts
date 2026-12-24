@@ -23,20 +23,17 @@ export type WindowShellHost = {
 
 function createTrayBitmap(size: number) {
   const buffer = Buffer.alloc(size * size * 4);
-  const paintPixel = (px: number, py: number, alpha = 0xff) => {
-    if (px < 0 || py < 0 || px >= size || py >= size) return;
-    const offset = (py * size + px) * 4;
-    buffer[offset] = 0x1b;
-    buffer[offset + 1] = 0x18;
-    buffer[offset + 2] = 0x18;
-    buffer[offset + 3] = alpha;
-  };
-  // Draw a crisp outer diamond ring plus center spark dot for the companion tray icon.
-  for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      const dist = Math.abs(px - (size - 1) / 2) + Math.abs(py - (size - 1) / 2);
-      if (dist >= size / 2 - 3.5 && dist <= size / 2 - 1.5) paintPixel(px, py);
-      else if (dist <= 2.2) paintPixel(px, py);
+  // 18 pt 模板图只保留银环的几道截面，颜色由菜单栏提供。
+  for (const u of [-1, -0.5, 0, 0.5, 1]) {
+    const cos = Math.cos(u * 0.59);
+    const sin = Math.sin(u * 0.59);
+    for (let i = 0; i < size * size; i++) {
+      const x = (i % size + 0.5) - size / 2;
+      const y = (Math.floor(i / size) + 0.5) - size / 2;
+      const radius = Math.hypot((x * cos + y * sin) / (7 - u), (y * cos - x * sin) / (3.65 + u * 0.85));
+      const opacity = Math.max(0, Math.min(1, 1.35 - Math.abs(radius - 1) * 5));
+      const alpha = i * 4 + 3;
+      buffer[alpha] = Math.max(buffer[alpha]!, Math.round(opacity * 255));
     }
   }
   return buffer;
@@ -98,9 +95,12 @@ export class WindowShell {
     const summonAccelerator = state && !state.hotkeyConflict && state.hotkey !== 'disabled' ? state.hotkey : undefined;
     this.#tray.setContextMenu(this.#host.os.menu.build([
       { label: '唤出灵动岛', ...(summonAccelerator ? { accelerator: summonAccelerator } : {}), click: () => this.summonCompanion() },
-      { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
+      { label: '回应方式', submenu: (['normal', 'focus', 'silent'] as const).map(responseMode => ({
+        label: { normal: '正常', focus: '专注', silent: '静音' }[responseMode],
+        type: 'radio', checked: (state?.responseMode ?? 'normal') === responseMode,
+        click: () => { void companion?.setPreferences({ responseMode }).catch(() => this.updateTrayMenu()); },
+      })) },
       { label: stealth ? '退出专注/投屏隐身' : '专注/投屏隐身', click: () => { void companion?.setStealth(!stealth); } },
-      { label: '偏好设置', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'general' }) },
       { type: 'separator' },
       { label: '退出 Wick', click: () => this.#host.os.app.quit() },
     ]));
@@ -108,7 +108,6 @@ export class WindowShell {
 
   setupApplicationMenu() {
     const { os } = this.#host;
-    const companion = this.#host.companion();
     const isMac = os.platform === 'darwin';
     const viewSubmenu: HostMenuItem[] = [
       ...(!os.app.isPackaged
@@ -123,8 +122,6 @@ export class WindowShell {
         submenu: [
           { role: 'about', label: '关于 Wick' },
           { type: 'separator' },
-          { label: '偏好设置…', accelerator: 'CmdOrCtrl+,', click: () => companion?.openMainWindow({ view: 'settings', settingsSection: 'model-usage' }) },
-          { type: 'separator' },
           { role: 'hide', label: '隐藏 Wick' },
           { role: 'hideOthers', label: '隐藏其他' },
           { role: 'unhide', label: '全部显示' },
@@ -138,7 +135,6 @@ export class WindowShell {
       ] },
       { label: '视图', submenu: viewSubmenu },
       { label: '窗口', submenu: [
-        { label: '打开工作台', click: () => companion?.openMainWindow({ view: 'workbench' }) },
         { role: 'minimize' },
         { role: 'close' },
       ] },
@@ -180,7 +176,7 @@ export class WindowShell {
     }) as never);
   }
 
-  windowUrl(role: 'companion' | 'main') {
+  windowUrl(role: 'companion' | 'main' | 'material') {
     const devRendererUrl = this.#host.devRendererUrl();
     const url = new URL(devRendererUrl?.href ?? `${this.#host.scheme}://app/index.html`);
     url.searchParams.set('window', role);
@@ -204,12 +200,17 @@ export class WindowShell {
     const companion = this.#host.companion();
     if (!companion || windows.companion || this.#host.isClosed()) return;
     const appWindow = os.createWindow({
-      ...companion.getInitialCompanionBounds(), title: 'Wick', frame: false, transparent: true,
+      ...companion.getInitialCompanionBounds(), title: '', frame: false, transparent: true,
       hasShadow: false, backgroundColor: '#00000000', enableLargerThanScreen: true, hiddenInMissionControl: true,
       alwaysOnTop: true, maximizable: false, fullscreenable: false, resizable: false, skipTaskbar: true, show: false,
       ...(os.platform === 'darwin' ? { type: 'panel' as const } : {}), webPreferences: this.webPreferences(),
     });
     windows.companion = appWindow;
+    // Keep the overlay window untitled so macOS Dock's window list only lists the workbench.
+    appWindow.setTitle?.('');
+    appWindow.on('page-title-updated', event => {
+      (event as unknown as { preventDefault(): void }).preventDefault();
+    });
     appWindow.setAlwaysOnTop(true, 'status');
     appWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     const port: CompanionPanelPort = {
@@ -220,6 +221,7 @@ export class WindowShell {
         appWindow.focus();
         appWindow.webContents.focus();
       },
+      releaseFocus: () => { if (appWindow.isFocused?.()) appWindow.blur?.(); },
       hide: () => appWindow.hide(), isVisible: () => appWindow.isVisible(), isDestroyed: () => appWindow.isDestroyed(),
       setIgnoreMouseEvents: (ignore, options) => appWindow.setIgnoreMouseEvents(ignore, options),
       sendEvent: event => { if (!appWindow.isDestroyed() && !appWindow.webContents.isDestroyed()) appWindow.webContents.send(IPC_EVENTS.companionEvent, event); },
@@ -258,7 +260,7 @@ export class WindowShell {
     if (!companion || windows.main || this.#host.isClosed()) return;
     const appWindow = os.createWindow({
       ...companion.getInitialMainBounds(), minWidth: MAIN_WINDOW_MIN_SIZE.width, minHeight: MAIN_WINDOW_MIN_SIZE.height,
-      title: 'Wick', backgroundColor: companion.getState().theme === 'dark' ? '#161918' : '#FBFBF9',
+      title: 'Wick', backgroundColor: companion.getState().theme === 'dark' ? '#101216' : '#F9FAFC',
       ...(os.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 14 } } : {}),
       maximizable: true, fullscreenable: true, resizable: true, show: false, webPreferences: this.webPreferences(),
     });

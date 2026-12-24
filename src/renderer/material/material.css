@@ -1,0 +1,117 @@
+.material-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--bg-card);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.material-panel > * { flex-shrink: 0; }
+.material-panel h1 { font-size: var(--font-size-md); }
+.material-panel header, .material-panel footer { margin-right: -8px; }
+.material-panel [aria-pressed="true"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+
+.material-meta, .material-panel footer {
+  display: flex;
+  align-items: center;
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.material-meta { margin-top: -4px; }
+.material-meta button:hover { color: var(--accent-text); }
+.material-panel footer {
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 32px;
+  margin-left: -8px;
+}
+
+.material-panel .material-reader {
+  flex: 1 0 64px;
+  width: 100%;
+  overflow: auto;
+  padding-block: 8px;
+  resize: none;
+  font-size: var(--font-size-md);
+  line-height: 1.75;
+  color: var(--text-primary);
+}
+
+.material-panel textarea:focus-visible,
+.material-reader img:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-control);
+}
+
+.material-panel textarea:focus-visible { outline-offset: 4px; }
+.material-reader article { padding-bottom: 16px; }
+.material-reader article span, .material-panel blockquote {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.material-panel blockquote {
+  border-left: 2px solid var(--focus-ring);
+  padding-left: 8px;
+  margin-bottom: 8px;
+}
+
+.material-panel p, .material-panel blockquote { white-space: pre-wrap; }
+.material-tray {
+  padding: 12px;
+  border-radius: var(--radius-surface);
+  background: var(--bg-elevated);
+}
+
+.material-tray textarea { resize: none; width: 100%; }
+.material-tray p, .material-tray blockquote {
+  max-height: 28vh;
+  overflow: auto;
+  margin-bottom: 8px;
+}
+
+.material-panel [role="alert"], .material-panel > [role="status"] {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  max-height: 24vh;
+  overflow: auto;
+}
+
+.material-panel [role="alert"] { color: var(--status-red); }
+.material-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+}
+
+.material-overlay rect {
+  stroke: var(--focus-ring);
+  stroke-width: 2;
+  fill: var(--accent-soft);
+}
+
+.material-overlay text {
+  fill: var(--text-primary);
+  stroke: var(--bg-card);
+  stroke-width: 3;
+  paint-order: stroke;
+  font-weight: 600;
+}
+
+@media (max-height: 380px), (max-width: 380px) {
+  .material-panel { padding: 8px 12px; gap: 4px; }
+  .material-tray { padding: 8px; }
+  .material-tray blockquote { max-height: 12vh; }
+}

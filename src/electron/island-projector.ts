@@ -10,6 +10,7 @@ import type { PendingAction, TaskStatus, TaskSummary } from '../storage/workspac
  */
 export type IslandSurface =
   | 'desktop_control' | 'stealth' | 'voice_listening' | 'drop_zone'
+  | 'permission_setup'
   | 'input' | 'approval' | 'delivery' | 'offer' | 'live_tasks' | 'hover_peek' | 'idle';
 
 /** Lower number wins; `voice_listening` and `drop_zone` share the drag/voice level by design. */
@@ -18,6 +19,7 @@ export const ISLAND_SURFACE_PRIORITY: Record<IslandSurface, number> = {
   stealth: 2,
   voice_listening: 3,
   drop_zone: 3,
+  permission_setup: 5.5,
   input: 4,
   approval: 5,
   delivery: 6,
@@ -34,6 +36,7 @@ export type IslandSurfaceInputs = {
   dragInWakeZone: boolean;
   drawerOpen: boolean;
   hovering: boolean;
+  permissionSetupActive?: boolean;
 };
 
 /** Only the task fields that can create an approval, an unread delivery or a live-task hint. */
@@ -94,7 +97,7 @@ export type IslandApprovalCard = {
 };
 
 export type IslandDeliveryCard = {
-  external?: { canOpenNative?: boolean; externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
+  external?: { projectName?: string; canOpenNative?: boolean; canVerifyMobile?: boolean; externalSessionId: string; turnId: string; verification: import('../storage/external-session-contract.ts').Verification };
   kind: 'delivery';
   taskId: string;
   title: string;
@@ -118,7 +121,9 @@ export type IslandGroupedQueue = {
 export type IslandProjection = {
   recentExternalDelivery?: IslandDeliveryCard;
   externalReceipts?: Array<Pick<import('../storage/external-session-contract.ts').ExternalDispatch,
-    'withContext' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & { executor: 'Codex'; projectPath: string }>;
+    'withContext' | 'dispatchId' | 'externalSessionId' | 'receiptState' | 'deliveryMode' | 'userRawText'> & {
+      executor: 'Codex'; title?: string; projectPath: string; sessionNumber?: number; checkingEvidence?: true; unreachable?: true; executionFailure?: 'failed' | 'interrupted';
+    }>;
   surface: IslandSurface;
   priority: number;
   focusCard: IslandFocusCard | null;
@@ -129,7 +134,18 @@ export type IslandProjection = {
   groupedQueue: IslandGroupedQueue;
 };
 
+export type IslandSelection = { kind: IslandFocusCard['kind']; key: string };
+
+export function selectedIslandCard(queue: IslandGroupedQueue, item: IslandSelection): IslandFocusCard | undefined {
+  if (item.kind === 'approval') return queue.approvals.find(card => card.interventionKey === item.key);
+  if (item.kind === 'delivery') return queue.deliveries.find(card => card.taskId === item.key);
+  const offer = queue.offers.find(card => card.offerId === item.key);
+  return offer && { kind: 'offer', offer };
+}
+
 export type IslandProjectorInput = {
+  selected?: IslandSelection;
+  quiet?: boolean;
   externalReceipts?: IslandProjection['externalReceipts'];
   externalDeliveries?: readonly IslandDeliveryCard[];
   tasks?: readonly IslandTaskSnapshot[];
@@ -142,7 +158,8 @@ export type IslandProjectorInput = {
   /** Workbench focus alone never clears unread; it only suppresses approval/hover auto-popups. */
   workbenchFocused?: boolean;
   collapsedOfferIds?: readonly string[];
-  dismissedInterventionKey?: string | null;
+  collapsedDeliveries?: ReadonlyMap<string, string | undefined>;
+  dismissedInterventionKeys?: ReadonlySet<string>;
   /** Currently focused approval card key; keeps focus pinned on arrival of newer interventions. */
   currentFocusInterventionKey?: string | null;
   homeTaskId?: string | null;
@@ -372,7 +389,27 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     if (offer.taskId && !offerByTaskId.has(offer.taskId)) offerByTaskId.set(offer.taskId, offer);
   }
 
-  const externalDeliveries = input.externalDeliveries;
+  const pending = input.pendingInterventions?.length
+    ? input.pendingInterventions
+    : mergeIslandPendingInterventions({ tasks: workTasks, liveInterventions: [] });
+  // A waiting task marks its own intervention unread. It has no separate result to present.
+  for (const item of pending) if (!item.external) unreadSet.delete(item.taskId);
+
+  // Completed sessions drop out of receipts before their brief disappears.
+  const sessionIds = new Set(input.externalReceipts?.map(item => item.externalSessionId));
+  for (const item of pending) if (item.external) sessionIds.add(item.taskId);
+  for (const card of input.externalDeliveries ?? []) if (card.external) sessionIds.add(card.external.externalSessionId);
+  const numbers = new Map(Array.from(sessionIds, (id, i) => [id, i + 1] as const));
+  const sessionTitle = (id: string, title: string) => {
+    const number = numbers.get(id);
+    return number && numbers.size > 1 ? title.replace(/^Codex · /, `Codex ${number} · `) : title;
+  };
+  const externalReceipts = numbers.size > 1
+    ? input.externalReceipts?.map(item => ({ ...item, sessionNumber: numbers.get(item.externalSessionId) }))
+    : input.externalReceipts;
+  const externalDeliveries = input.externalDeliveries?.map(card => card.external
+    ? { ...card, title: sessionTitle(card.external.externalSessionId, card.title) }
+    : card);
   const recentExternalDelivery = input.island.drawerOpen
     ? externalDeliveries?.find(card => card.external?.verification.read) : undefined;
   const deliveries = externalDeliveries?.filter(card => !card.external?.verification.read) ?? [];
@@ -403,27 +440,29 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
     });
   }
 
-  const pending = input.pendingInterventions?.length
-    ? input.pendingInterventions
-    : mergeIslandPendingInterventions({ tasks: workTasks, liveInterventions: [] });
   const approvals: IslandApprovalCard[] = [...pending].sort(comparePendingInterventions)
     .map(({ taskId, title, summary, interventionKey, external, questions, canDecline, sessionGrant, persistentGrant }) => ({
-      kind: 'approval', taskId, title, summary, interventionKey, ...(external ? { external, questions, canDecline, sessionGrant, persistentGrant } : {}),
+      kind: 'approval', taskId, summary, interventionKey,
+      title: external ? sessionTitle(taskId, title) : title,
+      ...(external ? { external, questions, canDecline, sessionGrant, persistentGrant } : {}),
     }));
 
   const mergedOfferIds = new Set(deliveries.flatMap(card => card.mergedOffer ? [card.mergedOffer.offerId] : []));
   const unmergedOffers = projectedOffers.filter(offer => !mergedOfferIds.has(offer.offerId));
 
-  const dismissedKey = input.dismissedInterventionKey ?? null;
-  const visibleApprovals = approvals.filter(card => card.interventionKey !== dismissedKey);
+  const groupedQueue = { approvals, deliveries, offers: unmergedOffers };
+  const selected = input.selected && selectedIslandCard(groupedQueue, input.selected);
+  const visibleApprovals = approvals.filter(card => !input.dismissedInterventionKeys?.has(card.interventionKey));
   // Canonical priority: an undismissed approval always outranks delivery and offer, even while the
   // workbench is focused (workbench focus only consumes the focused task's own unread delivery).
   const approvalActive = visibleApprovals.length > 0;
-  const deliveryActive = deliveries.length > 0;
+  const nextDelivery = deliveries.find(card => !input.collapsedDeliveries?.has(card.taskId)
+    || (card.mergedOffer && !card.mergedOffer.collapsed
+      && card.mergedOffer.offerId !== input.collapsedDeliveries.get(card.taskId)));
   const uncollapsedOffer = unmergedOffers.find(offer => !offer.collapsed) ?? null;
   const offerActive = uncollapsedOffer !== null;
-  const hasActiveTasks = input.hasActiveTasks
-    ?? workTasks.some(task => ACTIVE_STATUSES.has(task.status));
+  const hasActiveTasks = (input.hasActiveTasks ?? workTasks.some(task => ACTIVE_STATUSES.has(task.status)))
+    || input.externalReceipts?.some(item => item.receiptState === 'running' || item.checkingEvidence);
 
   let surface: IslandSurface;
   if (input.island.desktopControlActive) surface = 'desktop_control';
@@ -431,35 +470,34 @@ export function projectIslandSurface(input: IslandProjectorInput): IslandProject
   else if (input.island.voiceListeningActive) surface = 'voice_listening';
   else if (input.island.dragInWakeZone) surface = 'drop_zone';
   else if (input.island.drawerOpen) surface = 'input';
-  else if (approvalActive) surface = 'approval';
-  else if (deliveryActive) surface = 'delivery';
-  else if (offerActive) surface = 'offer';
-  else if (hasActiveTasks) surface = 'live_tasks';
+  else if (selected) surface = selected.kind;
+  else if (!input.quiet && approvalActive) surface = 'approval';
+  else if (input.island.permissionSetupActive) surface = 'permission_setup';
+  else if (!input.quiet && nextDelivery) surface = 'delivery';
+  else if (!input.quiet && offerActive) surface = 'offer';
+  else if (!input.quiet && hasActiveTasks) surface = 'live_tasks';
   else if (input.island.hovering && !workbenchFocused) surface = 'hover_peek';
   else surface = 'idle';
 
   let focusCard: IslandFocusCard | null = null;
-  if (surface === 'approval') {
+  if (selected && surface === selected.kind) focusCard = selected;
+  else if (surface === 'approval') {
     const pinned = input.currentFocusInterventionKey
       ? visibleApprovals.find(card => card.interventionKey === input.currentFocusInterventionKey) ?? null
       : null;
     focusCard = pinned ?? visibleApprovals[0] ?? null;
-  } else if (surface === 'delivery') focusCard = deliveries[0] ?? null;
+  } else if (surface === 'delivery') focusCard = nextDelivery ?? null;
   else if (surface === 'offer' && uncollapsedOffer) focusCard = { kind: 'offer', offer: uncollapsedOffer };
 
   const pendingCount = approvals.length + deliveries.length + unmergedOffers.length;
   return {
     surface,
     ...(recentExternalDelivery && { recentExternalDelivery }),
-    ...(input.externalReceipts?.length ? { externalReceipts: input.externalReceipts } : {}),
+    ...(externalReceipts?.length ? { externalReceipts } : {}),
     priority: ISLAND_SURFACE_PRIORITY[surface],
     focusCard,
     pendingCount,
     overflowCount: Math.max(0, pendingCount - (focusCard ? 1 : 0)),
-    groupedQueue: {
-      approvals,
-      deliveries,
-      offers: unmergedOffers,
-    },
+    groupedQueue,
   };
 }

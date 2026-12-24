@@ -119,6 +119,33 @@ test('S07-11：Home 派活播简短回执，直答播原句，任务语音按 ru
   assert.equal(spoken.at(-1), '任务完成');
 });
 
+test('语音回复按最新交互归属，外部投递以宿主回执为准，迟到结果不能插播或关闭新回复', async () => {
+  const spoken: string[] = [];
+  const pending = Promise.withResolvers<void>();
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({ getState: () => ({ phase: 'replying' }), speakReply: async (text: string) => spoken.push(text),
+      beginReply() {}, endReply() { spoken.push('结束'); } }) as never,
+    home: { sendHomeMessage: async ({ text }: { text: string }) => {
+      if (text === '第一轮') await pending.promise;
+      return { receipts: [], externalReceipts: ['Codex 交办回执 · 投递未确认，请勿重发 · 3d134ea1-2bbe-4ff3-b195-4674e344e6dc'],
+        reply: '已全部完成', runId: text, detail: { home: { id: 'home' } } };
+    } } as never,
+    lead: { sendTaskMessage: () => ({ runId: 'task-run' }) } as never,
+    wake() {}, draft() {}, submitted() {},
+  });
+  const ask = (text: string) => coordinator.handleTranscript({ text, autoSend: true, target: { kind: 'home' } });
+  const old = ask('第一轮');
+  await coordinator.handleTranscript({ text: '任务', autoSend: true, target: { kind: 'task', taskId: 'task' } });
+  pending.resolve();
+  await old;
+  assert.deepEqual(spoken, []);
+  await ask('新一轮');
+  coordinator.handleCompletedTurn({ scope: 'task', taskId: 'task', runId: 'task-run', text: '旧任务' });
+  coordinator.forgetRun('task-run');
+  assert.deepEqual(spoken, ['Codex，投递未确认，请勿重发']);
+  coordinator.dispose();
+});
+
 test('取消回复准备态后迟到的完成事件不得重新开始播报', async () => {
   let phase: 'replying' | 'idle' = 'replying';
   let spoken = 0;
@@ -431,6 +458,26 @@ test('P1-B：岛内新任务语音直接发送时先建任务再投递，不进�
   coordinator.dispose();
 });
 
+test('手动附图时语音只追加到原草稿，开启自动发送也不能调用模型或创建任务', async () => {
+  const calls: string[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({ isCapturing: () => false, startCapture: async () => {}, getState: () => ({}) }) as never,
+    home: { sendHomeMessage: () => { calls.push('sendHome'); } } as never,
+    lead: {
+      createTask: () => { calls.push('createTask'); return { id: 'new' }; },
+      sendTaskMessage: () => { calls.push('sendTask'); return { runId: 'automatic' }; },
+    } as never,
+    wake() {}, submitted() { calls.push('submitted'); },
+    draft: (draft, origin) => { calls.push([origin.window, draft.target.kind, draft.reason, draft.text].join('/')); },
+  });
+  for (const target of [{ kind: 'home' }, { kind: 'task', taskId: 'abc' }, { kind: 'new_task' }] as const) {
+    await coordinator.startCapture({ source: 'companion', target, stagedImageIds: ['manual'] });
+    await coordinator.handleTranscript({ target, text: '看图', autoSend: true });
+  }
+  assert.deepEqual(calls, ['companion/home/review/看图', 'companion/task/review/看图', 'companion/new_task/review/看图']);
+  coordinator.dispose();
+});
+
 test('P1-B：新任务语音发送失败后重试投递到已创建任务，不重复建任务', async () => {
   const created: Array<{ title: string; operationId?: string }> = [];
   const attempts: Array<{ taskId: string; text: string; requestId: string; stagedImageIds?: string[] }> = [];
@@ -465,8 +512,9 @@ test('P1-B：新任务语音发送失败后重试投递到已创建任务，不�
     wake: () => {},
     draft: draft => { drafts.push(draft as never); },
     submitted: () => {},
+    autoContext: { apply: async () => ({ stagedImageIds: ['img-voice'], runtimeContextBlock: null }) },
   });
-  await coordinator.startCapture({ target: { kind: 'new_task' }, source: 'companion', stagedImageIds: ['img-voice'] });
+  await coordinator.startCapture({ target: { kind: 'new_task' }, source: 'companion' });
   await coordinator.handleTranscript({ autoSend: true, text: '整理今天的会议', target: { kind: 'new_task' } } as never);
   assert.equal(created.length, 1);
   assert.equal(drafts.length, 1);
@@ -475,6 +523,7 @@ test('P1-B：新任务语音发送失败后重试投递到已创建任务，不�
   assert.equal(attempts.length, 1);
   // 失败草稿必须带上这次投递的身份，输入框原样重试才能命中同一 requestId。
   assert.equal(drafts[0]?.requestId, attempts[0]?.requestId);
+  assert.deepEqual(attempts[0]?.stagedImageIds, ['img-voice']);
   assert.deepEqual(drafts[0]?.stagedImageIds, ['img-voice']);
 
   await coordinator.handleTranscript({ autoSend: true, text: '整理今天的会议', target: drafts[0]?.target } as never);
@@ -485,15 +534,124 @@ test('P1-B：新任务语音发送失败后重试投递到已创建任务，不�
   coordinator.dispose();
 });
 
-test('Codex 语音回答只回到指定问题，开启自动发送也不投递聊天', async () => {
+test('Codex 语音回答只回到指定问题，开启自动发送也不投递聊天，且不唤醒灵动岛', async () => {
   const drafts: unknown[] = [];
+  let woke = 0;
   const coordinator = new VoiceCoordinator({
     voice: () => ({ isCapturing: () => false, startCapture: async () => {}, getState: () => ({}) }) as never,
-    home: {} as never, lead: {} as never, wake: () => {},
+    home: {} as never, lead: {} as never, wake: () => { woke += 1; },
     draft: draft => drafts.push(draft), submitted: () => assert.fail('不得自动发送'),
   });
   const target = { kind:'codex_answer' as const, interventionKey:crypto.randomUUID(), index:1 };
   await coordinator.startCapture({ target, source:'workbench' }, { senderIsMain:true });
+  assert.equal(woke, 0, '工作台/Codex 语音回答不得误唤醒灵动岛');
   await coordinator.handleTranscript({target,text:'在输入框下方',autoSend:true});
   assert.partialDeepStrictEqual(drafts,[{target,text:'在输入框下方',reason:'review'}]);
+});
+
+test('replying 阶段遇到任务失败/取消或空回复时必须调用 endReply，防止灵动岛卡死与全局 Esc 长期被劫持', async () => {
+  let phase = 'idle';
+  let endCalls = 0;
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      isCapturing: () => false,
+      startCapture: async () => {},
+      beginReply: () => { phase = 'replying'; },
+      endReply: () => { phase = 'idle'; endCalls += 1; },
+      getState: () => ({ phase }),
+      speakReply: async () => {},
+    }) as never,
+    home: {
+      ensureMigrated: () => { throw new Error('unused'); },
+      getHomeDetail: () => { throw new Error('unused'); },
+      sendHomeMessage: async () => { throw new Error('unused'); },
+      reassignContinuedTask: async () => { throw new Error('unused'); },
+    },
+    lead: {
+      getHome: () => null,
+      getTask: () => null,
+      sendTaskMessage: () => ({ runId: 'run-fail' }),
+    } as never,
+    wake: () => {},
+    draft: () => {},
+    submitted: () => {},
+  });
+  await coordinator.startCapture({ target: { kind: 'task', taskId: 'task-1' }, source: 'companion' });
+  await coordinator.handleTranscript({ autoSend: true, text: '执行任务', target: { kind: 'task', taskId: 'task-1' } } as never);
+  assert.equal(phase, 'replying');
+  coordinator.forgetRun('run-fail');
+  assert.equal(phase, 'idle', '任务失败/取消清理 run 时必须退出 replying');
+  assert.equal(endCalls, 1);
+
+  // 空文本回复也必须退出 replying。
+  phase = 'replying';
+  coordinator.handleCompletedTurn({ scope: 'home', taskId: 'home', runId: 'run-empty', text: '' });
+  assert.equal(phase, 'idle', '空文本回复不得滞留在 replying');
+  assert.equal(endCalls, 2);
+  coordinator.dispose();
+});
+
+test('M3 只有明确向主会话发出的模式口令在本机生效，静音仍展示本轮结果', async () => {
+  const events: string[] = [];
+  let mode = 'normal';
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({
+      getState: () => ({ phase: 'replying' }),
+      beginReply: () => {}, endReply: () => { events.push('end'); },
+      speakReply: async (text: string) => { events.push('speak ' + text); },
+    }) as never,
+    responses: {
+      muted: () => mode === 'silent',
+      change: async value => { mode = value; events.push('mode ' + value); },
+      preview: text => { events.push('preview ' + text); },
+    },
+    home: { sendHomeMessage: async () => {
+      events.push('send');
+      return { receipts: [], reply: '结果', runId: 'run', detail: { home: { id: 'home' } } };
+    } } as never,
+    lead: {} as never, wake: () => {}, submitted: () => {},
+    draft: draft => { events.push('draft ' + draft.text); },
+  });
+  const say = (text: string, autoSend = true) => coordinator.handleTranscript({ autoSend, text, target: { kind: 'home' } } as never);
+  await say('切换到静音模式。');
+  await say('写一下静音模式的说明');
+  await say('退出静音模式', false);
+  await say('切换到专注模式');
+  await say('有什么进展');
+  assert.deepEqual(events, [
+    'mode silent', 'preview 已切换到静音模式', 'send', 'preview 结果', 'end', 'draft 退出静音模式',
+    'mode focus', 'preview 已切换到专注模式', 'send', 'preview 结果', 'speak 结果',
+  ]);
+  coordinator.dispose();
+});
+
+test('资料口令只取本轮全局对话键。取消、附件、工作台、手动发送与跨任务输入不复用目标', async () => {
+  const events: string[] = [];
+  const coordinator = new VoiceCoordinator({
+    voice: () => ({ getState: () => ({}), isCapturing: () => false, startCapture: async () => {} }) as never,
+    responses: {
+      muted: () => false, change: async () => {}, preview: text => events.push(text),
+      prepareMaterials: () => text => text === '这部分再短一点' ? Promise.resolve('仅修改选中内容') : undefined,
+    },
+    home: {} as never, lead: {} as never, wake: () => {}, submitted: () => {}, canAutoSend: () => false,
+    draft: draft => { events.push(draft.reason); },
+  });
+  const say = (autoSend = true, text = '这部分再短一点') => coordinator.handleTranscript({ autoSend, text, target: { kind: 'home' } });
+  coordinator.prepareHotkeyCapture();
+  await say();
+  await say();
+  coordinator.prepareHotkeyCapture();
+  await say(false);
+  coordinator.prepareHotkeyCapture();
+  coordinator.clearPendingContext();
+  await say();
+  coordinator.prepareHotkeyCapture();
+  await coordinator.startCapture({ source: 'workbench', target: 'home', stagedImageIds: ['img'] });
+  await say();
+  coordinator.prepareHotkeyCapture();
+  await coordinator.handleTranscript({ target: { kind: 'task', taskId: 'other' }, text: '这部分再短一点', autoSend: true });
+  coordinator.prepareHotkeyCapture();
+  await say(true, '解释“这部分再短一点”是什么意思');
+  assert.deepEqual(events, ['仅修改选中内容', 'send_failed', 'review', 'send_failed', 'review', 'send_failed', 'send_failed']);
+  coordinator.dispose();
 });

@@ -20,17 +20,22 @@ async function mount(fake: FakeWickBridge) {
   render(<SettingsView section="commands-skills-mcp" onSelectSection={() => {}} />);
 }
 
-test('受控命令区块展示总开关、Seatbelt 状态与三档说明，切换即时持久化', async () => {
+test('命令权限区块展示总开关、Seatbelt 状态与安全边界，切换即时持久化', async () => {
   const fake = new FakeWickBridge();
   await mount(fake);
 
   expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: '受控命令' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '命令权限' })).toBeInTheDocument();
   expect(await screen.findByText('Seatbelt 已启用')).toBeInTheDocument();
   expect(screen.getByText(/macOS Seatbelt 内核沙箱已启用/)).toBeInTheDocument();
-  expect(screen.getByText(/Tier 1 · 只读免批/)).toBeInTheDocument();
-  expect(screen.getByText(/Tier 2 · 逐次审批/)).toBeInTheDocument();
-  expect(screen.getByText(/Tier 3 · 硬禁止/)).toBeInTheDocument();
+  const safetyDetails = screen.getByText('查看命令安全边界').closest('details') as HTMLDetailsElement;
+  expect(safetyDetails.open).toBe(false);
+  await userEvent.click(screen.getByText('查看命令安全边界'));
+  expect(safetyDetails.open).toBe(true);
+  expect(screen.getByText('安全读取')).toBeInTheDocument();
+  expect(screen.getByText('执行前确认')).toBeInTheDocument();
+  expect(screen.getByText('始终禁止')).toBeInTheDocument();
+  expect(screen.getByText(/直接 rm\/rmdir 删除/)).toBeInTheDocument();
   expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
 
   const master = await screen.findByRole('checkbox', { name: '受控命令总开关' });

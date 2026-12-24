@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Archive, ChatRound, EyeScan, More, Plus, Search, Trash } from 'reicon-react';
+import { Archive, ChatRound, EyeScan, More, Search, Trash } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -21,24 +21,20 @@ import { needsBrowserOutcomeReview, selectWorkTasks, useAppStore } from '../stor
 import { formatRelativeTime } from '../lib/format-time.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
 
+const sidebarAction = 'h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--bg-card)] aria-[current=page]:font-medium aria-[current=page]:text-[var(--text-primary)] aria-[current=page]:shadow-[var(--shadow-control)] aria-[current=page]:[&>svg]:text-[var(--accent-text)]';
+
 export function TaskSidebar({
   selectedTaskId,
   permanentActive,
   cognitionActive = false,
-  draftActive = false,
   onSelectTask,
   onSelectCognition,
-  onCreate,
-  creating,
 }: {
   selectedTaskId: string | null;
   permanentActive: boolean;
   cognitionActive?: boolean;
-  draftActive?: boolean;
   onSelectTask: (id: string | null) => void;
   onSelectCognition: () => void;
-  onCreate: () => void;
-  creating: boolean;
 }) {
   const workspace = useAppStore(state => state.workspace);
   const taskDetails = useAppStore(state => state.taskDetails);
@@ -161,14 +157,14 @@ export function TaskSidebar({
         aria-orientation="vertical"
         aria-label="调整任务侧栏宽度"
         onMouseDown={event => startResize(event.clientX, width)}
-        className="absolute top-0 bottom-0 right-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent-solid)]/35"
+        className="absolute top-0 bottom-0 right-0 z-10 w-1 cursor-col-resize hover:bg-[var(--focus-ring)]/50"
       />
       <div className="shrink-0 space-y-1 px-3 pt-2 pb-1">
         <Button
           type="button"
           variant="ghost"
           size="md"
-          className="h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
+          className={sidebarAction}
           aria-current={permanentActive ? 'page' : undefined}
           onClick={() => onSelectTask(null)}
         >
@@ -176,26 +172,11 @@ export function TaskSidebar({
           <span>{HOME_TITLE}</span>
         </Button>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="md"
-          aria-current={draftActive ? 'page' : undefined}
-          className="create-task h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
-          data-testid="create-task"
-          disabled={creating}
-          onClick={onCreate}
-        >
-          <Plus size={18} strokeWidth={1.5} aria-hidden="true" />
-          <span>新建任务</span>
-          <kbd aria-hidden="true" className="ml-auto font-sans text-[12px] text-[var(--text-muted)]">⌘N</kbd>
-        </Button>
-
         <div className="relative">
           <Search
             size={14}
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-[var(--text-muted)]"
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-[var(--text-muted)]"
           />
           <Input
             type="search"
@@ -203,12 +184,12 @@ export function TaskSidebar({
             placeholder="搜索任务…"
             value={search}
             onChange={event => setSearch(event.target.value)}
-            className="border-transparent bg-transparent pl-10 shadow-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-app)]"
+            className="border-transparent bg-[var(--border-subtle)]/50 pl-10 shadow-none hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-card)]"
           />
         </div>
 
         <Tabs value={archived ? 'archived' : 'active'} onValueChange={value => setArchived(value === 'archived')}>
-          <SegmentedTabsList className="task-filters mt-3" aria-label="任务状态筛选">
+          <SegmentedTabsList className="task-filters mt-3 grid w-full grid-cols-2" aria-label="任务状态筛选">
             <SegmentedTabsTrigger value="active">活跃</SegmentedTabsTrigger>
             <SegmentedTabsTrigger value="archived">已归档</SegmentedTabsTrigger>
           </SegmentedTabsList>
@@ -234,7 +215,7 @@ export function TaskSidebar({
               aria-label={isQueue ? '待处理队列' : undefined}
               className={cn('flex flex-col gap-1', isQueue && 'task-queue')}
             >
-              <h2 className="m-0 flex items-center justify-between px-2 py-1 text-[12px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              <h2 className="m-0 flex items-center justify-between px-3 py-1 text-[12px] font-semibold tracking-wide text-[var(--text-muted)] uppercase">
                 <span>{archived ? '已归档' : group}</span>
                 {isQueue && (
                   <span className="rounded-full bg-[var(--accent-solid)] px-1.5 py-0.5 text-[12px] font-bold text-[var(--accent-foreground)] tabular-nums">
@@ -250,7 +231,7 @@ export function TaskSidebar({
                   return (
                     <form
                       key={task.id}
-                      className="rounded-xl border border-[var(--accent-solid)] bg-[var(--bg-card)] p-1.5"
+                      className="rounded-xl border border-[var(--focus-ring)]/50 bg-[var(--bg-card)] p-1.5"
                       onSubmit={event => {
                         event.preventDefault();
                         void commitRename(task.id, task.title);
@@ -294,9 +275,9 @@ export function TaskSidebar({
                       aria-current={active ? 'true' : undefined}
                       onClick={() => onSelectTask(task.id)}
                       className={cn(
-                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 rounded-lg px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                        'task-list-item grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 rounded-lg px-3 py-2 pr-8 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                         active
-                          ? 'bg-[var(--accent-soft)]'
+                          ? 'bg-[var(--bg-card)] shadow-[var(--shadow-control)] [&_strong]:text-[var(--accent-text)]'
                           : 'bg-transparent hover:bg-[var(--bg-hover)]/65',
                       )}
                     >
@@ -384,7 +365,7 @@ export function TaskSidebar({
           type="button"
           variant="ghost"
           size="md"
-          className="cognition-entry h-9 w-full justify-start gap-3 aria-[current=page]:bg-[var(--accent-soft)] aria-[current=page]:text-[var(--accent-text)]"
+          className={cn('cognition-entry', sidebarAction)}
           aria-current={cognitionActive ? 'page' : undefined}
           onClick={onSelectCognition}
         >
@@ -401,11 +382,11 @@ export function TaskSidebar({
       >
         <AlertDialogContent overlayClassName="workbench-overlay" className="workbench-dialog max-w-[400px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>
+            <AlertDialogTitle className="wrap-anywhere">
               {`确认删除任务「${confirmDelete?.title ?? ''}」？`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              删除后该任务的对话与执行记录将不可恢复，历史 Token 用量统计仍会保留。
+              对话、执行记录、受管产物和覆写备份将被永久删除。历史用量记录会保留。
             </AlertDialogDescription>
           </AlertDialogHeader>
           {actionError && (

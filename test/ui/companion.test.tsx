@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
 import { CompanionRoot } from '../../src/renderer/companion/CompanionRoot.tsx';
-import { WallaBuddySvg } from '../../src/renderer/companion/WallaBuddySvg.tsx';
+import { WickMark } from '../../src/renderer/companion/WickMark.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeWickBridge } from './helpers/fake-bridge.ts';
 
@@ -113,6 +113,24 @@ describe('Wick companion', () => {
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
   });
 
+  test('岛内报告的语音追问只发给当前任务，文字草稿非空时不能挤掉草稿', async () => {
+    const fake = new FakeWickBridge();
+    const task = fake.seedTask({ title: '核对订单', status: 'succeeded', action: '结果摘要' });
+    fake.seedTask({ title: '另一项任务', status: 'running' });
+    fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; fake.companionState.previewTaskId = task.id;
+    await mount(fake);
+    const input = await screen.findByLabelText('继续微调');
+    const mic = screen.getByRole('button', { name: '语音输入' });
+    await userEvent.type(input, '先保留');
+    expect(mic).toBeDisabled();
+    await userEvent.click(mic);
+    expect(fake.recordCalls('startVoiceCapture')).toHaveLength(0);
+    expect(input).toHaveValue('先保留');
+    await userEvent.clear(input);
+    await userEvent.click(mic);
+    expect(fake.recordCalls('startVoiceCapture')).toEqual([[{ target: { kind: 'task', taskId: task.id }, triggerMode: 'hands_free' }]]);
+  });
+
   test('桌面预览追问同步草稿并可展开工作台', async () => {
     const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '交付报告', status: 'succeeded', action: '结果摘要' });
@@ -133,8 +151,64 @@ describe('Wick companion', () => {
     await mount(fake);
     expect(screen.getByTestId('companion-root')).toHaveStyle({ background: 'transparent' });
     expect(screen.queryByTestId('walla-buddy-svg')).not.toBeInTheDocument();
+    expect(screen.getByTestId('wick-mark')).toHaveAttribute('data-phase', 'idle');
     await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
+  });
+
+  test('Codex 后台实况以会话计数，收起时不披露路径和原话，失联时不声称执行中', async () => {
+    const fake = new FakeWickBridge();
+    const receipt = { executor: 'Codex' as const, projectPath: '/private/demo', userRawText: '保密事项',
+      externalSessionId: 'session', dispatchId: 'first', receiptState: 'running' as const, deliveryMode: 'started' as const };
+    fake.companionState.surface = 'live_tasks';
+    fake.companionState.projection.externalReceipts = [receipt, { ...receipt, dispatchId: 'second', deliveryMode: 'appended_current_turn' }];
+    await mount(fake);
+    const wings = screen.getByLabelText('后台任务实况');
+    expect(wings).toHaveTextContent('Codex');
+    expect(wings).toHaveTextContent('已收到补充');
+    expect(wings).toHaveTextContent('1 项任务');
+    expect(wings).not.toHaveTextContent(/private|保密事项/);
+    await emitCompanionState(fake, { surface: 'live_tasks', projection: {
+      ...fake.companionState.projection,
+      externalReceipts: [receipt, { ...receipt, externalSessionId: 'other', dispatchId: 'third' }],
+    } });
+    expect(wings).toHaveTextContent(/Codex 1.*Codex 2/);
+    expect(wings).not.toHaveTextContent(/private|保密事项/);
+    await emitCompanionState(fake, { surface: 'live_tasks',
+      projection: { ...fake.companionState.projection, externalReceipts: [{ ...receipt, unreachable: true }] } });
+    expect(wings).toHaveTextContent('进度未确认');
+    expect(wings).not.toHaveTextContent('执行中');
+    await emitCompanionState(fake, { surface: 'live_tasks', projection: { ...fake.companionState.projection,
+      externalReceipts: [{ ...receipt, receiptState: 'completed', checkingEvidence: true }] } });
+    expect(wings).toHaveTextContent('正在核对证据');
+    expect(wings).not.toHaveTextContent(/private|保密事项|执行中|进度未确认/);
+  });
+
+  test('刘海实况与辅助标签不展示命令、日志或项目绝对路径', async () => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '检查 /Users/test/project', status: 'running', action: '正在运行 npm test' });
+    fake.companionState.surface = 'live_tasks';
+    await mount(fake);
+    const wings = screen.getByLabelText('后台任务实况');
+    expect(wings).not.toHaveTextContent(/Users|npm test/);
+    for (const button of wings.querySelectorAll('button')) {
+      expect(button.getAttribute('aria-label')).not.toMatch(/Users|npm test/);
+    }
+  });
+
+  test('刘海实况保留任务名与具体进度，两个任务同时运行时不重复铺出通用文案', async () => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '修复登录', status: 'running', action: '正在处理消息' });
+    fake.seedTask({ title: '整理周报', status: 'running', action: '正在处理消息' });
+    fake.companionState.surface = 'live_tasks';
+    await mount(fake);
+    const wings = screen.getByLabelText('后台任务实况');
+    expect(wings).not.toHaveTextContent('正在处理消息');
+    for (const title of ['修复登录', '整理周报']) {
+      const wing = screen.getByRole('button', { name: title + '：正在处理消息' });
+      expect(wing).toHaveTextContent(title);
+      expect(wing.querySelector('.island-pulse-dot')).toBeInTheDocument();
+    }
   });
 
   test('live wings ignore Home and archived tasks and open the task drawer', async () => {
@@ -154,12 +228,13 @@ describe('Wick companion', () => {
     expect(screen.queryByText('常驻对话')).not.toBeInTheDocument();
     expect(screen.queryByText('归档')).not.toBeInTheDocument();
     expect(screen.queryByText('已完成')).not.toBeInTheDocument();
-    expect(document.querySelector('.island-pulse-dot')).toBeInTheDocument();
+    expect(screen.getByTestId('wick-mark')).toHaveAttribute('data-phase', 'running');
     await userEvent.click(screen.getByRole('button', { name: '一：读取页面' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'tasks', focus: true }]);
     await emitCompanionState(fake, { surface: 'live_tasks' });
     await userEvent.click(screen.getByRole('button', { name: '二：等待确认' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'tasks', focus: true }]);
+    expect(await screen.findByTestId('island-current-task')).toHaveTextContent('二');
   });
 
   test('idle island never moves the fixed canvas from pointer drags', async () => {
@@ -183,14 +258,39 @@ describe('Wick companion', () => {
     expect(screen.queryByRole('button', { name: '确认结果' })).not.toBeInTheDocument();
   });
 
-  test('eye tracking responds to pointer and honors reduced motion', async () => {
-    const view = render(<WallaBuddySvg mood="idle" reduceMotion={false} />);
-    fireEvent.mouseMove(window, { clientX: 90, clientY: 100 });
-    expect(screen.getByTestId('buddy-pupil-0').getAttribute('transform')).not.toBe('translate(0 0)');
-    view.rerender(<WallaBuddySvg mood="idle" reduceMotion />);
-    expect(screen.getByTestId('buddy-pupil-0')).toHaveAttribute('transform', 'translate(0 0)');
-    fireEvent.mouseMove(window, { clientX: 200, clientY: 200 });
-    expect(screen.getByTestId('buddy-pupil-0')).toHaveAttribute('transform', 'translate(0 0)');
+  test('方向 A 银白环静息无持续动效，聆听有独立轮廓，减弱动效时保留形态', () => {
+    const view = render(<WickMark mood="idle" reduceMotion={false} />);
+    const mark = screen.getByTestId('wick-mark');
+    const idle = mark.innerHTML;
+    expect(mark).toHaveAttribute('data-motion', 'off');
+    view.rerender(<WickMark mood="listening" reduceMotion={false} />);
+    expect(mark).toHaveAttribute('data-motion', 'on');
+    expect(mark.innerHTML).not.toBe(idle);
+    const active = mark.innerHTML;
+    view.rerender(<WickMark mood="listening" reduceMotion />);
+    expect(mark).toHaveAttribute('data-motion', 'off');
+    expect(mark.innerHTML).toEqual(active);
+  });
+
+  test('短回应自动收起，鼠标停留可阅读，进入对话后不会再次弹出', async () => {
+    const fake = new FakeWickBridge();
+    await mount(fake);
+    vi.useFakeTimers();
+    try {
+      act(() => fake.emitCompanionEvent({ kind: 'short-reply', text: '还没有移动端测试记录' }));
+      const preview = screen.getByText('还没有移动端测试记录');
+      expect(screen.getByTestId('island-shell')).toHaveClass('has-ears');
+      fireEvent.pointerEnter(preview.closest('button')!);
+      act(() => vi.advanceTimersByTime(15_000));
+      expect(preview).toBeVisible();
+      fireEvent.pointerLeave(preview.closest('button')!);
+      act(() => vi.advanceTimersByTime(15_000));
+      expect(preview).not.toBeInTheDocument();
+      act(() => fake.emitCompanionEvent({ kind: 'short-reply', text: '已排在下一轮' }));
+      fireEvent.click(screen.getByText('已排在下一轮'));
+      expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
+      expect(screen.queryByText('已排在下一轮')).not.toBeInTheDocument();
+    } finally { vi.useRealTimers(); }
   });
 
   test('command focuses on summon, closes on escape and preserves drafts', async () => {
@@ -220,6 +320,8 @@ describe('Wick companion', () => {
     fake.companionState.commandTaskId = task.id;
     await mount(fake);
 
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(screen.getByRole('button', { name: '对话选项' }));
     await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
@@ -238,6 +340,9 @@ describe('Wick companion', () => {
 
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('listbox', { name: '示例供应商 的模型' })).not.toBeInTheDocument());
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
+    expect(screen.getByTestId('island-current-task')).toBeVisible();
     await userEvent.keyboard('{Escape}');
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
@@ -279,17 +384,28 @@ describe('Wick companion', () => {
     expect(home.id).toBeTruthy();
   });
 
-  test('Home busy failure preserves draft and unrelated running task does not hijack Home 409', async () => {
+  test.each([true, false])('Home busy failure preserves draft and unrelated running task does not hijack Home 409 · busy before submit %s', async alreadyBusy => {
     const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true; configured(fake);
-    const home = fake.seedHome({ status: 'running' });
+    const home = fake.seedHome({ status: alreadyBusy ? 'running' : 'idle' });
+    const send = fake.sendHomeMessage.bind(fake);
+    fake.sendHomeMessage = async input => {
+      fake.seedHome({ ...home, status: 'running' });
+      await useAppStore.getState().refreshWorkspace();
+      return send(input);
+    };
     fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: 'busy' });
     const view = await mount(fake);
     const input = screen.getByTestId('companion-command-input');
     await userEvent.type(input, '保留草稿{Enter}');
     expect(await screen.findByRole('alert')).toHaveTextContent('专属对话正在执行，请稍后再试。');
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(alreadyBusy ? 0 : 1);
     expect(input).toHaveValue('保留草稿');
     expect(screen.getByRole('button', { name: '发送' })).toBeInTheDocument();
     expect(home.id).toBeTruthy();
+    fake.seedHome({ ...home, status: 'idle' });
+    await act(async () => { await useAppStore.getState().refreshWorkspace(); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
     view.unmount();
 
     const fakeBg = new FakeWickBridge(); fakeBg.companionState.surface = 'input'; fakeBg.companionState.drawerOpen = true; configured(fakeBg);
@@ -334,6 +450,56 @@ describe('Wick companion', () => {
     expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '关闭认证提示' }));
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]));
+    // 关闭认证提示后，承诺保留的语音内容必须仍在草稿里。
+    await act(async () => {
+      fake.companionState.surface = 'input';
+      fake.companionState.drawerOpen = true;
+      fake.emitCompanionEvent({ kind: 'state', state: { ...fake.companionState } });
+    });
+    expect(await screen.findByTestId('companion-command-input')).toHaveValue('保留这句语音');
+  });
+
+  test('无模型认证提示不得压过桌面操控急停条与录音表面，且普通语音草稿留给抽屉完整消费', async () => {
+    const fake = new FakeWickBridge();
+    fake.companionState.surface = 'desktop_control';
+    fake.companionState.desktopControl = {
+      taskId: 't-desktop',
+      targetApp: 'Keynote',
+      actionSummary: '点击桌面',
+      stopShortcutLabel: '⌥Esc',
+    };
+    await mount(fake);
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: 'voice-no-model-under-desktop',
+        text: '急停优先',
+        target: { kind: 'home' },
+        reason: 'send_failed',
+        error: '尚未配置可用模型。语音内容已保留，请先配置模型后再发送。',
+      });
+    });
+    expect(screen.queryByRole('button', { name: '去认证模型' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /急停/ })).toBeInTheDocument();
+
+    // 普通 home 语音草稿在抽屉打开前不得被 CompanionRoot 提前吞掉，否则丢失语音提示与上下文。
+    await act(async () => {
+      fake.companionState.surface = 'idle';
+      fake.companionState.desktopControl = null;
+      fake.emitCompanionEvent({ kind: 'state', state: { ...fake.companionState } });
+      fake.emitVoiceDraft({
+        draftId: 'voice-normal-home',
+        text: '请总结当前网页',
+        target: { kind: 'home' },
+        reason: 'review',
+      });
+    });
+    await act(async () => {
+      fake.companionState.surface = 'input';
+      fake.companionState.drawerOpen = true;
+      fake.emitCompanionEvent({ kind: 'state', state: { ...fake.companionState } });
+    });
+    expect(await screen.findByTestId('companion-command-input')).toHaveValue('急停优先 请总结当前网页');
+    expect(screen.getByText('已填入语音转写，请核对后发送。')).toBeInTheDocument();
   });
 
   test('认证状态同步到灵动岛，模型可用后自动清理旧提示', async () => {
@@ -363,10 +529,53 @@ describe('Wick companion', () => {
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'collapse' }]);
   });
 
-  test('未配置模型时发送按钮保持 secondary 而非 Primary', async () => {
+  test('模型可用时仅认证卡可见才自动收起，权限卡不被误收起且语音草稿仍保留', async () => {
+    const fake = new FakeWickBridge();
+    fake.companionState.surface = 'permission_setup';
+    fake.companionState.permissionSetup = {
+      steps: [{
+        kind: 'accessibility',
+        title: '我需要监听你的语音快捷键',
+        description: '只在你按住「右 Option」时响应，不记录其他输入。',
+        actionLabel: '开启辅助功能',
+      }],
+      totalSteps: 1,
+      completedCount: 0,
+    };
+    await mount(fake);
+    await act(async () => {
+      fake.emitVoiceDraft({
+        draftId: 'voice-auth-under-permission',
+        text: '权限提示优先',
+        target: { kind: 'home' },
+        reason: 'send_failed',
+        error: '尚未配置可用模型。语音内容已保留，请先配置模型后再发送。',
+      });
+    });
+    expect(screen.getByRole('button', { name: '开启辅助功能' })).toBeInTheDocument();
+    await act(async () => {
+      fake.setAgentState({ available: true, auth: { state: 'succeeded', message: '认证完成' } as never });
+      fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+    });
+    await waitFor(() => expect(useAppStore.getState().voiceDrafts).toHaveLength(0));
+    expect(fake.recordCalls('setCompanionSurface')).toHaveLength(0);
+    expect(screen.getByRole('button', { name: '开启辅助功能' })).toBeInTheDocument();
+    await act(async () => {
+      fake.companionState.surface = 'input';
+      fake.companionState.drawerOpen = true;
+      fake.emitCompanionEvent({ kind: 'state', state: { ...fake.companionState } });
+    });
+    expect(await screen.findByTestId('companion-command-input')).toHaveValue('权限提示优先');
+  });
+
+  test('未配置模型时发送键空白禁用，输入后保留次级样式', async () => {
     const fake = new FakeWickBridge(); fake.companionState.surface = 'input'; fake.companionState.drawerOpen = true;
     await mount(fake);
     const send = screen.getByRole('button', { name: '发送' });
+    expect(send).toBeVisible();
+    expect(send).toBeDisabled();
+    await userEvent.type(screen.getByTestId('companion-command-input'), '想问个问题');
+    expect(send).toBeEnabled();
     expect(send.className).toContain('is-secondary');
   });
 
@@ -612,6 +821,8 @@ describe('Wick companion', () => {
     expect(merged).toHaveTextContent('起草澄清');
     expect(merged).toHaveTextContent('两份材料仍有分歧');
     expect(screen.getAllByText('材料对比')).toHaveLength(1);
+    expect(within(merged).getByRole('button', { name: '起草' })).not.toHaveClass('is-primary');
+    expect(screen.getByRole('button', { name: '直接预览' })).toHaveClass('is-primary');
 
     await userEvent.click(within(merged).getByRole('button', { name: '起草' }));
     await waitFor(() => expect(fake.recordCalls('proactivityRespondOffer').at(-1)).toEqual([
@@ -664,7 +875,12 @@ describe('Wick companion', () => {
     await mount(fake);
     await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]?.messages).toHaveLength(1));
     expect(await screen.findByText('已经完成。')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '将回答放到桌面' }));
+    expect(fake.recordCalls('openMaterial')).toEqual([[{ kind: 'message', taskId: task.id, messageId: detail.messages[0]!.id }]]);
+    expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '收起' }));
+    expect(fake.companionState.unreadTaskIds).toEqual([task.id]);
+    expect(screen.getByRole('button', { name: '还有 1 项待看' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
   });
@@ -844,7 +1060,7 @@ describe('Wick companion', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
-  test('GlanceBubble 查看并收起单条交付时仅清除当前任务的未读标记', async () => {
+  test('GlanceBubble 主动标为已读仅清除当前任务的未读标记', async () => {
     const fake = new FakeWickBridge();
     const older = fake.seedTask({ title: '较早交付', status: 'succeeded', updatedAt: '2026-01-01T00:00:00.000Z' });
     const newer = fake.seedTask({ title: '最新交付', status: 'succeeded', updatedAt: '2026-01-01T00:01:00.000Z' });
@@ -853,7 +1069,7 @@ describe('Wick companion', () => {
     await mount(fake);
 
     expect(await screen.findByText('最新交付')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '收起' }));
+    await userEvent.click(screen.getByRole('button', { name: '标为已读' }));
 
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
       { action: 'dismiss_delivery', clearUnreadTaskIds: [newer.id] },
@@ -882,6 +1098,8 @@ describe('Wick dynamic island shell', () => {
     expect(screen.getByTestId('island-shell').className).toContain('has-ears');
 
     const safeZone = screen.getByTestId('island-notch-safe-zone');
+    expect(screen.getByLabelText('后台任务实况')).not.toHaveTextContent('点击查看任务');
+    expect(screen.getByRole('button', { name: '1 项后台任务' })).toHaveTextContent('读取页面');
     expect(safeZone.style.width).toBe('var(--island-notch-width)');
     expect(safeZone.style.pointerEvents).toBe('none');
     expect(safeZone).toBeEmptyDOMElement();
@@ -889,8 +1107,11 @@ describe('Wick dynamic island shell', () => {
 
     for (const surface of ['hover_peek', 'input', 'approval', 'delivery', 'drop_zone'] as const) {
       await emitCompanionState(fake, { surface });
+      expect(screen.getByTestId('island-shell')).toHaveClass('has-ears');
       expect(screen.getByTestId('island-shell').style.paddingTop).toBe('max(8px, var(--island-safe-top))');
     }
+    await emitCompanionState(fake, { surface: 'idle' });
+    expect(screen.queryAllByTestId('island-ear')).toHaveLength(0);
   });
 
   test('pill form uses a compact idle capsule, hides the notch spacer, and keeps wings side by side', async () => {
@@ -942,6 +1163,8 @@ describe('Wick dynamic island shell', () => {
     fireEvent.pointerMove(screen.getByRole('button', { name: 'Wick 灵动岛' }));
     await waitFor(() => expect(screen.getByTestId('companion-root')).toHaveAttribute('data-surface', 'hover_peek'), { timeout: 600 });
 
+    expect(screen.getByRole('button', { name: '文字输入' })).toHaveTextContent('问问 Wick…');
+    expect(screen.getByRole('button', { name: '打开工作台' })).toHaveAttribute('title', '打开工作台');
     await userEvent.click(screen.getByRole('button', { name: '文字输入' }));
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
     await emitCompanionState(fake, { surface: 'hover_peek' });
@@ -973,6 +1196,29 @@ describe('Wick dynamic island shell', () => {
     ]);
     expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{ action: 'open_drawer', tab: 'chat', focus: true }]);
     await waitFor(() => expect(useAppStore.getState().screenContexts.companion?.stagedImages).toHaveLength(2));
+  });
+
+  test('附件工具收起时拖入的文件全部被拒绝，原因仍可见且可关闭', async () => {
+    const fake = new FakeWickBridge();
+    configured(fake);
+    fake.companionState.surface = 'input';
+    fake.companionState.drawerOpen = true;
+    fake.blockedFileContextPaths.add('/tmp/.env');
+    await mount(fake);
+    const input = screen.getByTestId('companion-command-input');
+    fireEvent.drop(input, { dataTransfer: fileTransfer([localFile('credentials', 'text/plain', '/tmp/.env')]) });
+    await waitFor(() => expect(fake.recordCalls('stageFileContext')).toHaveLength(1));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/未附带.*安全边界/);
+    const send = screen.getByRole('button', { name: '发送' });
+    expect(send).toBeVisible();
+    expect(send).toBeDisabled();
+    await userEvent.click(send);
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: '选择模型' })).toBeNull();
+    expect(screen.getByRole('button', { name: '添加文件' })).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: '关闭文件提示' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(fake.stagedFileContexts.size).toBe(0);
   });
 
   test('non-image and mixed drops keep images and attach local files as read-only Context', async () => {
@@ -1053,6 +1299,7 @@ describe('Wick dynamic island shell', () => {
     });
     expect(screen.getByLabelText('桌面操控')).toHaveTextContent('Keynote');
     expect(screen.getByLabelText('桌面操控')).toHaveTextContent('点击「导出」');
+    expect(screen.getByText('点击「导出」')).toHaveAttribute('title', '点击「导出」');
     expect(screen.getByRole('button', { name: '急停 ⌥Esc' })).toBeInTheDocument();
     expect(screen.getByTestId('island-notch-safe-zone')).toBeEmptyDOMElement();
 
@@ -1113,6 +1360,128 @@ describe('Wick dynamic island shell', () => {
     });
     expect(fake.companionState.previewTaskId).toBeNull();
     expect(screen.queryByTestId('island-quicklook')).not.toBeInTheDocument();
-    expect(screen.getByLabelText('工作任务')).toBeInTheDocument();
+    expect(screen.getByTestId('island-current-task')).toHaveTextContent('需要方案确认');
   });
+});
+
+test('M3 从登录问题切到周报再回来，保留半句决定且只交给原请求', async () => {
+  const fake = new FakeWickBridge();
+  const sessionId = crypto.randomUUID();
+  const requestId = crypto.randomUUID();
+  const login = fake.seedTask({ title: '登录修复', status: 'waiting', pending: [{
+    sessionId, agentName: 'Wick', plan: null,
+    request: { kind: 'input', requestId, prompt: '超时后怎么办？', options: [] },
+  }] });
+  const report = fake.seedTask({ title: '本周周报', status: 'succeeded' });
+  fake.companionState.unreadTaskIds = [report.id];
+  fake.refreshIslandSurface();
+  await mount(fake);
+  await userEvent.type(screen.getByLabelText('快速回复'), '先保留');
+  await userEvent.click(screen.getByRole('button', { name: /查看结果.*本周周报/ }));
+  expect(await screen.findByTestId('island-delivery-card')).toHaveTextContent('本周周报');
+  expect(fake.recordCalls('respondToTaskRequest')).toHaveLength(0);
+  expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
+  await userEvent.click(screen.getByRole('button', { name: /处理待办.*登录修复/ }));
+  const entry = await screen.findByLabelText('快速回复');
+  expect(entry).toHaveValue('先保留');
+  await userEvent.type(entry, '原接口');
+  fireEvent.submit(entry.closest('form')!);
+  await waitFor(() => expect(fake.recordCalls('respondToTaskRequest')[0]?.[0]).toMatchObject({
+    taskId: login.id, sessionId, requestId, answer: { text: '先保留原接口' },
+  }));
+});
+
+test('M3 三项以上简报能直接选问题，草稿不会随抽屉卸载或送到另一个任务', async () => {
+  const fake = new FakeWickBridge();
+  for (const title of ['客户端', '监控', '登录']) {
+    fake.seedTask({ title, status: 'waiting', pending: [{
+      sessionId: crypto.randomUUID(), agentName: 'Wick', plan: null,
+      request: { kind: 'input', requestId: crypto.randomUUID(), prompt: title + '问题', options: [] },
+    }] });
+  }
+  fake.refreshIslandSurface();
+  const first = fake.companionState.projection.groupedQueue.approvals[0]!;
+  const second = fake.companionState.projection.groupedQueue.approvals[1]!;
+  await mount(fake);
+  await userEvent.type(screen.getByLabelText('快速回复'), '甲');
+  await userEvent.click(screen.getByRole('button', { name: /工作简报/ }));
+  await userEvent.click(await screen.findByRole('button', { name: '处理待办 · ' + second.title }));
+  expect(await screen.findByLabelText('快速回复')).toHaveValue('');
+  await userEvent.type(screen.getByLabelText('快速回复'), '乙');
+  await userEvent.click(screen.getByRole('button', { name: /工作简报/ }));
+  await userEvent.click(await screen.findByRole('button', { name: '处理待办 · ' + first.title }));
+  expect(await screen.findByLabelText('快速回复')).toHaveValue('甲');
+  expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
+  expect(fake.recordCalls('respondToTaskRequest')).toHaveLength(0);
+});
+
+test('切换下一条待办同步宿主焦点与底部另一个入口，从另一条回来仍保留草稿', async () => {
+  const fake = new FakeWickBridge();
+  for (const title of ['客户端', '登录']) {
+    fake.seedTask({ title, status: 'waiting', pending: [{
+      sessionId: crypto.randomUUID(), agentName: 'Wick', plan: null,
+      request: { kind: 'input', requestId: crypto.randomUUID(), prompt: title + '问题', options: [] },
+    }] });
+  }
+  fake.refreshIslandSurface();
+  const [first, second] = fake.companionState.projection.groupedQueue.approvals;
+  await mount(fake);
+  await userEvent.type(screen.getByLabelText('快速回复'), '未提交');
+  await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
+  expect(fake.companionState.projection.focusCard).toEqual(second);
+  expect(screen.getByLabelText('快速回复')).toHaveValue('');
+  await userEvent.click(screen.getByRole('button', { name: '处理待办 · ' + first!.title }));
+  expect(fake.companionState.projection.focusCard).toEqual(first);
+  expect(await screen.findByLabelText('快速回复')).toHaveValue('未提交');
+  expect(fake.recordCalls('respondToTaskRequest')).toHaveLength(0);
+});
+
+test('已有任务草稿上收到资料引用，回到主对话且保留原任务草稿', async () => {
+  const fake = new FakeWickBridge();
+  fake.companionState.surface = 'input';
+  fake.companionState.drawerOpen = true;
+  configured(fake);
+  fake.seedTask({ title: '已有工作' });
+  await mount(fake);
+  const chooseTask = async () => {
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(await screen.findByRole('option', { name: '追问：已有工作' }));
+  };
+  await chooseTask();
+  await userEvent.type(screen.getByTestId('companion-command-input'), '独立草稿');
+  await act(async () => {
+    await fake.setCompanionSurface({ action: 'open_drawer', tab: 'chat', taskId: null, focus: true });
+    fake.emitCompanionEvent({ kind: 'material-quote', title: '本周周报', text: '只给主对话' });
+  });
+  expect((screen.getByTestId('companion-command-input') as HTMLTextAreaElement).value).toContain('只给主对话');
+  await chooseTask();
+  expect(screen.getByTestId('companion-command-input')).toHaveValue('独立草稿');
+  expect(fake.recordCalls('createTask')).toHaveLength(0);
+});
+
+test('资料按来源搜索打开，选区引用只进入主对话草稿，不自动交办', async () => {
+  const fake = new FakeWickBridge();
+  fake.companionState.surface = 'input';
+  fake.companionState.drawerOpen = true;
+  configured(fake);
+  const source = { kind: 'message' as const, taskId: crypto.randomUUID(), messageId: crypto.randomUUID() };
+  vi.spyOn(fake, 'listMaterials').mockImplementation(async input => input.query === '周报' ? [{
+    source, title: '本周周报', origin: 'Wick · 草稿', preview: '移动端待验证', updatedAt: at, kept: true, open: false,
+  }] : []);
+  await mount(fake);
+  await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+  await userEvent.click(await screen.findByRole('option', { name: '资料' }));
+  expect(screen.queryByTestId('companion-command-input')).not.toBeInTheDocument();
+  await userEvent.type(await screen.findByRole('searchbox', { name: '搜索资料' }), '周报');
+  await userEvent.click(await screen.findByRole('button', { name: /本周周报/ }));
+  expect(fake.recordCalls('openMaterial')).toEqual([[source]]);
+  await act(async () => {
+    await fake.setCompanionSurface({ action: 'open_drawer', tab: 'chat', taskId: null, focus: true });
+    fake.emitCompanionEvent({ kind: 'material-quote', title: '本周周报', text: '移动端待验证' });
+  });
+  const input = await screen.findByTestId('companion-command-input') as HTMLTextAreaElement;
+  expect(input.value).toContain('本周周报');
+  expect(input.value).toContain('移动端待验证');
+  expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+  expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
 });

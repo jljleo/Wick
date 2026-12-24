@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
-import { Check, Copy, Expand, Send, X } from 'reicon-react';
+import { Check, Copy, Layout, Send, X } from 'reicon-react';
 import { useCopyFeedback } from '../hooks/use-copy-feedback.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { needsBrowserOutcomeReview, useAppStore } from '../store/app-store.ts';
+import { MaterialButton } from './MaterialButton.tsx';
 import { SafeMarkdown } from './SafeMarkdown.tsx';
+import { VoiceInputButton } from './VoiceInputButton.tsx';
+import { acceptReplyTab, FollowUpSuggestions, latestAnswer, splitSuggestions } from './TaskReply.tsx';
+import { formatRelativeTime } from '../lib/format-time.ts';
 import { getTaskStatusMeta } from './ai-elements/task-status.ts';
 import { Badge } from './ui/badge.tsx';
 import { Button } from './ui/button.tsx';
@@ -17,6 +21,7 @@ export interface QuickLookViewProps {
   onOpenInWorkbench?: (taskId: string) => void;
   onDraftDirtyChange?: (dirty: boolean) => void;
   showCloseButton?: boolean;
+  showVoiceInput?: boolean;
 }
 
 export function QuickLookView({
@@ -25,12 +30,14 @@ export function QuickLookView({
   onOpenInWorkbench,
   onDraftDirtyChange,
   showCloseButton = true,
+  showVoiceInput = false,
 }: QuickLookViewProps): JSX.Element {
   const task = useAppStore(state => state.workspace?.tasks.find(item => item.id === taskId));
   const detail = useAppStore(state => state.taskDetails[taskId]);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const [draft, setDraft] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { copied, copy: copySummary, reset: resetCopy } = useCopyFeedback();
@@ -56,8 +63,8 @@ export function QuickLookView({
     };
   }, [taskId, refreshTask]);
 
-  const promptQuestion = detail?.messages.findLast(message => message.role === 'user')?.text;
-  const reply = detail?.messages.findLast(message => message.role === 'assistant')?.text ?? task?.action ?? '';
+  const promptQuestion = task?.latestRun?.text ?? detail?.messages.findLast(message => message.role === 'user')?.text;
+  const answer = latestAnswer(task, detail);
   const statusMeta = task ? getTaskStatusMeta(task) : null;
   const reviewNeeded = Boolean(task && needsBrowserOutcomeReview(task));
   const pendingCount = task?.pending.length ?? 0;
@@ -73,6 +80,9 @@ export function QuickLookView({
             ? '任务正在执行中，请等待本轮完成。'
             : '';
   const blocked = Boolean(blockedReason);
+  const report = answer && task?.status === 'succeeded' && !blocked ? splitSuggestions(answer.text) : null;
+  const candidate = !draft && !busy ? report?.suggestions[0] : undefined;
+  const reply = report?.body ?? answer?.text ?? task?.action ?? '';
 
   // 暂停中的任务只接受 4,000 字干预，运行中的追问上限 20,000 字。
   const limit = task?.status === 'paused' ? 4000 : 20000;
@@ -81,6 +91,10 @@ export function QuickLookView({
     setDraft(value);
     requestId.current = null;
     onDraftDirtyChange?.(Boolean(value));
+  };
+  const choose = (text: string) => {
+    updateDraft(text);
+    inputRef.current?.focus();
   };
 
   const send = async () => {
@@ -110,6 +124,7 @@ export function QuickLookView({
   return (
     <section
       className="quick-look flex h-full min-h-0 flex-col bg-[var(--bg-card)] text-[var(--text-primary)]"
+      data-reading={reply.length > 100 || Boolean(report?.suggestions.length) || undefined}
       aria-label="任务预览"
     >
       <header className="quick-look-header flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 px-5 py-3">
@@ -118,6 +133,7 @@ export function QuickLookView({
             {task?.title ?? '任务不可用'}
           </h2>
           {statusMeta && <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>}
+          {answer && <time className="quick-look-time shrink-0 text-xs text-[var(--text-muted)]" dateTime={answer.at}>{formatRelativeTime(answer.at)}</time>}
         </div>
         <div className="quick-look-actions flex shrink-0 items-center gap-1.5">
           <Button
@@ -132,11 +148,11 @@ export function QuickLookView({
             }
           >
             {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-            <span>{copied ? '已复制' : '复制摘要'}</span>
+            <span>{copied ? '已复制' : '复制回答'}</span>
           </Button>
           {onOpenInWorkbench && (
             <Button type="button" variant="secondary" size="sm" onClick={() => onOpenInWorkbench(taskId)}>
-              <Expand size={13} aria-hidden="true" />
+              <Layout size={13} aria-hidden="true" />
               <span>在工作台展开</span>
             </Button>
           )}
@@ -150,12 +166,17 @@ export function QuickLookView({
 
       {(promptQuestion || task?.error || blockedReason) && (
         <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-5 py-2.5 text-[12px]">
-          {promptQuestion && (
+          {promptQuestion && (promptQuestion.length > 64 || promptQuestion.includes('\n') ? (
+            <details key={task?.latestRun?.id ?? taskId} className="text-[var(--text-secondary)]">
+              <summary className="cursor-pointer font-medium">原始指令</summary>
+              <p className="mt-1 mb-0 max-h-[18vh] overflow-y-auto break-words whitespace-pre-wrap select-text">{promptQuestion}</p>
+            </details>
+          ) : (
             <div className="flex items-start gap-2">
               <strong className="shrink-0 font-medium text-[var(--text-muted)]">指令</strong>
-              <p className="m-0 min-w-0 line-clamp-2 break-words text-[var(--text-secondary)]">{promptQuestion}</p>
+              <p className="m-0 min-w-0 break-words text-[var(--text-secondary)]">{promptQuestion}</p>
             </div>
-          )}
+          ))}
           {task?.error && (
             <div className="flex items-start gap-2 text-[var(--status-red)]">
               <strong className="shrink-0 font-medium">错误</strong>
@@ -175,14 +196,17 @@ export function QuickLookView({
         </div>
       )}
 
-      <div className="quick-look-body min-h-0 flex-1 overflow-y-auto px-5 pt-3.5 pb-6">
+      <div key={taskId} className="quick-look-body min-h-0 flex-1 overflow-y-auto px-5 pt-3.5 pb-6">
         {reply ? (
           <SafeMarkdown content={reply} />
         ) : (
           <p className="m-0 text-[14px] text-[var(--text-secondary)]">暂时没有可预览的内容。</p>
         )}
+        {answer?.text && <MaterialButton source={{ kind: 'message', taskId, messageId: answer.id }} />}
         {detail && <ArtifactGallery detail={detail} />}
       </div>
+
+      {candidate && report && <FollowUpSuggestions items={report.suggestions} onChoose={choose} />}
 
       {error && (
         <p role="alert" className="mx-5 mb-2 rounded-lg bg-[var(--danger-soft)] px-3 py-1.5 text-[12px] text-[var(--status-red)]">
@@ -197,13 +221,19 @@ export function QuickLookView({
           void send();
         }}
       >
+        {showVoiceInput && (
+          <VoiceInputButton target={{ kind: 'task', taskId }} disabled={busy || blocked || Boolean(draft)} className="max-w-[36%] shrink-0" />
+        )}
         <Input
+          ref={inputRef}
           aria-label="继续微调"
-          placeholder="继续微调…"
+          aria-keyshortcuts={candidate ? 'Tab' : undefined}
+          placeholder="继续追问…"
           value={draft}
           maxLength={limit}
           disabled={busy || blocked}
           onChange={event => updateDraft(event.target.value)}
+          onKeyDown={event => acceptReplyTab(event, candidate, choose)}
           className="h-9 flex-1"
         />
         <Button variant="primary" size="md" type="submit" disabled={busy || blocked || !draft.trim()} className="h-9 px-3.5">

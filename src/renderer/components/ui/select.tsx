@@ -9,7 +9,9 @@ export const Select = SelectPrimitive.Root;
 export const SelectValue = SelectPrimitive.Value;
 export const SelectIcon = SelectPrimitive.Icon;
 export const SelectPortal = SelectPrimitive.Portal;
-export const SelectViewport = SelectPrimitive.Viewport;
+export function SelectViewport(props: ComponentProps<typeof SelectPrimitive.Viewport>) {
+  return <SelectPrimitive.Viewport {...props} nonce={window.wick?.cspNonce} />;
+}
 export const SelectItemText = SelectPrimitive.ItemText;
 export const SelectItemIndicator = SelectPrimitive.ItemIndicator;
 
@@ -24,7 +26,7 @@ export function SelectTrigger({
         unstyled
           ? className
           : cn(
-              'inline-flex h-8 min-w-[136px] items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-[14px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:cursor-not-allowed disabled:opacity-50',
+              'inline-flex h-8 min-w-[136px] items-center justify-between gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 text-[14px] text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50',
               className,
             )
       }

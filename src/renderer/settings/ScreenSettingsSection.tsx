@@ -5,8 +5,9 @@ import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { Alert } from '../components/ui/alert.tsx';
+import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
+import { SettingRow, SettingSection, SettingsPageHeader } from '../components/ui/setting-row.tsx';
 import { Switch } from '../components/ui/switch.tsx';
 
 const permissionLabels: Record<ScreenPermissionStatus, string> = {
@@ -101,14 +102,18 @@ export function ScreenSettingsSection() {
 
   return (
     <section className="settings-section">
-      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">看屏与桌面操控</h1>
+      <SettingsPageHeader
+        title="看屏与桌面操控"
+        description="控制 Wick 何时读取屏幕，以及专属对话是否可以操控桌面。后台任务始终没有桌面操控权限。"
+        aside={<Badge variant={loading ? 'idle' : permission === 'granted' ? 'done' : 'wait'}>{loading ? '正在读取状态' : permission === 'granted' ? '屏幕录制已授权' : '需要系统授权'}</Badge>}
+      />
       {error && <Alert as="p">{error}</Alert>}
 
-      <SettingSection title="自动看屏">
+      <SettingSection title="自动看屏" className="space-y-2">
         <SettingRow
           as="label"
           label="发送时自动附带画面"
-          description="从灵动岛发送或结束全局语音时，优先截取前台窗口，无法获取时可能截取光标所在的整块屏幕。画面可发送给当前模型，本地不保存。工作台发送或已附图片时不自动截图。"
+          description="从灵动岛发送或结束全局语音时，可将前台窗口画面发给当前模型。无法确认原窗口时跳过截图。工作台发送或已附图片时不自动截图。Wick 不保存自动截图，交办给 Codex 时，Codex 可能在原会话中保存收到的画面。"
         >
           <Switch
             ariaLabel="发送时自动附带画面"
@@ -119,11 +124,11 @@ export function ScreenSettingsSection() {
         </SettingRow>
       </SettingSection>
 
-      <SettingSection title="手动看屏">
+      <SettingSection title="手动看屏" className="space-y-2">
         <SettingRow
           as="label"
           label="仅当轮内存发送、不落盘保存"
-          description="开启后不保存截图文件；关闭时截图随任务受管保存，并在删除任务时一并清理。"
+          description="开启后 Wick 不保存截图文件。关闭时截图随任务保存和清理。此设置仅控制 Wick 本地存储。"
         >
           <Switch
             ariaLabel="仅当轮内存发送、不落盘保存"
@@ -134,7 +139,7 @@ export function ScreenSettingsSection() {
         </SettingRow>
       </SettingSection>
 
-      <SettingSection title="桌面操控">
+      <SettingSection title="桌面操控" className="space-y-2">
         <SettingRow
           as="label"
           label="允许专属对话操控桌面"

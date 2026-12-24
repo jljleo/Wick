@@ -69,6 +69,25 @@ test('外部回执区分本轮与排队，终端受阻可复制，停止跟进�
     rerender(<ExternalReceiptCard session={session} receipt={{ deliveryMode: 'queued_next_turn', receiptState: 'queued' }} />);
     expect(screen.getByText('已排入下一轮，当前执行仍可能继续')).toBeVisible();
     expect(screen.queryByRole('button', { name:'打开原会话' })).toBeNull();
+    rerender(<ExternalReceiptCard session={session} receipt={{ deliveryMode:'started',receiptState:'completed' }} />);
+    expect(screen.getByRole('status')).toHaveTextContent('这次交办已结束');
+    expect(screen.getByRole('status')).not.toHaveTextContent('执行中');
+    expect(screen.getByText('会话执行中')).toBeVisible();
+    const checking = { deliveryMode: 'started' as const, receiptState: 'completed' as const, verification: {
+      requirements: [], reportedItems: ['自动通过'], verifiedItems: [], unverifiedGaps: [], needsUserDecision: [],
+      pendingNextTurnSupplements: [], pendingFollowup: true as const, followupId: crypto.randomUUID(),
+      read: false, wickTokens: 0 as const, externalTokens: null,
+    } };
+    rerender(<ExternalReceiptCard session={{ ...session, lastKnownStatus: 'completed' }} receipt={checking} />);
+    expect(screen.getByRole('status')).toHaveTextContent('正在核对证据');
+    expect(screen.queryByText('自动通过')).toBeNull();
+    rerender(<ExternalReceiptCard session={{ ...session, lastKnownStatus: 'completed', followState: 'stopped' }} receipt={checking} />);
+    expect(screen.getByText('已停止跟进')).toBeVisible();
+    expect(screen.getByRole('status')).toHaveTextContent('这次交办已结束');
+    expect(screen.queryByText('正在核对证据')).toBeNull();
+    rerender(<ExternalReceiptCard session={session} receipt={checking} />);
+    expect(screen.getByText('会话执行中')).toBeVisible();
+    expect(screen.queryByText('正在核对证据')).toBeNull();
     rerender(<ExternalReceiptCard session={{...session,lastKnownStatus:'completed',canOpenNative:true}} receipt={{ deliveryMode:'started',receiptState:'completed' }} />);
     vi.mocked(fake.externalSessionsOpenNative).mockResolvedValueOnce({ target: 'desktop' });
     fireEvent.click(screen.getByRole('button', { name: '打开原会话' }));
@@ -120,4 +139,53 @@ test('现场可用时确认原样重投，现场失效后需重新确认文字�
     expect(retry).toHaveBeenCalledWith({ externalSessionId: 's', dispatchId: 'd', receiptState: 'failed', withContext: true });
     expect(await screen.findByText(/重投已受理/)).toBeVisible();
   } finally { uninstall(); }
+});
+
+test('已读回执只显示可核对的结论与风险，报告、原话、项目和命令按需查看', async () => {
+  const raw = '请在 /projects/shop 执行 npm test';
+  const session = { externalSessionId: 's', title: raw, projectPath: '/projects/shop', followState: 'following', lastKnownStatus: 'completed' } as const;
+  render(<ExternalReceiptCard session={session} receipt={{
+    userRawText: raw, deliveryMode: 'started', receiptState: 'completed',
+    verification: {
+      requirements: [raw], reportedItems: ['## 结论\n**登录已修复**。\n\n`npm test` 已通过。'],
+      verifiedItems: ['测试通过（协议）· npm test · 退出码 0', '文件变更（协议）· /projects/shop/Login.tsx',
+        '命令记录（协议）· npm run lint · 退出码 1', 'git diff 变更文件 · src/Login.tsx'],
+      unverifiedGaps: ['移动端验证记录', '原始要求是否达成'], needsUserDecision: ['是否需要进一步验证'],
+      pendingNextTurnSupplements: ['请在 /projects/shop 运行 npm test'], read: true,
+      followupId: null, wickTokens: 0, externalTokens: null,
+    },
+  }} />);
+  for (const line of screen.queryAllByText(/npm |projects|Login.tsx|git diff|协议|\*\*|##|退出码/)) expect(line).not.toBeVisible();
+  for (const line of [/测试通过$/, /有步骤执行失败/, /未核实.*移动端/, /下一轮/, /登录已修复.*自报/]) {
+    expect(screen.getByText(line)).toBeVisible();
+  }
+  expect(screen.queryByText(/命令失败|是否需要进一步验证/)).toBeNull();
+  fireEvent.click(screen.getByText('交办详情'));
+  expect(screen.getByText(raw)).toBeVisible();
+  expect(screen.getByText('/projects/shop')).toBeVisible();
+  fireEvent.click(screen.getByText('完整报告'));
+  expect(await screen.findByText('登录已修复', { selector: 'strong' })).toBeVisible();
+  expect(screen.getByText(/文件变更.*Login.tsx/)).toBeVisible();
+  expect(screen.getByText(/原始要求是否达成/)).toBeVisible();
+  expect(screen.getByText('待决定')).toBeVisible();
+  expect(screen.getByText(/是否需要进一步验证/)).toBeVisible();
+  fireEvent.click(screen.getByText(/命令记录.*2 条/));
+  expect(screen.getByText(/npm test · 退出码 0/)).toBeVisible();
+  expect(screen.getByText(/npm run lint · 退出码 1/)).toBeVisible();
+});
+
+test('同轮最后一条补充沿用该轮核验状态，不重复展示交办原话', () => {
+  const session = { externalSessionId: 's', title: '修复登录按钮', followState: 'following', lastKnownStatus: 'completed' } as const;
+  render(<ExternalReceiptCard session={session}
+    receipt={{ userRawText: session.title, deliveryMode: 'appended_current_turn', externalTurnId: 'turn', receiptState: 'completed' }}
+    history={[{
+      externalSessionId: 's', dispatchId: 'owner', homeRunId: 'run', kind: 'initial', createdAt: '2026-01-01',
+      userRawText: '查一下登录', deliveryMode: 'started', receiptState: 'completed', externalTurnId: 'turn',
+      verification: { requirements: [], reportedItems: ['自动通过'], verifiedItems: [], unverifiedGaps: [],
+        pendingNextTurnSupplements: [], needsUserDecision: [], pendingFollowup: true, followupId: crypto.randomUUID(),
+        read: false, wickTokens: 0, externalTokens: null },
+    }]} />);
+  expect(screen.getByRole('status')).toHaveTextContent('正在核对证据');
+  expect(screen.getByText('修复登录按钮')).not.toBeVisible();
+  expect(screen.queryByText(/自动通过/)).toBeNull();
 });

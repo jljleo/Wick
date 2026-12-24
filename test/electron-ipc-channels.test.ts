@@ -14,6 +14,7 @@ import type { WickApi } from '../src/electron/contract.ts';
 const API_METHODS = [
   'getWorkspace', 'getHome', 'sendHomeMessage', 'reassignContinuedTask', 'getTask', 'createTask', 'renameTask', 'archiveTask', 'sendTaskMessage',
   'getTaskSubmission', 'reviewBrowserOutcome', 'pauseTask', 'cancelTask', 'exitTask', 'deleteTask',
+  'openMaterial', 'listMaterials', 'materialPanel',
   'interveneTask', 'respondToTaskRequest', 'respondToTaskPlan', 'respondToTaskApproval', 'getTaskScreenshot', 'getUsage',
   'reportRendererEvent', 'getAgentState', 'selectModel', 'selectTaskModel', 'refreshProviders', 'connectProvider',
   'replyProviderAuth', 'cancelProviderAuth', 'dismissProviderAuth', 'disconnectProvider', 'openProviderAuth',
@@ -25,6 +26,7 @@ const API_METHODS = [
   'ackCompanionDelivery', 'setCompanionFocusTask', 'collapseCompanionOffer',
   'setAppPreferences', 'openMainWindow', 'acknowledgeCompanionHandoff', 'openExternalUrl',
   'getScreenSettings', 'setScreenSettings', 'getScreenPermission', 'openScreenPermissionSettings',
+  'relaunchApp',
   'listScreenWindows', 'captureScreen', 'stageImageAttachment', 'adoptStagedImages', 'discardStagedImage',
   'stageFileContext', 'adoptFileContext', 'discardFileContext', 'pickLocalFiles',
   'getLocalCapabilitiesState', 'addFolderGrant', 'revokeFolderGrant', 'restoreFileBackup', 'revealLocalPath', 'setCommandsEnabled',
@@ -42,10 +44,10 @@ const API_METHODS = [
 ] as const satisfies ReadonlyArray<Exclude<keyof WickApi, 'onCompanionEvent' | 'onVoiceState' | 'onVoiceTranscriptDraft' | 'onProactivityChanged' | 'getPathForFile'>>;
 
 test('IPC_MANIFEST 与 WickApi 精确双射，channel 全局唯一且不含危险动作', () => {
-  assert.equal(API_METHODS.length, 122);
+  assert.equal(API_METHODS.length, 126);
   assert.deepEqual(new Set(API_METHODS), new Set(Object.keys(IPC_MANIFEST)), '方法集合不得遗漏或多余');
   const channels = Object.values(IPC_MANIFEST).map(entry => entry.channel);
-  assert.equal(channels.length, 122);
+  assert.equal(channels.length, 126);
   assert.equal(new Set(channels).size, channels.length, '不同动作不得共享同一 channel');
   assert.deepEqual(IPC_EVENTS, {
     companionEvent: 'window:companion-event',

@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Archive, ArrowLeft, ChevronDown, Expand, More, Stop, Trash } from 'reicon-react';
 import type { TaskSummary } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { useAppStore } from '../store/app-store.ts';
 import { Message } from '../components/ai-elements/message.tsx';
+import { useDraftImageContext } from '../components/ImageContextBar.tsx';
+import { latestAnswer, splitSuggestions } from '../components/TaskReply.tsx';
 import { getTaskStatusMeta } from '../components/ai-elements/task-status.ts';
 import {
   AlertDialog,
@@ -53,7 +55,11 @@ export function TaskDetail({
   const [deleting, setDeleting] = useState(false);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const reduceMotion = useAppStore(state => state.companionState?.reduceMotion);
   const pinnedBottomRef = useRef(true);
+  const scope = `task:${task.id}` as const;
+  const fileCount = useAppStore(state => state.fileContexts[scope]?.items.length);
+  const hasDraftAttachments = Boolean(useDraftImageContext(scope)?.stagedImages.length || fileCount);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const browserTree = useAppStore(state => state.browserTree);
   const pairingPattern = /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对|login_required|anti_bot|dynamic_spa_empty|需要登录|人机验证/;
@@ -79,12 +85,25 @@ export function TaskDetail({
   }, [task.id, refreshTask]);
 
   const messageCount = detail?.messages.length ?? 0;
+  const answer = task.status === 'succeeded' && !task.archivedAt && !task.pending.length
+    ? latestAnswer(task, detail) : undefined;
+  const report = answer && splitSuggestions(answer.text);
   const eventCount = detail?.events.length ?? 0;
-  useEffect(() => {
+  const lastMessage = detail?.messages.at(-1);
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (hasDraftAttachments && el && pinnedBottomRef.current) el.scrollTo?.({ top: el.scrollHeight });
+  }, [hasDraftAttachments]);
+  useLayoutEffect(() => {
+    if (lastMessage?.role === 'user') pinnedBottomRef.current = true;
+  }, [lastMessage?.id, lastMessage?.role]);
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el || !pinnedBottomRef.current) return;
-    el.scrollTo?.({ top: el.scrollHeight });
-  }, [task.id, messageCount, eventCount]);
+    const latest = answer && el.querySelector<HTMLElement>('.message-stream > .message-assistant:last-child');
+    el.scrollTo?.({ top: latest && latest.offsetHeight > el.clientHeight
+      ? Math.max(0, latest.offsetTop - 16) : el.scrollHeight });
+  }, [task.id, messageCount, eventCount, answer?.id, lastMessage?.id]);
 
   const rename = async () => {
     if (renaming.current || composing.current) return;
@@ -139,29 +158,45 @@ export function TaskDetail({
   const eventRunIdSet = new Set(eventRunIds);
   const placedRunIds = new Set(detail?.messages.flatMap(message => message.role !== 'user' && message.runId ? [message.runId] : []) ?? []);
   const fallbackRunIds = eventRunIds.filter(id => !placedRunIds.has(id) && id !== activeRunId);
-  const hasLegacyEvents = detail?.events.some(event => event.runId === null && event.text.trim()) ?? false;
   const activeRunHasInstruction = detail?.messages.some(message => message.role === 'user' && message.runId === activeRunId) ?? false;
   const updateScrollPin = () => {
     const el = contentRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    pinnedBottomRef.current = nearBottom;
-    setShowScrollBottom(!nearBottom);
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedBottomRef.current = gap <= 1;
+    setShowScrollBottom(gap >= 64);
   };
 
   return (
     <div className="task-detail flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-app)]">
-      <div className="group/header relative z-10 shrink-0 border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-6 pt-3 pb-3">
+      <div className="group/header relative z-10 shrink-0 border-b border-[var(--border-subtle)]/75 bg-[var(--bg-app)] px-6 py-2">
         <div className="mx-auto w-full max-w-[768px]">
-        <div className="mb-2">
+        <div className="flex items-center gap-3">
           <Button type="button" variant="ghost" size="xs" className="task-return -ml-2" onClick={() => onSelectTask(null)}>
             <ArrowLeft size={13} aria-hidden="true" />
             <span>返回专属对话</span>
           </Button>
+          <div className="task-meta mr-auto flex min-w-0 items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+            <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+            {participant?.model.model && (
+              <span className="truncate rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-secondary)]">
+                {participant.model.model}
+              </span>
+            )}
+          </div>
+          {showScrollBottom && (
+            <Button type="button" variant="ghost" size="xs" onClick={() => {
+              const el = contentRef.current;
+              el?.scrollTo?.({ top: el.scrollHeight, behavior: reduceMotion ? 'instant' : 'smooth' });
+            }}>
+              <ChevronDown size={12} aria-hidden="true" />
+              <span>回到底部</span>
+            </Button>
+          )}
         </div>
 
-        <header className="task-header flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-1.5">
+        <header className="task-header flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
             <form
               onSubmit={event => {
                 event.preventDefault();
@@ -194,17 +229,9 @@ export function TaskDetail({
                     event.currentTarget.blur();
                   }
                 }}
-                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[20px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--accent-solid)] focus:bg-[var(--bg-app)] focus:outline-none"
+                className="-ml-2 w-[min(100%,520px)] rounded-lg border border-transparent bg-transparent px-2 py-1 text-[20px] font-semibold tracking-tight text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-elevated)]/45 focus:border-[var(--focus-ring)] focus:bg-[var(--bg-app)] focus:outline-none"
               />
             </form>
-            <div className="task-meta flex flex-wrap items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-              <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
-              {participant?.model.model && (
-                <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[12px] text-[var(--text-secondary)]">
-                  {participant.model.model}
-                </span>
-              )}
-            </div>
           </div>
 
           <div className="task-actions flex shrink-0 items-center gap-1">
@@ -283,9 +310,9 @@ export function TaskDetail({
                 moreButtonRef.current?.focus();
               }}>
                 <AlertDialogHeader>
-                  <AlertDialogTitle>删除任务？</AlertDialogTitle>
+                  <AlertDialogTitle className="wrap-anywhere">确认删除任务「{task.title}」？</AlertDialogTitle>
                   <AlertDialogDescription>
-                    任务及其对话将被删除，历史用量记录会保留。
+                    对话、执行记录、受管产物和覆写备份将被永久删除。历史用量记录会保留。
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -330,9 +357,9 @@ export function TaskDetail({
       <div
         ref={contentRef}
         onScroll={updateScrollPin}
-        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-6"
+        className="task-content relative min-h-0 flex-1 overflow-y-auto px-6 pt-3 pb-2"
       >
-        <div className="mx-auto flex w-full max-w-[768px] flex-col gap-4 pb-2">
+        <div className="mx-auto flex w-full max-w-[768px] flex-col gap-4">
           {!detail ? (
             <div role="status" aria-busy="true" data-testid="task-loading" className="space-y-3 py-4">
               <span className="sr-only">正在加载任务…</span>
@@ -344,29 +371,31 @@ export function TaskDetail({
             </div>
           ) : (
             <>
-              <div className="message-stream flex flex-col gap-5" aria-label="对话">
+              <div className="message-stream flex flex-col gap-4" aria-label="对话">
                 {detail.messages.map(message => (
                   <Fragment key={message.id}>
                     {message.role !== 'user' && message.runId && eventRunIdSet.has(message.runId) && (
                       <ExecutionTimeline detail={detail} runId={message.runId} onToggle={updateScrollPin} />
                     )}
                     <Message
+                      conversation={message.role === 'user'}
                       role={message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'system'}
-                      content={message.text}
+                      label={message.role === 'assistant' ? '任务回复' : undefined}
+                      content={message === answer && report ? report.body : message.text}
                     />
                     {message.role === 'user' && message.runId === activeRunId && !placedRunIds.has(activeRunId) && (
                       <ExecutionTimeline detail={detail} runId={activeRunId} onToggle={updateScrollPin} />
                     )}
                   </Fragment>
                 ))}
-                {detail.messages.length === 0 && (
+                {!detail.messages.length && !detail.events.length && !activeRunId && !task.pending.length && task.status === 'idle' && (
                   <p className="workbench-muted py-10 text-center text-[var(--text-muted)]">
                     告诉 Wick 你想完成什么。
                   </p>
                 )}
-                {task.status === 'running' && (
+                {task.status === 'running' && !activeRunId && (
                   <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
-                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-text)]" />
                     <span>Wick 正在执行…</span>
                   </div>
                 )}
@@ -378,35 +407,17 @@ export function TaskDetail({
               {activeRunId && !placedRunIds.has(activeRunId) && !activeRunHasInstruction && (
                 <ExecutionTimeline detail={detail} runId={activeRunId} onToggle={updateScrollPin} />
               )}
-              {hasLegacyEvents && <ExecutionTimeline detail={detail} runId={null} onToggle={updateScrollPin} />}
+              <ExecutionTimeline detail={detail} runId={null} onToggle={updateScrollPin} />
             </>
           )}
         </div>
-        {showScrollBottom && (
-          <div className="sticky bottom-2 mt-3 flex justify-center">
-            <Button
-              type="button"
-              variant="secondary"
-              size="xs"
-              onClick={() => {
-                const el = contentRef.current;
-                if (!el) return;
-                pinnedBottomRef.current = true;
-                setShowScrollBottom(false);
-                el.scrollTo?.({ top: el.scrollHeight, behavior: 'smooth' });
-              }}
-            >
-              <ChevronDown size={12} aria-hidden="true" />
-              <span>回到底部</span>
-            </Button>
-          </div>
-        )}
       </div>
 
       <InterventionPanel task={task} />
 
       {detail && (
         <TaskComposer
+          suggestions={report?.suggestions}
           task={task}
           detail={detail}
           draft={draft}

@@ -38,6 +38,7 @@ test('本地文件与授权设置页展示受管产物目录、长期授权与�
   expect(await screen.findByText('/Users/test/walla/artifacts')).toBeInTheDocument();
   expect(await screen.findByText('/Users/test/Projects/demo')).toBeInTheDocument();
   expect(screen.getByRole('heading', { name: '长期文件夹授权' })).toBeInTheDocument();
+  await userEvent.click(screen.getByText('查看文件安全边界'));
   expect(screen.getByText(/系统根目录、用户主目录/)).toBeInTheDocument();
   expect(screen.getAllByText(/移入系统废纸篓/).length).toBeGreaterThan(0);
 

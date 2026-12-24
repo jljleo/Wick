@@ -31,7 +31,7 @@ export async function waitUntil(predicate: () => boolean | Promise<boolean>, lab
   throw new Error(`等待超时：${label}`);
 }
 
-class MockWindow extends EventEmitter {
+export class MockWindow extends EventEmitter {
   destroyed = false;
   visible = false;
   bounds: { x: number; y: number; width: number; height: number };
@@ -241,7 +241,11 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
   });
 
   await hostApp.start();
-  await waitUntil(() => state.windows.length >= 2, '双窗创建');
+  await waitUntil(
+    () => state.windows.length === 1
+      && state.windows[0]!.webContents.mainFrame.url.endsWith('?window=companion'),
+    '随从窗冷启动',
+  );
 
   const call = async (method: IpcMethod, input?: unknown): Promise<BridgeResult> => {
     const handler = state.handlers.get(IPC_MANIFEST[method].channel);
@@ -250,6 +254,10 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
     const event = { sender: companion.webContents, senderFrame: companion.webContents.mainFrame } as unknown as IpcMainInvokeEvent;
     return handler(event, input);
   };
+  // 冷启动只创建灵动岛；测试调用方依赖主窗已存在，因此按真实路径从灵动岛按需打开工作台。
+  const openedMain = await call('openMainWindow', { view: 'workbench' });
+  if (!openedMain.ok) throw new Error(`按需打开主窗失败：${JSON.stringify(openedMain.error)}`);
+  await waitUntil(() => state.windows.length >= 2, '主窗按需打开');
   const value = async (method: IpcMethod, input?: unknown): Promise<unknown> => {
     const result = await call(method, input);
     if (!result.ok) throw new Error(`${method} failed: ${JSON.stringify(result.error)}`);
@@ -258,6 +266,7 @@ export async function createProactivityHostHarness(createCodexPort?: import('../
 
   return {
     ...state,
+    runtime,
     hostApp,
     call,
     value,

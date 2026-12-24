@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type JSX, type PointerEvent } from 'react';
 import type { IslandDisplayForm, IslandDisplayGeometry, IslandSurface } from '../../electron/island-machine.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { selectWorkTasks, useAppStore } from '../store/app-store.ts';
-import { IslandApprovalCard } from './IslandApprovalCard.tsx';
+import { WickMark } from './WickMark.tsx';
+import { IslandApprovalCard, useApprovalDrafts } from './IslandApprovalCard.tsx';
 import { IslandDeliveryCard } from './IslandDeliveryCard.tsx';
 import { IslandDrawer } from './IslandDrawer.tsx';
+import { HOME_VALUE, useIslandDrafts } from './use-island-drafts.ts';
 import { IslandDropZone } from './IslandDropZone.tsx';
 import { IslandHoverPeek } from './IslandHoverPeek.tsx';
 import { IslandLiveWings } from './IslandLiveWings.tsx';
@@ -12,6 +14,7 @@ import { IslandOfferCard } from './IslandOfferCard.tsx';
 import { IslandQuickLook } from './IslandQuickLook.tsx';
 import { IslandDesktopControlBanner } from './IslandDesktopControlBanner.tsx';
 import { IslandVoiceListening } from './IslandVoiceListening.tsx';
+import { IslandPermissionSetup } from './IslandPermissionSetup.tsx';
 import { ISLAND_HIT_SELECTOR, ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './companion.css';
 
@@ -26,8 +29,8 @@ const FALLBACK_GEOMETRY: IslandDisplayGeometry = {
   notchWidth: 0,
   notchHeight: 0,
   safeAreaTop: 0,
-  canvasWidth: 720,
-  canvasHeight: 560,
+  canvasWidth: window.innerWidth,
+  canvasHeight: window.innerHeight,
 };
 
 function IslandEars(): JSX.Element {
@@ -57,16 +60,19 @@ function IslandFrame({
   children: JSX.Element | null | Array<JSX.Element | false | null>;
 }): JSX.Element {
   const notch = form === 'notch';
+  const card = surface === 'approval' || surface === 'delivery' || surface === 'offer' || surface === 'permission_setup';
+  const attached = notch && (surface !== 'idle' || expanded);
   return (
     <section
       data-testid="island-shell"
       data-island-hit="true"
       data-island-surface={surface}
       data-island-form={form}
-      className={`island-shell island-form-${form} island-surface-${surface}${notch && surface !== 'idle' ? ' has-ears' : ''}${modifier ? ` ${modifier}` : ''}`}
+      data-card={card || undefined}
+      className={`island-shell island-form-${form} island-surface-${surface}${attached ? ' has-ears' : ''}${modifier ? ` ${modifier}` : ''}`}
       style={expanded ? { paddingTop: 'max(8px, var(--island-safe-top))' } : undefined}
     >
-      {notch && <IslandEars />}
+      {attached && <IslandEars />}
       {children}
     </section>
   );
@@ -107,25 +113,31 @@ export function CompanionRoot(): JSX.Element {
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const bootstrapFailed = useAppStore(state => state.bootstrapFailed);
   const reloadAll = useAppStore(state => state.reloadAll);
-  const [draft, setDraft] = useState('');
-  const [dropNotice, setDropNotice] = useState<string | null>(null);
+  const drafts = useIslandDrafts(state?.commandTaskId ?? undefined, state?.drawerOpen ? state.drawerTab : null);
+  const { setText, setDestination, requestFor } = drafts;
+  const [quoteVersion, setQuoteVersion] = useState(0);
+  const [reply, setReply] = useState<{ text: string } | null>(null);
+  const [readingReply, setReadingReply] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [dropNotice, setDropNotice] = useState<{ destination: string; text: string } | null>(null);
   const [previewDraftDirty, setPreviewDraftDirty] = useState(false);
   const [offerHovered, setOfferHovered] = useState(false);
   const [offerMenuOpen, setOfferMenuOpen] = useState(false);
   const [voiceAuthOpened, setVoiceAuthOpened] = useState(false);
-  const request = useRef<{ operationId: string; requestId: string; taskId?: string; text: string; stagedImageIds: string[] } | null>(null);
   const passthroughRef = useRef<boolean | null>(null);
   const overIslandRef = useRef(false);
   const previewWasOpenRef = useRef(false);
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoveringRef = useRef(false);
+  const suppressHoverUntilLeaveRef = useRef(false);
 
   const surface = state?.surface ?? 'idle';
   const geometry = state?.displayGeometry ?? FALLBACK_GEOMETRY;
   const reduceMotion = state?.reduceMotion ?? false;
   const projection = state?.projection ?? null;
   const focusCard = projection?.focusCard ?? null;
+  const approvalDrafts = useApprovalDrafts(projection?.groupedQueue.approvals);
   const offerCard = focusCard?.kind === 'offer' ? focusCard.offer : null;
   const offerId = offerCard?.offerId ?? null;
   const overflowCount = projection?.overflowCount ?? 0;
@@ -141,6 +153,9 @@ export function CompanionRoot(): JSX.Element {
     const previousSurface = renderedSurfaceRef.current;
     renderedSurfaceRef.current = renderedSurface;
     hoveringRef.current = renderedSurface === 'hover_peek';
+    if (previousSurface === 'permission_setup' && renderedSurface === 'idle') {
+      suppressHoverUntilLeaveRef.current = true;
+    }
     if (!(previousSurface === 'idle' && renderedSurface === 'hover_peek')) {
       overIslandRef.current = false;
     }
@@ -155,16 +170,6 @@ export function CompanionRoot(): JSX.Element {
 
   // 自动轻收只属于 `offer` 自动弹出层：悬停卡片或打开 `···` 菜单时暂停，离开后重新计时。
   // 轻收只调用 `companion:offer:collapse`，绝不写静音、也不把条目从 groupedQueue.offers 里移除。
-  useEffect(() => {
-    const draft = voiceDrafts.find(item => item.target.kind === 'home'
-      && !(item.reason === 'send_failed' && /尚未配置可用模型/.test(item.error ?? '')));
-    if (!draft) return;
-    const consumed = consumeVoiceDraft(item => item.draftId === draft.draftId);
-    if (!consumed) return;
-    setDraft(current => current ? `${current} ${consumed.text}` : consumed.text);
-    if (consumed.error) setDropNotice(consumed.error);
-  }, [consumeVoiceDraft, voiceDrafts]);
-
   useEffect(() => {
     setOfferHovered(false);
     setOfferMenuOpen(false);
@@ -188,6 +193,10 @@ export function CompanionRoot(): JSX.Element {
 
   const schedulePassthroughRestore = () => {
     clearTimer(leaveTimerRef);
+    if (renderedSurfaceRef.current === 'input' && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+      setPassthrough(true);
+      return;
+    }
     leaveTimerRef.current = setTimeout(() => {
       leaveTimerRef.current = null;
       setPassthrough(true);
@@ -204,16 +213,17 @@ export function CompanionRoot(): JSX.Element {
     if (over) {
       clearTimer(leaveTimerRef);
       setPassthrough(false);
-      if (renderedSurfaceRef.current === 'idle' && !hoveringRef.current && hoverOpenTimerRef.current === null) {
+      if (!reply && !suppressHoverUntilLeaveRef.current && renderedSurfaceRef.current === 'idle' && !hoveringRef.current && hoverOpenTimerRef.current === null) {
         hoverOpenTimerRef.current = setTimeout(() => {
           hoverOpenTimerRef.current = null;
-          if (renderedSurfaceRef.current !== 'idle' || hoveringRef.current) return;
+          if (suppressHoverUntilLeaveRef.current || renderedSurfaceRef.current !== 'idle' || hoveringRef.current) return;
           hoveringRef.current = true;
           void getDesktopApi().setCompanionHover({ hovering: true }).catch(() => { hoveringRef.current = false; });
         }, HOVER_OPEN_DELAY_MS);
       }
       return;
     }
+    suppressHoverUntilLeaveRef.current = false;
     clearTimer(hoverOpenTimerRef);
     schedulePassthroughRestore();
   };
@@ -228,6 +238,18 @@ export function CompanionRoot(): JSX.Element {
 
   useEffect(() => {
     const unsubscribe = getDesktopApi().onCompanionEvent(event => {
+      if (event.kind === 'material-quote') {
+        setDestination(HOME_VALUE);
+        requestFor(HOME_VALUE).current = null;
+        setText(HOME_VALUE, value => [value, '引用《' + event.title + '》', '> ' + event.text.replaceAll('\n', '\n> ') + '\n']
+          .filter(Boolean).join('\n'));
+        setQuoteVersion(version => version + 1);
+        return;
+      }
+      if (event.kind === 'short-reply') {
+        if (event.text) setReply({ text: event.text });
+        return;
+      }
       if (event.kind !== 'summon') return;
       passthroughRef.current = null;
       if (renderedSurfaceRef.current === 'drop_zone' || overIslandRef.current || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
@@ -265,17 +287,27 @@ export function CompanionRoot(): JSX.Element {
     } catch { /* bridge torn down */ }
   }, []);
 
+  const dismissPermissionCard = () => {
+    suppressHoverUntilLeaveRef.current = true;
+    clearTimer(hoverOpenTimerRef);
+    void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
+  };
+
   useEffect(() => {
-    if (!showQuickLook) return;
+    if (!showQuickLook && renderedSurface !== 'permission_setup') return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && !previewDraftDirty
         && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+        if (renderedSurface === 'permission_setup') {
+          dismissPermissionCard();
+          return;
+        }
         void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showQuickLook, previewDraftDirty]);
+  }, [showQuickLook, previewDraftDirty, renderedSurface]);
 
   useEffect(() => {
     const hasOverlay = () => Boolean(document.querySelector(ISLAND_OVERLAY_SELECTOR));
@@ -303,8 +335,30 @@ export function CompanionRoot(): JSX.Element {
     clearTimer(hoverOpenTimerRef);
   }, []);
 
-  const openDrawer = (tab: 'chat' | 'tasks') => {
+  useEffect(() => {
+    if (!reply) return;
+    if (surface === 'voice_listening' && (voicePhase === 'speaking' || voicePhase === 'replying')) return;
+    if (surface !== 'idle' && surface !== 'live_tasks') {
+      setReply(null);
+      setReadingReply(false);
+      return;
+    }
+    if (readingReply) return;
+    const timer = setTimeout(() => setReply(null), 6800);
+    return () => clearTimeout(timer);
+  }, [reply, readingReply, surface, voicePhase]);
+
+  const openQueue = useRef(false);
+  useEffect(() => {
+    if (state?.drawerOpen) openQueue.current = false;
+  }, [state?.drawerOpen]);
+  const openDrawer = (tab: 'chat' | 'tasks', queue = false) => {
+    openQueue.current = queue;
     void getDesktopApi().setCompanionSurface({ action: 'open_drawer', tab, focus: true }).catch(() => {});
+  };
+  const openTask = (id: string) => {
+    if (id) drafts.setDestination(id);
+    openDrawer('tasks');
   };
   const openWorkbench = () => {
     void getDesktopApi().openMainWindow({ view: 'workbench' }).catch(() => {});
@@ -313,20 +367,44 @@ export function CompanionRoot(): JSX.Element {
     && (renderedSurface === 'idle' || renderedSurface === 'live_tasks' || renderedSurface === 'hover_peek');
   const voiceAuthDraft = voiceDrafts.find(item => item.target.kind === 'home'
     && item.reason === 'send_failed' && /尚未配置可用模型/.test(item.error ?? ''));
+  const voiceAuthCardVisible = Boolean(
+    voiceAuthDraft
+    && (renderedSurface === 'idle' || renderedSurface === 'hover_peek' || renderedSurface === 'live_tasks'),
+  );
+  const preserveAndConsumeVoiceAuth = useCallback((target: typeof voiceAuthDraft) => {
+    if (!target) return;
+    const consumed = consumeVoiceDraft(item => item.draftId === target.draftId);
+    if (consumed?.text) {
+      requestFor(HOME_VALUE).current = null;
+      setText(HOME_VALUE, current => (current ? `${current} ${consumed.text}` : consumed.text));
+    }
+  }, [consumeVoiceDraft, requestFor, setText]);
   useEffect(() => {
     if (!voiceAuthDraft) {
       setVoiceAuthOpened(false);
       return;
     }
     if (!agentState?.available) return;
-    consumeVoiceDraft(item => item.draftId === voiceAuthDraft.draftId);
+    preserveAndConsumeVoiceAuth(voiceAuthDraft);
     setVoiceAuthOpened(false);
+    if (voiceAuthCardVisible) {
+      void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
+    }
+  }, [agentState?.available, preserveAndConsumeVoiceAuth, voiceAuthCardVisible, voiceAuthDraft]);
+  const dismissVoiceAuth = useCallback(() => {
+    preserveAndConsumeVoiceAuth(voiceAuthDraft);
     void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
-  }, [agentState?.available, consumeVoiceDraft, voiceAuthDraft?.draftId]);
-  const dismissVoiceAuth = () => {
-    if (voiceAuthDraft) consumeVoiceDraft(item => item.draftId === voiceAuthDraft.draftId);
-    void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
-  };
+  }, [preserveAndConsumeVoiceAuth, voiceAuthDraft]);
+  useEffect(() => {
+    if (!voiceAuthCardVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      dismissVoiceAuth();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dismissVoiceAuth, voiceAuthCardVisible]);
   const openVoiceAuth = () => {
     setVoiceAuthOpened(true);
     void getDesktopApi().openMainWindow({ view: 'settings', settingsSection: 'model-usage' }).catch(() => {});
@@ -362,7 +440,8 @@ export function CompanionRoot(): JSX.Element {
       className="companion-root island-root"
       style={rootStyle}
       onPointerDown={event => {
-        if (voiceError && !hitTarget(event.target) && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+        if (voiceError && !useAppStore.getState().voiceState?.dictation?.uninsertedText
+          && !hitTarget(event.target) && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
           clearTimer(leaveTimerRef);
           setPassthrough(true);
           void getDesktopApi().cancelVoiceCapture().catch(() => {});
@@ -380,7 +459,7 @@ export function CompanionRoot(): JSX.Element {
             </button>
           </div>
         </section>
-      ) : renderedSurface === 'stealth' ? null : voiceAuthDraft && renderedSurface !== 'input' ? (
+      ) : renderedSurface === 'stealth' ? null : voiceAuthCardVisible ? (
         <IslandFrame
           surface="voice_listening"
           form={geometry.form}
@@ -396,21 +475,32 @@ export function CompanionRoot(): JSX.Element {
             <button type="button" className="island-voice-auth-close" aria-label="关闭认证提示" onClick={dismissVoiceAuth}>×</button>
           </div>
         </IslandFrame>
+      ) : reply && (renderedSurface === 'idle' || renderedSurface === 'live_tasks') ? (
+        <IslandFrame surface={renderedSurface} form={geometry.form} modifier="is-short-reply" expanded>
+          <button
+            type="button" className="island-short-reply"
+            onPointerEnter={() => setReadingReply(true)} onPointerLeave={() => setReadingReply(false)}
+            onFocus={() => setReadingReply(true)} onBlur={() => setReadingReply(false)}
+            onClick={() => { setReadingReply(false); setReply(null); openDrawer('chat'); }}
+          >
+            <WickMark />
+            <span role="status">{reply.text}</span>
+          </button>
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks', true)} />}
+        </IslandFrame>
       ) : renderedSurface === 'idle' ? (
         <IslandFrame surface="idle" form={geometry.form}>
-          {geometry.form === 'pill' && (
-            <span className="island-idle-pill" aria-hidden="true">
-              <i className="island-idle-dot" />
-              Wick
-            </span>
-          )}
+          <span className="island-idle-pill" aria-hidden="true">
+            <WickMark />
+            <span>{state?.responseMode === 'focus' ? '专注' : state?.responseMode === 'silent' ? '静音' : 'Wick'}</span>
+          </span>
           <button
             type="button"
             className="island-idle-trigger"
             aria-label="Wick 灵动岛"
             onClick={() => openDrawer('chat')}
           />
-          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks', true)} />}
         </IslandFrame>
       ) : renderedSurface === 'hover_peek' ? (
         <IslandFrame surface="hover_peek" form={geometry.form} expanded={geometry.form === 'notch'}>
@@ -420,16 +510,17 @@ export function CompanionRoot(): JSX.Element {
             onOpenWorkbench={openWorkbench}
             onError={message => {
               // 悬停胶囊里没有提示位，失败必须把抽屉叫出来才看得见。
-              setDropNotice(message);
+              setDropNotice({ destination: HOME_VALUE, text: message });
               openDrawer('chat');
             }}
           />
-          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks', true)} />}
         </IslandFrame>
       ) : renderedSurface === 'live_tasks' ? (
         <IslandFrame surface="live_tasks" form={geometry.form}>
-          <IslandLiveWings tasks={tasks} form={geometry.form} onOpenTasks={() => openDrawer('tasks')} />
-          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks')} />}
+          <IslandLiveWings tasks={tasks} receipts={projection?.externalReceipts} form={geometry.form}
+            onOpenTasks={openTask} />
+          {showQuietCount && <IslandQuietCount count={pendingCount} onOpen={() => openDrawer('tasks', true)} />}
         </IslandFrame>
       ) : renderedSurface === 'voice_listening' ? (
         <IslandFrame
@@ -444,15 +535,25 @@ export function CompanionRoot(): JSX.Element {
         <IslandFrame surface="desktop_control" form={geometry.form}>
           <IslandDesktopControlBanner form={geometry.form} />
         </IslandFrame>
+      ) : renderedSurface === 'permission_setup' ? (
+        <IslandFrame surface="permission_setup" form={geometry.form} expanded={geometry.form === 'notch'}>
+          <IslandPermissionSetup snapshot={state?.permissionSetup} onLater={dismissPermissionCard} />
+        </IslandFrame>
       ) : renderedSurface === 'drop_zone' ? (
         <IslandFrame surface="drop_zone" form={geometry.form} expanded>
-          <IslandDropZone onDropNotice={setDropNotice} onOpenDrawer={() => openDrawer('chat')} />
+          <IslandDropZone
+            destination={drafts.destination}
+            onDropNotice={text => setDropNotice(text ? { destination: drafts.destination, text } : null)}
+            onOpenDrawer={() => openDrawer('chat')}
+          />
         </IslandFrame>
       ) : renderedSurface === 'approval' ? (
         <IslandFrame surface="approval" form={geometry.form} expanded>
           <IslandApprovalCard
+            key={focusCard?.kind === 'approval' ? focusCard.interventionKey : 'pending'}
+            drafts={approvalDrafts}
             overflowCount={overflowCount}
-            onOpenQueue={() => openDrawer('tasks')}
+            onOpenQueue={() => openDrawer('tasks', true)}
             onDraftDirtyChange={dirty => {
               try {
                 void getDesktopApi().setCompanionDraftDirty({ dirty }).catch(() => {});
@@ -463,18 +564,21 @@ export function CompanionRoot(): JSX.Element {
       ) : renderedSurface === 'delivery' ? (
         <IslandFrame surface="delivery" form={geometry.form} expanded>
           <IslandDeliveryCard
+            key={focusCard?.kind === 'delivery' ? focusCard.taskId : 'delivery'}
             card={focusCard?.kind === 'delivery' ? focusCard : undefined}
+            onOpenTask={openTask}
             overflowCount={overflowCount}
-            onOpenQueue={() => openDrawer('tasks')}
+            onOpenQueue={() => openDrawer('tasks', true)}
           />
         </IslandFrame>
       ) : renderedSurface === 'offer' ? (
         <IslandFrame surface="offer" form={geometry.form} expanded>
           {offerCard ? (
             <IslandOfferCard
+              key={offerCard.offerId}
               offer={offerCard}
               overflowCount={overflowCount}
-              onOpenQueue={() => openDrawer('tasks')}
+              onOpenQueue={() => openDrawer('tasks', true)}
               onHoverChange={setOfferHovered}
               onMenuOpenChange={setOfferMenuOpen}
             />
@@ -500,10 +604,12 @@ export function CompanionRoot(): JSX.Element {
       ) : (
         <IslandFrame surface="input" form={geometry.form} expanded>
           <IslandDrawer
-            draft={draft}
-            setDraft={setDraft}
-            request={request}
-            dropNotice={dropNotice}
+            key={quoteVersion}
+            initialQueue={openQueue.current}
+            drafts={drafts}
+            submitting={submitting}
+            setSubmitting={setSubmitting}
+            dropNotice={dropNotice?.destination === drafts.destination ? dropNotice.text : null}
             onClearDropNotice={() => setDropNotice(null)}
           />
         </IslandFrame>

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { Expand, More, Sparkle } from 'reicon-react';
+import { Layout, More, Sparkle } from 'reicon-react';
 import type { OfferResponseAction } from '../../electron/contract.ts';
+import { IslandQueueFooter } from './IslandQueue.tsx';
 import type { ProjectedOfferCard } from '../../electron/island-projector.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -9,22 +10,6 @@ import { useAppStore } from '../store/app-store.ts';
 import { Popover, PopoverContent, PopoverMenuItem, PopoverTrigger } from '../components/ui/popover.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
-
-/** `+N 项` badge shared by every Tier-1 card; clicking it opens the Tier-2 grouped queue. */
-export function IslandOverflowBadge({ count, onOpen }: { count: number; onOpen: () => void }): JSX.Element {
-  return (
-    <button
-      type="button"
-      data-testid="island-overflow-badge"
-      className="island-overflow-badge"
-      aria-label={`还有 ${count} 项待看`}
-      title={`还有 ${count} 项待看`}
-      onClick={onOpen}
-    >
-      +{count} 项
-    </button>
-  );
-}
 
 export interface IslandOfferActionsProps {
   offer: ProjectedOfferCard;
@@ -134,7 +119,7 @@ export function IslandOfferActions({ offer, compact = false, onMenuOpenChange }:
             <button
               key={action.id}
               type="button"
-              className={`island-button${index === 0 ? ' is-primary' : ''}${compact ? ' is-compact' : ''}`}
+              className={`island-button${compact ? ' is-compact' : index === 0 ? ' is-primary' : ''}`}
               disabled={busy}
               onClick={() => void respond({ kind: 'accept', actionId: action.id })}
             >
@@ -239,10 +224,9 @@ export function IslandOfferCard({
                 void getDesktopApi().openMainWindow({ view: 'workbench', taskId: offer.taskId! }).catch(() => {});
               }}
             >
-              <Expand size={12} strokeWidth={1.7} aria-hidden="true" />
+              <Layout size={12} strokeWidth={1.7} aria-hidden="true" />
             </button>
           )}
-          {overflowCount > 0 && onOpenQueue && <IslandOverflowBadge count={overflowCount} onOpen={onOpenQueue} />}
         </div>
       </header>
 
@@ -251,7 +235,7 @@ export function IslandOfferCard({
           <span className="island-offer-reason-label">为什么</span>
           {offer.reason}
         </p>
-        {offer.preview.trim() && (
+        {offer.preview.trim() && offer.preview.trim() !== offer.reason.trim() && (
           <p className="island-offer-preview" data-testid="island-offer-preview">
             <span className="island-offer-preview-label">预览</span>
             {offer.preview}
@@ -262,6 +246,7 @@ export function IslandOfferCard({
       <footer className="island-card-footer">
         <IslandOfferActions offer={offer} onMenuOpenChange={onMenuOpenChange} />
       </footer>
+      {overflowCount > 0 && onOpenQueue && <IslandQueueFooter count={overflowCount} onOpen={onOpenQueue} />}
     </section>
   );
 }

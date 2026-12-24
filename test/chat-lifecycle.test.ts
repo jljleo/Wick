@@ -870,6 +870,7 @@ test('Home 语音只统计已接收的项，部分失败和全部失败分别播
   const spoken: string[] = [];
   const home = new HomeCoordinator({ lead, legacyHomeTaskId: () => null, onMigrated() {} });
   const voice = new VoiceCoordinator({ lead, home, voice: () => ({
+    getState: () => ({ phase: 'replying' }),
     speakReply: async (text: string) => { spoken.push(text); },
   }) as never, wake() {}, draft() {}, submitted() {} });
   try {

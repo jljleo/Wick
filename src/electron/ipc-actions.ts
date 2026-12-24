@@ -1,3 +1,6 @@
+import { materialSourceSchema, materialActionSchema } from './material-contract.ts';
+import type { HostWindow } from './host-app.ts';
+import type { MaterialWindows } from './material-windows.ts';
 import { externalUpdateSchema } from '../codex/codex-contract.ts';
 import type { ExternalAgents } from '../codex/codex-settings.ts';
 import { z } from 'zod';
@@ -36,6 +39,7 @@ import {
 import type { ScreenCapability } from '../screen/screen-capability.ts';
 import type { DesktopOsPort } from '../desktop/desktop-os-port.ts';
 import type { DesktopStopReason } from '../desktop/desktop-capability.ts';
+import type { PermissionSetupStep } from './contract.ts';
 import type { AutoContextSubmitter } from '../screen/auto-context.ts';
 import {
   addFolderGrantInputSchema,
@@ -107,7 +111,7 @@ type IpcWireInput<K extends IpcMethod> =
   Parameters<WickApi[K]> extends [] ? undefined : Parameters<WickApi[K]>[0];
 
 /** Per-invocation metadata known at the IPC boundary; never read from request bodies. */
-export type IpcInvokeMeta = { senderIsMain: boolean };
+export type IpcInvokeMeta = { senderIsMain: boolean; materialWindow?: HostWindow };
 
 export type RegisterIpcAction = <K extends IpcMethod, T extends IpcWireInput<K>>(
   method: K,
@@ -164,6 +168,7 @@ export type VoiceIpcPort = {
 };
 
 export interface IpcActionDependencies {
+  materials?: MaterialWindows;
   lead: Workbench;
   companion: Pick<DualWindowController, 'getState' | 'setHotkey' | 'setDraftDirty' | 'setPreferences' | 'openMainWindow' | 'acknowledgeHandoff' | 'broadcastSync' | 'setStealth' | 'setMousePassthrough' | 'setHover' | 'handleSurface' | 'ackDelivery' | 'setFocusedTask' | 'collapseOffer'>;
   store: Store;
@@ -199,6 +204,11 @@ export interface IpcActionDependencies {
   revealBrowserExtension(): Promise<void>;
   restartBrowserBridge(): Promise<BrowserBridgeInfo>;
   reportRendererEvent(event: RendererDiagnosticEvent, errorName?: string): void;
+  relaunchApp?: () => Promise<void> | void;
+  onPermissionSettingsChanged?: (input?: { desktopControlEnabled?: boolean; clearKinds?: PermissionSetupStep['kind'][] }) => void;
+  onPermissionActionStarted?: (kind: PermissionSetupStep['kind']) => void;
+  onPermissionDismissed?: () => void;
+  onPermissionBlocked?: (kind: 'screenRecording' | 'microphone') => void;
 }
 
 /** Host-owned cognition surface; the conversation tool and this IPC share `applyUserAction`. */
@@ -308,7 +318,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   };
 
   register('getAgentState', empty, () => agentRuntime.snapshot());
-  register('selectModel', piSettingsSchema, input => { configIdle(); return agentRuntime.configure(input); });
+  register('selectModel', piSettingsSchema, async input => {
+    configIdle();
+    const next = await agentRuntime.configure(input);
+    companion.broadcastSync('agent');
+    dependencies.onPermissionSettingsChanged?.({ clearKinds: ['model'] });
+    return next;
+  });
   // 任务级模型只改目标任务，绝不写全局 data/pi/settings.json。
   register('selectTaskModel', piModelSelectionSchema.extend({ taskId: z.uuid() }).strict(), input => {
     const { taskId, ...model } = input;
@@ -322,10 +338,13 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('replyProviderAuth', z.object({ value: z.string().max(16000) }).strict(), input => agentRuntime.replyLogin(input.value));
   register('cancelProviderAuth', empty, () => agentRuntime.cancelLogin());
   register('dismissProviderAuth', empty, () => agentRuntime.dismissAuth());
-  register('disconnectProvider', providerInput, input => {
+  register('disconnectProvider', providerInput, async input => {
     configIdle();
     if (providerInUse(input.provider)) throw new UserError('该供应商正在被运行中的任务使用，请先停止任务。', 409);
-    return agentRuntime.disconnect(input.provider);
+    const next = await agentRuntime.disconnect(input.provider);
+    companion.broadcastSync('agent');
+    dependencies.onPermissionSettingsChanged?.({ clearKinds: ['model'] });
+    return next;
   });
   register('openProviderAuth', providerInput, async input => {
     const state = agentRuntime.snapshot();
@@ -383,7 +402,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   });
   register('getTask', taskInput, input => lead.getTask(input.taskId));
   register('renameTask', taskInput.extend({ title: taskTitleSchema }), input => lead.renameTask(input));
-  register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => lead.archiveTask(input));
+  register('archiveTask', taskInput.extend({ archived: z.boolean() }), input => input.archived && dependencies.materials
+    ? dependencies.materials.withTaskClosed(input.taskId, () => lead.archiveTask(input)) : lead.archiveTask(input));
   register('sendTaskMessage', z.object({
     taskId: z.uuid(),
     sessionId: z.uuid().optional(),
@@ -430,7 +450,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('pauseTask', taskInput, input => lead.pauseTask(input.taskId));
   register('cancelTask', taskInput, input => lead.cancelTask(input.taskId));
   register('exitTask', taskInput, input => lead.exitTask(input.taskId));
-  register('deleteTask', taskInput, input => lead.deleteTask(input.taskId));
+  register('deleteTask', taskInput, input => dependencies.materials
+    ? dependencies.materials.withTaskClosed(input.taskId, () => lead.deleteTask(input.taskId)) : lead.deleteTask(input.taskId));
   register('interveneTask', taskInput.extend({
     sessionId: z.uuid().optional(),
     text: z.string().max(4000),
@@ -458,6 +479,16 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     grantScope: z.enum(['task', 'persistent']).optional(),
   }), input => lead.answerTaskApproval(input));
   register('respondToTaskRequest', participantInput.extend({ requestId: z.uuid(), answer: userAnswerSchema }), input => lead.answerTaskRequest(input));
+  const materials = () => {
+    if (!dependencies.materials) throw new UserError('资料窗暂不可用。', 503);
+    return dependencies.materials;
+  };
+  register('openMaterial', materialSourceSchema, input => materials().open(input));
+  register('listMaterials', z.object({ query: z.string().max(200).optional() }).strict(), input => materials().list(input.query));
+  register('materialPanel', materialActionSchema, (input, meta) => {
+    if (!meta.materialWindow) throw new UserError('请在原资料窗操作。', 403);
+    return materials().action(meta.materialWindow, input);
+  });
   register('getTaskScreenshot', participantInput.extend({ eventId: z.number().int().positive(), path: z.string().min(1).max(1000) }), input => lead.taskScreenshot(input));
   register('getUsage', usageFilterSchema, input => store.workspace.usage(input));
   register('reportRendererEvent', z.object({
@@ -479,6 +510,9 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('setCompanionMousePassthrough', setCompanionMousePassthroughInputSchema, input => companion.setMousePassthrough(input));
   register('setCompanionHover', setCompanionHoverInputSchema, input => companion.setHover(input.hovering));
   register('setCompanionSurface', setCompanionSurfaceInputSchema, input => {
+    if (input.action === 'collapse' && companion.getState().surface === 'permission_setup') {
+      dependencies.onPermissionDismissed?.();
+    }
     if (input.action === 'open_drawer') {
       // Island text entry: remember the frontmost app now, capture only when the user submits.
       dependencies.autoContext?.clearSummonTarget?.();
@@ -487,7 +521,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     // Composite convergence: viewing/consuming a task also withdraws its bound active offer.
     if (input.action === 'open_preview' || input.action === 'open_drawer') {
       notifyTasksViewed([input.taskId, ...(input.clearUnreadTaskIds ?? [])]);
-    } else if (input.clearUnreadTaskIds?.length) {
+    } else if (input.action !== 'show_item' && input.clearUnreadTaskIds?.length) {
       notifyTasksViewed(input.clearUnreadTaskIds);
     }
     return companion.handleSurface(input);
@@ -519,11 +553,39 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('acknowledgeCompanionHandoff', z.object({ handoffId: z.uuid(), ok: z.boolean().optional() }).strict(),
     input => companion.acknowledgeHandoff(input.handoffId, input.ok));
   register('openExternalUrl', openExternalUrlInputSchema, input => dependencies.openExternal(input.url));
-  register('getScreenSettings', empty, () => requireScreen().getSettings());  register('setScreenSettings', screenSettingsPatchSchema, input => requireScreen().setSettings(input));
+  register('getScreenSettings', empty, () => requireScreen().getSettings());
+  register('setScreenSettings', screenSettingsPatchSchema, async input => {
+    const previousScreen = await requireScreen().getSettings();
+    const settings = await requireScreen().setSettings(input);
+    const clearKinds: PermissionSetupStep['kind'][] = [];
+    if (!previousScreen.autoContextEnabled && settings.autoContextEnabled) clearKinds.push('screenRecording');
+    if (!previousScreen.desktopControlEnabled && settings.desktopControlEnabled) clearKinds.push('accessibility');
+    if (previousScreen.autoContextEnabled !== settings.autoContextEnabled
+      || previousScreen.desktopControlEnabled !== settings.desktopControlEnabled) {
+      dependencies.onPermissionSettingsChanged?.({ clearKinds, desktopControlEnabled: settings.desktopControlEnabled });
+    }
+    return settings;
+  });
   register('getScreenPermission', empty, () => requireScreen().getPermissionStatus());
-  register('openScreenPermissionSettings', empty, () => requireScreen().openPermissionSettings());
+  register('openScreenPermissionSettings', empty, async () => {
+    await requireScreen().openPermissionSettings();
+    dependencies.onPermissionActionStarted?.('screenRecording');
+  });
+  register('relaunchApp', empty, async () => {
+    if (!dependencies.relaunchApp) throw new UserError('当前环境不支持自动重启，请手动重启 Wick。', 503);
+    await dependencies.relaunchApp();
+  });
   register('listScreenWindows', empty, () => requireScreen().listWindows());
-  register('captureScreen', captureScreenInputSchema, input => requireScreen().stageCapture(input));
+  register('captureScreen', captureScreenInputSchema, async input => {
+    try {
+      return await requireScreen().stageCapture(input);
+    } catch (error) {
+      if (error instanceof UserError && error.status === 403 && error.message.includes('屏幕录制')) {
+        dependencies.onPermissionBlocked?.('screenRecording');
+      }
+      throw error;
+    }
+  });
   register('stageImageAttachment', stageImageAttachmentInputSchema, input => {
     return requireScreen().stageRawImage({
       source: input.source,
@@ -548,7 +610,8 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     if (input.taskId) store.workspace.task(input.taskId);
     const picker = dependencies.showOpenDialog;
     if (!picker) throw new UserError('系统文件选择器暂不可用。', 503);
-    return requireLocal().pick(input, picker);
+    return requireLocal().pick(input, picker, (label, bytes) =>
+      requireScreen().stageRawImage({ source: 'picker', label, bytes }));
   });
   register('getLocalCapabilitiesState', empty, () => localStateView());
   register('addFolderGrant', addFolderGrantInputSchema, async input => {
@@ -590,7 +653,10 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('toggleSkill', toggleSkillInputSchema, input => requireSkills().setEnabled(input.skillId, input.enabled));
   register('refreshSkills', empty, () => requireSkills().refresh());
   register('getDesktopPermissions', empty, () => requireDesktop().getPermissions());
-  register('openAccessibilitySettings', empty, () => requireDesktop().openAccessibilitySettings());
+  register('openAccessibilitySettings', empty, async () => {
+    await requireDesktop().openAccessibilitySettings();
+    dependencies.onPermissionActionStarted?.('accessibility');
+  });
   register('stopDesktopControl', empty, () => (dependencies.stopDesktopControl ?? (reason => lead.emergencyStopDesktopControl(reason)))('user_request'));
   const requireVoice = (): VoiceIpcPort => {
     const voice = dependencies.voice;
@@ -598,13 +664,26 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
     return voice;
   };
   register('getVoiceState', empty, () => requireVoice().getState());
-  register('setVoiceSettings', voiceSettingsSchema, input => {
+  register('setVoiceSettings', voiceSettingsSchema, async input => {
+    const previousVoice = await Promise.resolve(requireVoice().getState()).catch(() => null);
     const companionHotkey: string = companion.getState().hotkey;
     const requestedVoiceAccelerator = input.voiceHotkey === 'Custom' ? input.recordedVoiceHotkey?.accelerator : input.voiceHotkey;
     if (requestedVoiceAccelerator !== 'disabled' && companionHotkey !== 'disabled' && requestedVoiceAccelerator === companionHotkey) {
       throw new UserError('语音快捷键与伴侣窗快捷键冲突，请更换其中一个。', 409);
     }
-    return requireVoice().setSettings(input);
+    const state = await requireVoice().setSettings(input);
+    const hotkeyChanged = !previousVoice
+      || previousVoice.settings.dictationHotkey !== state.settings.dictationHotkey
+      || previousVoice.settings.voiceHotkey !== state.settings.voiceHotkey
+      || previousVoice.settings.recordedVoiceHotkey?.accelerator !== state.settings.recordedVoiceHotkey?.accelerator
+      || previousVoice.settings.recordedVoiceHotkey?.modifier !== state.settings.recordedVoiceHotkey?.modifier;
+    if (hotkeyChanged) {
+      const clearKinds: PermissionSetupStep['kind'][] = state.settings.voiceHotkey !== 'disabled' || (state.settings.dictationHotkey && state.settings.dictationHotkey !== 'disabled')
+        ? ['accessibility', 'microphone']
+        : [];
+      dependencies.onPermissionSettingsChanged?.(clearKinds.length ? { clearKinds } : undefined);
+    }
+    return state;
   });
   register('startVoiceCapture', z.object({
     target: voiceTargetSchema,
@@ -618,9 +697,16 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('downloadVoiceModel', voiceModelIdInputSchema, input => requireVoice().downloadModel(input.modelId));
   register('cancelVoiceModelDownload', voiceModelIdInputSchema, input => requireVoice().cancelModelDownload(input.modelId));
   register('deleteVoiceModel', voiceModelIdInputSchema, input => requireVoice().deleteModel(input.modelId));
-  register('requestVoicePermission', empty, () => requireVoice().requestPermission());
-  register('openVoicePermissionSettings', openVoicePermissionSettingsInputSchema,
-    input => requireVoice().openPermissionSettings(input.kind));
+  register('requestVoicePermission', empty, async () => {
+    const state = await requireVoice().requestPermission();
+    dependencies.onPermissionSettingsChanged?.({ clearKinds: ['microphone'] });
+    return state;
+  });
+  register('openVoicePermissionSettings', openVoicePermissionSettingsInputSchema, async input => {
+    const state = await requireVoice().openPermissionSettings(input.kind);
+    if (input.kind === 'microphone') dependencies.onPermissionActionStarted?.('microphone');
+    return state;
+  });
   const requireCognition = (): CognitionIpcPort => {
     const cognition = dependencies.cognition;
     if (!cognition) throw new UserError('个人认知尚未就绪。', 503);
@@ -683,7 +769,7 @@ export function registerIpcActions(registerAction: RegisterIpcAction, dependenci
   register('externalSessionsRespondApproval', z.union([
     z.strictObject({ interventionKey: z.uuid(), grant: z.enum(['session','persistent']) }),
     z.strictObject({ interventionKey: z.uuid(), approved: z.boolean() }),
-    z.strictObject({ interventionKey: z.uuid(), answers: z.array(z.string().min(1)).nonempty() }),
+    z.strictObject({ interventionKey: z.uuid(), answers: z.array(z.string().min(1).max(20000)).min(1).max(50) }),
   ]), input => dependencies.externalSessions!.respondApproval(input.interventionKey, 'answers' in input ? input.answers : 'grant' in input ? input.grant : input.approved));
   register('externalSessionsAck', externalId.extend({ turnId: z.string().min(1) }).strict(),
     input => dependencies.externalSessions!.acknowledge(input.externalSessionId, input.turnId));

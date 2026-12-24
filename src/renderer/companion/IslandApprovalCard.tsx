@@ -1,21 +1,41 @@
 import { useEffect, useRef, useState } from 'react';
 import type { JSX, KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronLeft, ChevronRight, Expand, X } from 'reicon-react';
+import { WickMark } from './WickMark.tsx';
+import type { IslandGroupedQueue } from '../../electron/island-projector.ts';
+import { Check, ChevronLeft, ChevronRight, ChevronUp, Layout } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { selectPendingInterventions, useAppStore } from '../store/app-store.ts';
 import { ExternalIntervention } from '../workbench/InterventionPanel.tsx';
-import { IslandOverflowBadge } from './IslandOfferCard.tsx';
+import { IslandQueueFooter } from './IslandQueue.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
 import './island-cards.css';
 
 export interface IslandApprovalCardProps {
+  drafts?: ReturnType<typeof useApprovalDrafts>;
   onDraftDirtyChange?: (dirty: boolean) => void;
   overflowCount?: number;
   onOpenQueue?: () => void;
 }
 
 type AnswerState = Record<string, { optionId?: string; text?: string }>;
+
+// Only answers survive a card switch. A grant scope or an approval decision is never restored.
+export function useApprovalDrafts(approvals?: IslandGroupedQueue['approvals']) {
+  const [externalDrafts, setExternalDrafts] = useState<Record<string, string[]>>({});
+  const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
+  const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
+  useEffect(() => {
+    if (!approvals) return;
+    const keys = new Set(approvals.map(item => item.interventionKey));
+    const prune = <T,>(current: Record<string, T>) => Object.keys(current).every(key => keys.has(key))
+      ? current : Object.fromEntries(Object.entries(current).filter(([key]) => keys.has(key)));
+    setExternalDrafts(prune);
+    setAnswerMap(prune);
+    setAnswersMap(prune);
+  }, [approvals]);
+  return { externalDrafts, setExternalDrafts, answerMap, setAnswerMap, answersMap, setAnswersMap };
+}
 
 const ESCAPE_HINT_MS = 1800;
 
@@ -24,16 +44,15 @@ const blockComposingEnter = (event: ReactKeyboardEvent<HTMLFormElement>) => {
   if (event.key === 'Enter' && (event.nativeEvent as { isComposing?: boolean }).isComposing) event.preventDefault();
 };
 
-export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOpenQueue }: IslandApprovalCardProps): JSX.Element {
+export function IslandApprovalCard({ drafts, onDraftDirtyChange, overflowCount = 0, onOpenQueue }: IslandApprovalCardProps): JSX.Element {
   const workspace = useAppStore(state => state.workspace);
   const companionState = useAppStore(state => state.companionState);
   const refreshTask = useAppStore(state => state.refreshTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const respondToTaskApproval = useAppStore(state => state.respondToTaskApproval);
-  const [externalDrafts, setExternalDrafts] = useState<Record<string, string[]>>({});
+  const localDrafts = useApprovalDrafts(drafts ? undefined : companionState?.projection.groupedQueue.approvals);
+  const { externalDrafts, setExternalDrafts, answerMap, setAnswerMap, answersMap, setAnswersMap } = drafts ?? localDrafts;
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const [answerMap, setAnswerMap] = useState<Record<string, string>>({});
-  const [answersMap, setAnswersMap] = useState<Record<string, AnswerState>>({});
   const [error, setError] = useState('');
   const [escapeHint, setEscapeHint] = useState(false);
   const [grantScope, setGrantScope] = useState<'task' | 'persistent'>('task');
@@ -55,8 +74,15 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const allPending = projectedApprovals.length ? projectedApprovals : basePending;
   const hostFocus = companionState?.projection?.focusCard;
   const pinned = allPending.findIndex(item => item.interventionKey === focusedKey);
-  const currentIndex = pinned >= 0 ? pinned : hostFocus?.kind === 'approval'
-    ? allPending.findIndex(item => item.interventionKey === hostFocus.interventionKey) : 0;
+  const currentIndex = projectedApprovals.length && hostFocus?.kind === 'approval'
+    ? allPending.findIndex(item => item.interventionKey === hostFocus.interventionKey) : Math.max(0, pinned);
+  const move = (direction: number) => {
+    const next = allPending[(currentIndex + direction + allPending.length) % allPending.length];
+    if (!next) return;
+    if (!projectedApprovals.length) return setFocusedKey(next.interventionKey);
+    void getDesktopApi().setCompanionSurface({ action: 'show_item', kind: 'approval', key: next.interventionKey })
+      .catch(caught => setError(formatUiError(caught).message));
+  };
   const card = allPending[currentIndex];
   const external = card && 'external' in card && card.external ? card : undefined;
   const activeKey = card?.interventionKey ?? null;
@@ -71,16 +97,10 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
   const requestKey = pending?.kind === 'input' ? pending.interventionKey : '';
   const answer = requestKey ? answerMap[requestKey] ?? '' : '';
   const answers = requestKey ? answersMap[requestKey] ?? {} : {};
-  const draftsDirty = Object.values(externalDrafts).some(values => values.some(value => value.trim()))
+  const draftsDirty = Boolean(activeKey && externalDrafts[activeKey]?.some(value => value.trim()))
     || Boolean(answer.trim())
     || Object.values(answers).some(value => Boolean(value.optionId || value.text?.trim()));
   const pendingKey = activeKey ?? '';
-
-  useEffect(() => {
-    const keys = new Set(projectedApprovals.map(item => item.interventionKey));
-    setExternalDrafts(previous => Object.keys(previous).every(key => keys.has(key)) ? previous
-      : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
-  }, [projectedApprovals]);
 
   // Anti-hijack: lock focus onto the currently displayed card so newly arriving approvals never swap under the cursor.
   useEffect(() => {
@@ -201,21 +221,18 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
     <section className="island-card island-approval-card" data-testid="island-approval-card" aria-label="待处理事项">
       <header className="island-card-header">
         <div className="island-card-heading">
-          <strong className="island-card-title">{external?.title ?? pending?.taskTitle ?? '待处理'}</strong>
-          {pending && <span className="island-card-status">等你处理</span>}
+          <WickMark mood="waiting" />
+          <strong className="island-card-title" title={external?.title ?? pending?.taskTitle}>{external?.title ?? pending?.taskTitle ?? '待处理'}</strong>
+          {pending && allPending.length === 1 && <span className="island-card-status">等你处理</span>}
         </div>
         <div className="island-queue-nav">
-          {overflowCount > 0 && onOpenQueue && <IslandOverflowBadge count={overflowCount} onOpen={onOpenQueue} />}
           {allPending.length > 1 && (
             <div className="island-queue-nav" aria-label="待处理队列切换">
               <button
                 type="button"
                 className="island-queue-button"
                 aria-label="上一条待处理"
-                onClick={() => {
-                  const next = allPending[(currentIndex - 1 + allPending.length) % allPending.length];
-                  if (next) setFocusedKey(next.interventionKey);
-                }}
+                onClick={() => move(-1)}
               >
                 <ChevronLeft size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>
@@ -224,15 +241,15 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
                 type="button"
                 className="island-queue-button"
                 aria-label="下一条待处理"
-                onClick={() => {
-                  const next = allPending[(currentIndex + 1) % allPending.length];
-                  if (next) setFocusedKey(next.interventionKey);
-                }}
+                onClick={() => move(1)}
               >
                 <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>
             </div>
           )}
+          <button type="button" className="island-queue-button" aria-label="在工作台展开" title="在工作台展开" onClick={openWorkbench}>
+            <Layout size={15} strokeWidth={1.7} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="island-queue-button"
@@ -240,7 +257,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
             title="收起"
             onClick={() => void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {})}
           >
-            <X size={13} strokeWidth={1.7} aria-hidden="true" />
+            <ChevronUp size={15} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -502,12 +519,7 @@ export function IslandApprovalCard({ onDraftDirtyChange, overflowCount = 0, onOp
         {escapeHint && <p role="status" className="island-quicklook-fallback-note">再按一次 Esc 放弃草稿并收起</p>}
       </div>
 
-      <footer className="island-card-footer">
-        <button type="button" className="island-button is-ghost" onClick={openWorkbench}>
-          <Expand size={12} strokeWidth={1.6} aria-hidden="true" />
-          <span>在工作台展开</span>
-        </button>
-      </footer>
+      {overflowCount > 0 && onOpenQueue && <IslandQueueFooter count={overflowCount} onOpen={onOpenQueue} />}
     </section>
   );
 }

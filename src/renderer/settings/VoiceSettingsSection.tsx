@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DesktopPermissionState } from '../../desktop/desktop-contract.ts';
 import type {
   VoiceEnginePreference, VoiceLanguageHint, VoiceMirrorPreference, VoiceModelId, VoiceModelRuntimeState,
   VoicePermissionState, VoiceSettings,
@@ -15,7 +16,7 @@ import { Button } from '../components/ui/button.tsx';
 import { Progress } from '../components/ui/progress.tsx';
 import { SegmentedControl } from '../components/ui/segmented-control.tsx';
 import { AppSelect } from '../components/ui/select.tsx';
-import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
+import { SettingRow, SettingSection, SettingsPageHeader } from '../components/ui/setting-row.tsx';
 import { Switch } from '../components/ui/switch.tsx';
 import { useAppStore } from '../store/app-store.ts';
 
@@ -80,6 +81,25 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
   const voice = useAppStore(state => state.voiceState);
   const refreshVoice = useAppStore(state => state.refreshVoice);
   const [error, setError] = useState('');
+  const [accessibility, setAccessibility] = useState<DesktopPermissionState>('unknown');
+  const accessibilitySeq = useRef(0);
+  const mounted = useRef(true);
+  const refreshAccessibility = useCallback(async () => {
+    const seq = ++accessibilitySeq.current;
+    try {
+      const value = await getDesktopApi().getDesktopPermissions();
+      if (mounted.current && seq === accessibilitySeq.current) {
+        setAccessibility(value.accessibility);
+      }
+    } catch {
+      // Non-macOS or shutting-down helper keeps the last known state.
+    }
+  }, []);
+  useEffect(() => {
+    mounted.current = true;
+    void refreshAccessibility();
+    return () => { mounted.current = false; };
+  }, [refreshAccessibility]);
   const run = async (action: () => Promise<unknown>) => {
     try {
       setError('');
@@ -97,6 +117,24 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
   // vad-silero 是识别包的一部分，但下载进度单独回报，两者必须合并展示。
   const vadModel = voice?.models['vad-silero'];
   const localMissingVad = Boolean(localModel?.installed) && Boolean(vadModel) && !vadModel?.installed;
+  const localReady = Boolean(localModel?.installed) && !localMissingVad;
+  const localActive = settings?.sttEngine !== 'native' && localReady;
+  const localOnlyMissing = settings?.sttEngine === 'local' && !localReady;
+  const sttUnavailable = needsLocalBypass && !localActive;
+  const voiceStatus = !settings
+    ? '正在读取状态'
+    : microphone !== 'granted'
+      ? '需要麦克风授权'
+      : sttUnavailable || localOnlyMissing
+        ? '待配置识别引擎'
+        : localActive
+          ? '本地识别可用'
+          : '语音输入可用';
+  const voiceStatusVariant = !settings
+    ? 'idle'
+    : microphone === 'granted' && !sttUnavailable && !localOnlyMissing
+      ? 'done'
+      : 'wait';
 
   const saveSettings = (patch: Partial<VoiceSettings>) => {
     // 快速连续切换时以 store 最新快照为基底，避免用上一帧的旧值覆盖。
@@ -112,7 +150,11 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
 
   return (
     <section className="settings-section">
-      <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">语音交互</h1>
+      <SettingsPageHeader
+        title="语音交互"
+        description="选择识别与播报策略，管理本地语音模型和系统权限。下载本地模型后，识别可以完全留在这台设备上。"
+        aside={<Badge variant={voiceStatusVariant}>{voiceStatus}</Badge>}
+      />
       {error && <Alert as="p">{error}</Alert>}
 
       <SettingSection title="离线语音模型">
@@ -238,10 +280,21 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
             className="min-w-[160px]"
           />
         </SettingRow>
+        <SettingRow label="听写文字" description="智能整理会去掉口头禅和重复，保留明确纠正后的说法，并补齐标点。">
+          <AppSelect
+            label="听写文字"
+            value={settings?.dictationMode ?? 'smart'}
+            options={[{ value: 'smart', label: '智能整理' }, { value: 'raw', label: '原始转写' }]}
+            onChange={value => {
+              if (value === 'smart' || value === 'raw') saveSettings({ dictationMode: value });
+            }}
+            className="min-w-[160px]"
+          />
+        </SettingRow>
         <SettingRow
           as="label"
           label="识别后直接发送"
-          description="关闭后识别结果只会填入输入框，由你确认后再发送。"
+          description="仅对语音对话生效，听写不会发送。"
         >
           <Switch
             ariaLabel="识别后直接发送"
@@ -251,11 +304,11 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
         </SettingRow>
         <SettingRow
           as="label"
-          label="语音提问后口语播报（以声回声）"
+          label="语音提问后播报回答"
           description="仅对语音提问生效，手动输入的提示词始终保持静默。"
         >
           <Switch
-            ariaLabel="语音提问后口语播报"
+            ariaLabel="语音提问后播报回答"
             checked={settings?.ttsEnabled ?? true}
             onCheckedChange={ttsEnabled => saveSettings({ ttsEnabled })}
           />
@@ -291,7 +344,12 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
       <SettingSection
         title="权限状态"
         aside={
-          <Button type="button" variant="secondary" size="xs" onClick={() => void run(() => refreshVoice())}>
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            onClick={() => void run(async () => { await Promise.all([refreshVoice(), refreshAccessibility()]); })}
+          >
             刷新状态
           </Button>
         }
@@ -319,9 +377,28 @@ export function VoiceSettingsSection({ onOpenHotkeys }: { onOpenHotkeys?: () => 
             </Button>
           </div>
         </SettingRow>
+        <SettingRow label="辅助功能" description="仅单修饰键语音快捷键或桌面操控需要此权限。">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={permissionBadge(accessibility).variant}>{permissionBadge(accessibility).label}</Badge>
+            {settings?.voiceHotkey
+              && ((settings.dictationHotkey && settings.dictationHotkey !== 'disabled')
+                || ['RightOption', 'LeftOption', 'Fn'].includes(settings.voiceHotkey)
+                || (settings.voiceHotkey === 'Custom' && Boolean(settings.recordedVoiceHotkey?.modifier)))
+              && accessibility !== 'granted' && accessibility !== 'unknown' && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => void run(() => getDesktopApi().openAccessibilitySettings())}
+                >
+                  开启辅助功能
+                </Button>
+              )}
+          </div>
+        </SettingRow>
         <SettingRow
           label="语音识别（Apple）"
-          description="仅系统原生 Tier 0 兜底需要；安装本地离线模型后完全不需要此授权。"
+          description="仅系统原生识别回退需要；安装本地离线模型后完全不需要此授权。"
         >
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={permissionBadge(speech).variant}>{permissionBadge(speech).label}</Badge>

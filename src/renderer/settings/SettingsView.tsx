@@ -1,6 +1,6 @@
 import { ExternalAgentsSection } from './ExternalAgentsSection.tsx';
 import { useEffect, useRef, useState, type JSX } from 'react';
-import { Box, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
+import { Box, Code2, Command, Folder, Globe, Keyboard, Microphone, Monitor, Settings } from 'reicon-react';
 import type { SettingsSection } from '../../electron/contract.ts';
 import type { PiSettings } from '../../pi/pi-contract.ts';
 import { cn } from '../lib/cn.ts';
@@ -36,7 +36,7 @@ const groups = [
       { id: 'screen', label: '看屏与桌面操控', Icon: Monitor, colorClass: 'text-[var(--icon-blue)]' },
       { id: 'voice', label: '语音交互', Icon: Microphone, colorClass: 'text-[var(--icon-slate)]' },
       { id: 'local-files', label: '本地文件与授权', Icon: Folder, colorClass: 'text-[var(--icon-slate)]' },
-      { id: 'external-agents', label: '开发工具', Icon: Box, colorClass: 'text-[var(--icon-blue)]' },
+      { id: 'external-agents', label: '开发工具', Icon: Code2, colorClass: 'text-[var(--icon-blue)]' },
       { id: 'commands-skills-mcp', label: '命令、技能与 MCP', Icon: Command, colorClass: 'text-[var(--icon-slate)]' },
     ],
   },
@@ -63,10 +63,13 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
   );
   const agentSettingsKey = JSON.stringify(agent?.settings);
   const taskModelKey = JSON.stringify(taskModel ?? null);
+  const prevTaskIdRef = useRef(modelTaskId);
   useEffect(() => {
     if (!agent) return;
-    setModelDraft(current => (!current || !current.dirty ? toDraftState(agent.settings, taskModel) : current));
-  }, [agentSettingsKey, taskModelKey]);
+    const scopeChanged = prevTaskIdRef.current !== modelTaskId;
+    prevTaskIdRef.current = modelTaskId;
+    setModelDraft(current => (!current || scopeChanged || !current.dirty ? toDraftState(agent.settings, taskModel) : current));
+  }, [agentSettingsKey, taskModelKey, modelTaskId]);
 
   const contentRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -76,13 +79,13 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
   return (
     <div className="settings-layout grid h-full min-h-0 grid-cols-[196px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] md:grid-cols-[236px_minmax(0,1fr)]">
       <nav
-        className="settings-nav h-full min-h-0 overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-5"
+        className="settings-nav h-full min-h-0 overflow-y-auto bg-[var(--bg-sidebar)] px-3 py-5"
         aria-label="设置分组"
       >
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-6">
           {groups.map(group => (
             <section key={group.title} className="space-y-1">
-              <h2 className="m-0 px-2.5 pb-1 text-[12px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+              <h2 className="m-0 px-3 pb-1 text-[12px] font-semibold tracking-wide text-[var(--text-muted)]">
                 {group.title}
               </h2>
               {group.items.map(({ id, label, Icon, colorClass }) => {
@@ -94,9 +97,9 @@ export function SettingsView({ section, onSelectSection, modelTaskId }: Settings
                     aria-current={active ? 'page' : undefined}
                     onClick={() => onSelectSection(id)}
                     className={cn(
-                      'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+                      'flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-[14px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                       active
-                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]'
+                        ? 'bg-[var(--bg-card)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-control)]'
                         : 'bg-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
                     )}
                   >

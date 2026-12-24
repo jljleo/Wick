@@ -64,7 +64,7 @@ test('ArtifactGallery 同时展示截图、受管新文件与已修改授权文�
   render(<ArtifactGallery detail={detail} />);
 
   expect(await screen.findByRole('img', { name: '任务截图' })).toBeInTheDocument();
-  expect(screen.getAllByText('artifact.md').length).toBeGreaterThan(0);
+  expect(screen.getByText('artifact.md')).toBeInTheDocument();
   expect(screen.getByText('/Users/test/Projects/demo/notes.md')).toBeInTheDocument();
   expect(screen.queryByText('old.md')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '恢复 notes.md 的改前版本' })).toBeInTheDocument();

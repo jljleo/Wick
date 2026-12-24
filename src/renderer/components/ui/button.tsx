@@ -12,9 +12,9 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-[var(--accent-solid)] text-[var(--accent-foreground)] border border-transparent font-semibold shadow-[var(--shadow-control)] hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--text-muted)] disabled:border-[var(--border-subtle)] disabled:shadow-none disabled:opacity-100',
+    'bg-[var(--accent-solid)] text-[var(--accent-foreground)] border border-transparent font-semibold shadow-[var(--shadow-control)] enabled:hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-elevated)] disabled:text-[var(--text-muted)] disabled:border-[var(--border-subtle)] disabled:shadow-none disabled:opacity-100',
   secondary:
-    'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-[var(--shadow-control)] hover:bg-[var(--bg-hover)] disabled:opacity-45',
+    'bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-subtle)] shadow-[var(--shadow-control)] hover:bg-[var(--bg-hover)] disabled:opacity-45',
   subtle:
     'bg-[var(--bg-card)] text-[var(--text-secondary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45',
   ghost:
@@ -42,7 +42,7 @@ export function Button({
     <button
       type={type}
       className={cn(
-        'inline-flex items-center justify-center whitespace-nowrap select-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+        'inline-flex items-center justify-center whitespace-nowrap select-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
         variantClasses[variant],
         sizeClasses[size],
         className,

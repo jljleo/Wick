@@ -310,6 +310,9 @@ describe('voice entrypoints outside the island wings', () => {
     configure(fake);
     await mountCompanion(fake);
 
+    expect(screen.getByRole('button', { name: '语音播报' })).toBeVisible();
+    await userEvent.click(screen.getByRole('combobox', { name: '发送目标' }));
+    await userEvent.click(await screen.findByRole('option', { name: '对话选项' }));
     const speaker = screen.getByRole('button', { name: '语音播报' });
     expect(speaker).toHaveAttribute('aria-pressed', 'true');
     await userEvent.click(speaker);
@@ -332,11 +335,13 @@ describe('voice entrypoints outside the island wings', () => {
 
     // V11: 首页转写必须把目的地切回首页，绝不沿用之前选中的任务。
     await emitDraft(fake, { text: '首页转写', target: { kind: 'home' }, reason: 'review' });
-    expect(input).toHaveValue('已有草稿 首页转写');
+    expect(input).toHaveValue('首页转写');
+    expect(input).toHaveAccessibleName('告诉 Wick 你想做什么');
     expect(useAppStore.getState().voiceDraft).toBeNull();
 
     await emitDraft(fake, { text: '任务转写', target: { kind: 'task', taskId: task.id }, reason: 'review' });
-    expect(input).toHaveValue('已有草稿 首页转写 任务转写');
+    expect(input).toHaveValue('已有草稿 任务转写');
+    expect(input).toHaveAccessibleName('继续追问：别的任务');
     expect(screen.getByText('已填入语音转写，请核对后发送。')).toBeInTheDocument();
     expect(fake.recordCalls('setCompanionDraftDirty').at(-1)).toEqual([{ dirty: true }]);
 
@@ -346,8 +351,10 @@ describe('voice entrypoints outside the island wings', () => {
       reason: 'send_failed',
       error: '语音消息发送失败',
     });
-    expect(input).toHaveValue('已有草稿 首页转写 任务转写 任务转写失败');
+    expect(input).toHaveValue('已有草稿 任务转写 任务转写失败');
     expect(screen.getByText('语音消息发送失败')).toBeInTheDocument();
+    await emitDraft(fake, { text: '首页补充', target: { kind: 'home' }, reason: 'review' });
+    expect(input).toHaveValue('首页转写 首页补充');
   });
 });
 
@@ -457,4 +464,37 @@ describe('voice draft delivery', () => {
       imageIds: ['image-1', 'image-2'],
     });
   });
+});
+
+test('M3 听写说明原接收者，手动复制未确认内容，不出现提交操作或发给 Wick', async () => {
+  const fake = new FakeWickBridge();
+  await boot(fake);
+  await setVoice(fake, { phase: 'listening', target: null, dictation: { appName: '文稿' } });
+  render(<IslandVoiceListening form="pill" reduceMotion={false} />);
+  expect(screen.getByText('听写 · 文稿')).toBeVisible();
+  expect(screen.queryByRole('button', { name: '停止并识别' })).toBeNull();
+  expect(screen.getByRole('button', { name: '取消听写' })).toBeEnabled();
+  await setVoice(fake, { phase: 'error', error: { code: 'dictation_unconfirmed', message: '无法确认回填，请检查原编辑框。' },
+    dictation: { appName: '文稿', uninsertedText: '请发送邮件' } });
+  expect(screen.getByText('请发送邮件')).toBeVisible();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole('button', { name: '复制听写内容' }));
+  expect(await navigator.clipboard.readText()).toBe('请发送邮件');
+  await waitFor(() => expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1));
+  expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+  expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+});
+
+test('点击岛外透明区域不丢弃待复制的听写，仍能显式关闭', async () => {
+  const fake = new FakeWickBridge();
+  configure(fake);
+  await boot(fake);
+  render(<CompanionRoot />);
+  await setVoice(fake, { phase: 'error', error: { code: 'dictation_interrupted', message: '未回填' },
+    dictation: { appName: '文稿', uninsertedText: '保留我的听写' } });
+  await screen.findByText('保留我的听写');
+  fireEvent.pointerDown(screen.getByTestId('companion-root'));
+  expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
 });

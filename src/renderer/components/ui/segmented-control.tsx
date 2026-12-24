@@ -26,7 +26,7 @@ export function SegmentedControl<T extends string>({
       role="group"
       aria-label={label}
       className={cn(
-        'flex w-full items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5',
+        'flex w-full items-center gap-0.5 rounded-xl bg-[var(--border-subtle)]/65 p-0.5',
         className,
       )}
     >
@@ -40,9 +40,9 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              'h-6 min-w-0 flex-1 rounded-lg px-1 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+              'h-6 min-w-0 flex-1 rounded-lg px-1 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-45',
               selected
-                ? 'bg-[var(--bg-card)] font-medium text-[var(--accent-text)] shadow-[var(--shadow-control)]'
+                ? 'bg-[var(--bg-segment)] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-control)]'
                 : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
             )}
           >

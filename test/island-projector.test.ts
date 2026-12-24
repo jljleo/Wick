@@ -77,7 +77,7 @@ function input(overrides: Partial<IslandProjectorInput> = {}): IslandProjectorIn
     focusedTaskId: null,
     workbenchFocused: false,
     collapsedOfferIds: [],
-    dismissedInterventionKey: null,
+    dismissedInterventionKeys: new Set(),
     homeTaskId: null,
     island: IDLE,
     ...overrides,
@@ -92,6 +92,26 @@ function lcg(seed: number) {
     return state / 0x100000000;
   };
 }
+
+test('外部执行进入安静的后台实况，回执不增加待办，语音与输入仍优先', () => {
+  const receipt = { executor: 'Codex' as const, projectPath: '/shop', userRawText: '修复登录',
+    externalSessionId: 'session', dispatchId: 'dispatch', receiptState: 'running' as const, deliveryMode: 'started' as const };
+  const state = { externalReceipts: [receipt], tasks: [], hasActiveTasks: false };
+  const checking = { ...receipt, receiptState: 'completed' as const, checkingEvidence: true as const };
+  const midway = projectIslandSurface(input({ externalReceipts: [checking] }));
+  assert.equal(midway.surface, 'live_tasks');
+  assert.equal(midway.pendingCount, 0);
+  assert.equal(midway.focusCard, null);
+  assert.equal(projectIslandSurface(input({ quiet: true, externalReceipts: [checking] })).surface, 'idle');
+  assert.equal(projectIslandSurface(input({ externalReceipts: [{ ...receipt, receiptState: 'completed' }] })).surface, 'idle');
+  const live = projectIslandSurface(input(state));
+  assert.equal(live.surface, 'live_tasks');
+  assert.equal(live.pendingCount, 0);
+  assert.equal(live.focusCard, null);
+  assert.equal(projectIslandSurface(input({ ...state, island: { ...IDLE, drawerOpen: true } })).surface, 'input');
+  assert.equal(projectIslandSurface(input({ ...state, island: { ...IDLE, voiceListeningActive: true } })).surface, 'voice_listening');
+  assert.equal(projectIslandSurface(input({ externalReceipts: [{ ...receipt, receiptState: 'unknown' }] })).surface, 'idle');
+});
 
 test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > input > approval > delivery > offer > live_tasks > hover_peek > idle', () => {
   const cases: Array<[Partial<IslandSurfaceInputs>, string, number]> = [
@@ -154,15 +174,17 @@ test('strict 10-level priority: desktop_control > stealth > voice/drop_zone > in
 test('priority suppression holds for random flag combinations', () => {
   const random = lcg(0x5151);
   const keys: Array<keyof IslandSurfaceInputs> = [
-    'stealth', 'desktopControlActive', 'voiceListeningActive', 'dragInWakeZone', 'drawerOpen', 'hovering',
+    'stealth', 'desktopControlActive', 'voiceListeningActive', 'dragInWakeZone', 'drawerOpen', 'permissionSetupActive', 'hovering',
   ];
   for (let index = 0; index < 500; index += 1) {
     const flags = { ...IDLE };
     for (const key of keys) flags[key] = random() < 0.35;
+    const hasApproval = random() < 0.35;
     const hasOffer = random() < 0.5;
     const hasDelivery = random() < 0.5;
     const projection = projectIslandSurface(input({
       tasks: [task(TASK_B), task(TASK_C, { status: 'running' })],
+      pendingInterventions: hasApproval ? [{ taskId: TASK_A, title: '审批', summary: '确认', interventionKey: 'approval-rand' }] : [],
       unreadTaskIds: hasDelivery ? [TASK_B] : [],
       activeOffers: hasOffer ? [offer()] : [],
       island: flags,
@@ -172,6 +194,8 @@ test('priority suppression holds for random flag combinations', () => {
     else if (flags.voiceListeningActive) assert.equal(projection.surface, 'voice_listening');
     else if (flags.dragInWakeZone) assert.equal(projection.surface, 'drop_zone');
     else if (flags.drawerOpen) assert.equal(projection.surface, 'input');
+    else if (hasApproval) assert.equal(projection.surface, 'approval');
+    else if (flags.permissionSetupActive) assert.equal(projection.surface, 'permission_setup');
 
     if (projection.surface === 'desktop_control' || projection.surface === 'stealth'
       || projection.surface === 'voice_listening' || projection.surface === 'drop_zone'
@@ -180,6 +204,23 @@ test('priority suppression holds for random flag combinations', () => {
       assert.notEqual(projection.focusCard?.kind, 'delivery', JSON.stringify({ flags, projection }));
     }
   }
+});
+
+test('approval security gate outranks permission setup, which outranks delivery/offer/hover', () => {
+  const withApproval = projectIslandSurface(input({
+    pendingInterventions: [{ taskId: TASK_A, title: '审批', summary: '确认', interventionKey: 'approval-1' }],
+    island: { ...IDLE, permissionSetupActive: true },
+  }));
+  assert.equal(withApproval.surface, 'approval');
+  assert.equal(ISLAND_SURFACE_PRIORITY.permission_setup, 5.5);
+
+  const overDelivery = projectIslandSurface(input({
+    tasks: [task(TASK_B)],
+    unreadTaskIds: [TASK_B],
+    activeOffers: [offer()],
+    island: { ...IDLE, permissionSetupActive: true, hovering: true },
+  }));
+  assert.equal(overDelivery.surface, 'permission_setup');
 });
 
 test('per-item read: workbench focus on task A never clears unread delivery for task B', () => {
@@ -338,7 +379,7 @@ test('dismissed approvals keep the drawer queue but stop re-popping the auto car
   const key = first.groupedQueue.approvals[0]?.interventionKey;
   assert.ok(key);
   assert.equal(first.surface, 'approval');
-  const dismissed = projectIslandSurface(input({ tasks, dismissedInterventionKey: key }));
+  const dismissed = projectIslandSurface(input({ tasks, dismissedInterventionKeys: new Set([key]) }));
   assert.equal(dismissed.surface, 'idle');
   assert.equal(dismissed.focusCard, null);
   assert.equal(dismissed.pendingCount, 1);
@@ -589,4 +630,17 @@ test('delivery observation keeps the legacy diff rules but no mainVisible blanke
   assert.deepEqual(third.observe([failed], {
     homeTaskId: null, workbenchFocused: true, focusedTaskId: 'work',
   }).unreadIds, [], 'the delivery of the task already on screen is read immediately');
+});
+
+test('同一任务刚产生的待办只计一次，收起后也不变成结果', () => {
+  const pending = { taskId: TASK_A, interventionKey: 's:input:new', title: '修登录', summary: '等待用户答复' };
+  for (const dismissedInterventionKeys of [new Set<string>(), new Set([pending.interventionKey])]) {
+    const projection = projectIslandSurface(input({
+      tasks: [task(TASK_A, { status: 'waiting' }), task(TASK_B)],
+      unreadTaskIds: [TASK_A, TASK_B], pendingInterventions: [pending], dismissedInterventionKeys,
+    }));
+    assert.deepEqual(projection.groupedQueue.deliveries.map(card => card.taskId), [TASK_B]);
+    assert.equal(projection.pendingCount, 2);
+    assert.equal(projection.overflowCount, 1);
+  }
 });

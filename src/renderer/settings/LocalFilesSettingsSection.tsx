@@ -4,8 +4,9 @@ import type { LocalCapabilitiesState } from '../../local/local-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
 import { Alert } from '../components/ui/alert.tsx';
+import { Badge } from '../components/ui/badge.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
+import { SettingRow, SettingSection, SettingsPageHeader } from '../components/ui/setting-row.tsx';
 
 function addedDay(addedAt: string): string {
   const date = new Date(addedAt);
@@ -78,12 +79,11 @@ export function LocalFilesSettingsSection(): JSX.Element {
 
   return (
     <section className="settings-section">
-      <header className="space-y-1">
-        <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">本地文件与授权</h1>
-        <p className="m-0 max-w-[640px] text-[14px] leading-relaxed text-[var(--text-secondary)]">
-          拖入或附带的本地文件默认只读；写入受管产物目录之外的文件夹时，后台任务必须先获得你的授权，删除一律经逐次审批移入系统废纸篓。
-        </p>
-      </header>
+      <SettingsPageHeader
+        title="本地文件与授权"
+        description="拖入或附带的本地文件默认只读；写入受管产物目录之外的文件夹时，后台任务必须先获得你的授权，删除一律经逐次审批移入系统废纸篓。"
+        aside={<Badge variant={loading ? 'idle' : 'done'}>{loading ? '正在读取授权' : `${state?.folderGrants.length ?? 0} 个长期授权`}</Badge>}
+      />
 
       {error && <Alert as="p">{error}</Alert>}
       {notice && <p role="status" className="settings-note m-0 text-[12px] text-[var(--text-secondary)]">{notice}</p>}
@@ -133,7 +133,8 @@ export function LocalFilesSettingsSection(): JSX.Element {
           state.folderGrants.map(grant => (
             <SettingRow
               key={grant.id}
-              label={<code className="break-all text-[12px] text-[var(--text-primary)]">{grant.path}</code>}
+              className="items-start"
+              label={<code className="block break-all text-[12px] text-[var(--text-primary)]" title={grant.path}>{grant.path}</code>}
               description={`添加于 ${addedDay(grant.addedAt)}`}
             >
               <span className="flex shrink-0 flex-wrap items-center gap-2">
@@ -170,12 +171,15 @@ export function LocalFilesSettingsSection(): JSX.Element {
       </SettingSection>
 
       <SettingSection title="安全边界">
-        <ul className="m-0 list-disc space-y-2 pl-5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-          <li>系统根目录、用户主目录、系统目录、应用目录和 Wick 自己的数据目录永远不能授权。</li>
-          <li>即使位于授权文件夹内，SSH、云凭据、钥匙串、Wick 认证与备份目录以及 .env 凭据文件也会被硬阻断。</li>
-          <li>授权文件夹内既有文件首次覆写前会自动留下一份改前快照（上限 50 MiB），可在任务产物面板一键恢复；超过上限的操作需要逐次审批。</li>
-          <li>任何删除都会先请求审批，再移入系统废纸篓；Wick 从不直接永久删除你的文件。</li>
-        </ul>
+        <details className="rounded-lg border border-[var(--border-subtle)] px-3 py-2">
+          <summary className="cursor-pointer text-[12px] font-medium text-[var(--text-secondary)]">查看文件安全边界</summary>
+          <ul className="m-0 mt-2 list-disc space-y-2 border-t border-[var(--border-subtle)] pt-2 pl-5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+            <li>系统根目录、用户主目录、系统目录、应用目录和 Wick 自己的数据目录永远不能授权。</li>
+            <li>即使位于授权文件夹内，SSH、云凭据、钥匙串、Wick 认证与备份目录以及 .env 凭据文件也会被硬阻断。</li>
+            <li>授权文件夹内既有文件首次覆写前会自动留下一份改前快照（上限 50 MiB），可在任务产物面板一键恢复；超过上限的操作需要逐次审批。</li>
+            <li>任何删除都会先请求审批，再移入系统废纸篓；Wick 从不直接永久删除你的文件。</li>
+          </ul>
+        </details>
       </SettingSection>
     </section>
   );

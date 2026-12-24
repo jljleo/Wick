@@ -96,7 +96,8 @@ export function sameStagedImageIds(left: string[], right: string[]): boolean {
 
 type SyncScope = 'workspace' | 'agent' | 'browser' | 'preferences' | 'voice';
 type Navigation = { view: MainWindowView; taskId?: string; settingsSection?: SettingsSection; resetTask?: boolean };
-export type ScreenInputScope = 'companion' | 'permanent' | 'draft' | `task:${string}`;
+export type ScreenInputScope = 'companion' | `companion:${string}` | 'permanent' | 'draft' | `task:${string}`;
+type TransferBatch = { images: File[]; others: File[] };
 
 export interface ScreenContextState {
   stagedImages: StagedImageView[];
@@ -112,6 +113,7 @@ export interface ScreenContextState {
 export interface FileContextState {
   items: StagedFileContextView[];
   rejected: RejectedFileContext[];
+  pending: number;
   busy: boolean;
   error: string | null;
   /** Advanced on a full clear/scope switch so late host responses cannot land in a new draft. */
@@ -178,10 +180,12 @@ interface AppStore {
   stageImageFiles(scope: ScreenInputScope, files: File[], source: Extract<StagedImageSource, 'paste' | 'drop'>): Promise<void>;
   stageFileContextPaths(scope: ScreenInputScope, paths: string[], taskId?: string): Promise<boolean>;
   stageFileContextFiles(scope: ScreenInputScope, files: File[], taskId?: string): Promise<boolean>;
+  stageTransfer(scope: ScreenInputScope, source: 'paste' | 'drop', batch: Promise<TransferBatch>): Promise<(TransferBatch & { stagedFiles: boolean }) | null>;
   pickLocalFiles(scope: ScreenInputScope, mode: 'file' | 'directory', taskId?: string): Promise<void>;
   adoptFileContext(scope: ScreenInputScope, ids: string[], taskId?: string, replace?: boolean): Promise<boolean>;
   discardFileContext(scope: ScreenInputScope, id: string): Promise<void>;
   clearFileContextsForScope(scope: ScreenInputScope, ids?: string[]): void;
+  moveCreatedTaskAttachments(taskId: string, imageIds: string[], fileIds: string[]): void;
   clearFileContextError(scope: ScreenInputScope): void;
   trackImageSubmission(scope: ScreenInputScope, submission: { taskId: string; runId: string; imageIds: string[] }): void;
   discardStagedImage(scope: ScreenInputScope, id: string): Promise<void>;
@@ -240,7 +244,7 @@ const emptyScreenContext = (): ScreenContextState => ({
   stagingEpoch: 0,
 });
 
-const emptyFileContext = (): FileContextState => ({ items: [], rejected: [], busy: false, error: null, stagingEpoch: 0 });
+const emptyFileContext = (): FileContextState => ({ items: [], rejected: [], pending: 0, busy: false, error: null, stagingEpoch: 0 });
 
 const stagedMimeTypes = new Set<StagedImageView['mimeType']>([
   'image/png',
@@ -380,8 +384,19 @@ let retrying = false;
     });
   };
 
+  // 选择、粘贴和拖入可以重叠。旧草稿的回调不能解锁新草稿。
+  const beginFilePreparation = (scope: ScreenInputScope) => {
+    const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
+    patchFileContext(scope, current => ({ pending: current.pending + 1, busy: true, error: null }));
+    const finish = () => {
+      if (get().fileContexts[scope]?.stagingEpoch !== epoch) return;
+      patchFileContext(scope, current => ({ pending: current.pending - 1, busy: current.pending > 1 }));
+    };
+    return { epoch, finish };
+  };
+
   const fileHostScope = (scope: ScreenInputScope, taskId?: string) => {
-    if (scope === 'companion') return { scope: 'companion' as const };
+    if (scope === 'companion' || scope.startsWith('companion:')) return { scope: 'companion' as const };
     if (scope.startsWith('task:')) {
       return { scope: 'task' as const, taskId: taskId ?? scope.slice('task:'.length) };
     }
@@ -566,7 +581,10 @@ let retrying = false;
           changed.add(event.scope);
           void runScopeSync(event.scope, () => active);
         } else if (event.kind === 'voice-submitted') {
-          get().trackImageSubmission(event.scope, {
+          const staged = event.scope === 'companion' && event.imageIds.length
+            ? Object.entries(get().screenContexts).find(([key, context]) => key.startsWith('companion:')
+              && context.stagedImages.some(image => event.imageIds.includes(image.id))) : undefined;
+          get().trackImageSubmission((staged?.[0] as ScreenInputScope | undefined) ?? event.scope, {
             taskId: event.taskId,
             runId: event.runId,
             imageIds: event.imageIds,
@@ -583,6 +601,9 @@ let retrying = false;
       });
       const unsubscribeDraft = api.onVoiceTranscriptDraft(draft => {
         if (!active) return;
+        if (draft.target.kind === 'task' && draft.reason === 'send_failed' && draft.stagedImageIds?.length) {
+          get().moveCreatedTaskAttachments(draft.target.taskId, draft.stagedImageIds, []);
+        }
         const voiceDrafts = [...get().voiceDrafts, draft].slice(-20);
         set({ voiceDrafts, voiceDraft: voiceDrafts[0] ?? null });
       });
@@ -868,6 +889,26 @@ let retrying = false;
         patchScreenContext(scope, { error: failure.message, permissionError: false });
       }
     },
+    async stageTransfer(scope, source, batch) {
+      const imageEpoch = get().screenContexts[scope]?.stagingEpoch ?? 0;
+      const { epoch, finish } = beginFilePreparation(scope);
+      const current = () => get().fileContexts[scope]?.stagingEpoch === epoch
+        && (get().screenContexts[scope]?.stagingEpoch ?? 0) === imageEpoch;
+      try {
+        const { images, others } = await batch;
+        if (!current()) return null;
+        const [, stagedFiles] = await Promise.all([
+          get().stageImageFiles(scope, images, source),
+          get().stageFileContextFiles(scope, others),
+        ]);
+        return current() ? { images, others, stagedFiles } : null;
+      } catch (error) {
+        if (current()) patchFileContext(scope, { error: formatUiError(error).message });
+        return null;
+      } finally {
+        finish();
+      }
+    },
     async stageFileContextPaths(scope, paths, taskId) {
       if (!paths.length) return false;
       const current = get().fileContexts[scope]?.items ?? [];
@@ -875,12 +916,14 @@ let retrying = false;
         patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。', rejected: [] });
         return false;
       }
-      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
-      patchFileContext(scope, { busy: true, error: null });
+      const { epoch, finish } = beginFilePreparation(scope);
       try {
         const result = await getDesktopApi().stageFileContext({ ...fileHostScope(scope, taskId), paths });
-        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
-          // The draft was cleared/switched while the host was validating: hand the items back.
+        const files = get().fileContexts[scope];
+        if (files?.stagingEpoch !== epoch || files.items.length + result.items.length > 20) {
+          if (files?.stagingEpoch === epoch) {
+            patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。', rejected: result.rejected });
+          }
           for (const item of result.items) {
             void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
           }
@@ -889,15 +932,16 @@ let retrying = false;
         patchFileContext(scope, current => ({
           items: [...current.items, ...result.items],
           rejected: result.rejected,
-          busy: false,
           error: null,
         }));
         return result.items.length > 0;
       } catch (error) {
         if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
-          patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+          patchFileContext(scope, { error: formatUiError(error).message, rejected: [] });
         }
         return false;
+      } finally {
+        finish();
       }
     },
     async stageFileContextFiles(scope, files, taskId) {
@@ -914,35 +958,44 @@ let retrying = false;
       return get().stageFileContextPaths(scope, paths, taskId);
     },
     async pickLocalFiles(scope, mode, taskId) {
-      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
-      patchFileContext(scope, { busy: true, error: null });
+      const { epoch, finish } = beginFilePreparation(scope);
+      const imageEpoch = get().screenContexts[scope]?.stagingEpoch ?? 0;
+      const imagesChanged = () => mode === 'file' && (get().screenContexts[scope]?.stagingEpoch ?? 0) !== imageEpoch;
       try {
-        const result = await getDesktopApi().pickLocalFiles({ ...fileHostScope(scope, taskId), mode });
-        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) !== epoch) {
-          for (const item of result.items) {
-            void getDesktopApi().discardFileContext({ id: item.id }).catch(() => {});
+        const api = getDesktopApi();
+        const { items, rejected, images = [] } = await api.pickLocalFiles({ ...fileHostScope(scope, taskId), mode });
+        const files = get().fileContexts[scope] ?? emptyFileContext();
+        const stale = files.stagingEpoch !== epoch || imagesChanged();
+        const overflow = files.items.length + items.length > 20;
+        if (stale || overflow) {
+          if (!stale) {
+            patchFileContext(scope, {
+              rejected, error: '单条消息最多附带 20 项本地文件，请先移除多余项。',
+            });
           }
+          await Promise.allSettled([
+            ...items.map(({ id }) => api.discardFileContext({ id })),
+            ...images.map(({ id }) => api.discardStagedImage({ id })),
+          ]);
           return;
         }
-        const current = get().fileContexts[scope]?.items ?? [];
-        if (current.length + result.items.length > 20) {
-          await Promise.all(result.items.map(item =>
-            getDesktopApi().discardFileContext({ id: item.id }).catch(() => {})));
-          patchFileContext(scope, {
-            busy: false, rejected: result.rejected, error: '单条消息最多附带 20 项本地文件，请先移除多余项。',
-          });
-          return;
-        }
-        patchFileContext(scope, current => ({
-          items: [...current.items, ...result.items],
-          rejected: result.rejected,
-          busy: false,
-          error: null,
+        const screen = get().screenContexts[scope] ?? emptyScreenContext();
+        set(state => ({
+          fileContexts: {
+            ...state.fileContexts,
+            [scope]: { ...files, items: [...files.items, ...items], rejected, error: null },
+          },
+          ...(images.length && { screenContexts: {
+            ...state.screenContexts,
+            [scope]: { ...screen, stagedImages: [...screen.stagedImages, ...images], error: null, permissionError: false },
+          } }),
         }));
       } catch (error) {
-        if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
-          patchFileContext(scope, { busy: false, error: formatUiError(error).message, rejected: [] });
+        if (get().fileContexts[scope]?.stagingEpoch === epoch && !imagesChanged()) {
+          patchFileContext(scope, { error: formatUiError(error).message, rejected: [] });
         }
+      } finally {
+        finish();
       }
     },
     async adoptFileContext(scope, ids, taskId, replace = false) {
@@ -952,8 +1005,7 @@ let retrying = false;
         patchFileContext(scope, { error: '单条消息最多附带 20 项本地文件，请先移除多余项。' });
         return false;
       }
-      const epoch = get().fileContexts[scope]?.stagingEpoch ?? 0;
-      patchFileContext(scope, { busy: true, error: null });
+      const { epoch, finish } = beginFilePreparation(scope);
       try {
         const adopted = await getDesktopApi().adoptFileContext({
           ids,
@@ -972,15 +1024,16 @@ let retrying = false;
             ? adopted
             : [...current.items.filter(item => !ids.includes(item.id)), ...adopted],
           rejected: [],
-          busy: false,
           error: null,
         }));
         return true;
       } catch (error) {
         if ((get().fileContexts[scope]?.stagingEpoch ?? 0) === epoch) {
-          patchFileContext(scope, { busy: false, error: formatUiError(error).message });
+          patchFileContext(scope, { error: formatUiError(error).message });
         }
         return false;
+      } finally {
+        finish();
       }
     },
     async discardFileContext(scope, id) {
@@ -998,6 +1051,31 @@ let retrying = false;
         patchFileContext(scope, { error: failure.message });
       }
     },
+    moveCreatedTaskAttachments(taskId, imageIds, fileIds) {
+      // Both scopes belong to this same island window. Move only the items in the failed first send.
+      const from = 'companion:__new_task__';
+      const to = `companion:${taskId}` as const;
+      set(state => {
+        const source = state.screenContexts[from];
+        const files = state.fileContexts[from];
+        const moveImages = source?.stagedImages.filter(item => imageIds.includes(item.id)) ?? [];
+        const moveFiles = files?.items.filter(item => fileIds.includes(item.id)) ?? [];
+        const target = state.screenContexts[to] ?? emptyScreenContext();
+        const targetFiles = state.fileContexts[to] ?? emptyFileContext();
+        return {
+          ...(source && moveImages.length && { screenContexts: {
+            ...state.screenContexts,
+            [from]: { ...source, stagedImages: source.stagedImages.filter(item => !imageIds.includes(item.id)) },
+            [to]: { ...target, stagedImages: [...target.stagedImages, ...moveImages] },
+          } }),
+          ...(files && moveFiles.length && { fileContexts: {
+            ...state.fileContexts,
+            [from]: { ...files, items: files.items.filter(item => !fileIds.includes(item.id)) },
+            [to]: { ...targetFiles, items: [...targetFiles.items, ...moveFiles] },
+          } }),
+        };
+      });
+    },
     clearFileContextsForScope(scope, ids) {
       if (!ids) {
         patchFileContext(scope, current => ({ ...emptyFileContext(), stagingEpoch: current.stagingEpoch + 1 }));
@@ -1005,7 +1083,7 @@ let retrying = false;
       }
       patchFileContext(scope, current => ({
         items: current.items.filter(item => !ids.includes(item.id)),
-        rejected: [], busy: false, error: null,
+        rejected: [], error: null,
       }));
     },
     clearFileContextError(scope) {

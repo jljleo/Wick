@@ -3,8 +3,8 @@ import { interventionKey } from '../../../src/storage/intervention-key.ts';
 import type { AppTheme, WickApi, CompanionEvent, CompanionWindowState, VoiceStateSnapshot, VoiceTranscriptDraftEvent } from '../../../src/electron/contract.ts';
 import { DEFAULT_VOICE_SETTINGS } from '../../../src/voice/voice-contract.ts';
 import type { VoiceModelId, VoiceModelRuntimeState } from '../../../src/voice/voice-contract.ts';
-import { projectIslandSurface, summarizeIslandEnvironment } from '../../../src/electron/island-projector.ts';
-import type { IslandTaskSnapshot } from '../../../src/electron/island-projector.ts';
+import { projectIslandSurface, selectedIslandCard, summarizeIslandEnvironment } from '../../../src/electron/island-projector.ts';
+import type { IslandSelection, IslandTaskSnapshot } from '../../../src/electron/island-projector.ts';
 import type { AgentState } from '../../../src/pi/pi-contract.ts';
 import type { BrowserBridgeInfo, BrowserTreeSnapshot } from '../../../src/browser/browser-bridge-contract.ts';
 import type { HomeDetail, TaskDetail, TaskSummary, TaskSubmission, UsageSummary, WorkspaceSnapshot } from '../../../src/storage/workspace-contract.ts';
@@ -119,6 +119,7 @@ export class FakeWickBridge implements WickApi {
   /** Paths that the fake host must reject with an explicit reason (hard-blocked simulation). */
   blockedFileContextPaths = new Set<string>();
   pickedFileContextPaths: string[] = [];
+  pickedImageLabels: string[] = [];
   localCapabilities: LocalCapabilitiesStateView = {
     artifactRoot: '/tmp/walla-data/artifacts', folderGrants: [], commandsEnabled: true, externalSkillDirs: [],
     commandSandbox: { available: true, platform: 'darwin' },
@@ -133,10 +134,12 @@ export class FakeWickBridge implements WickApi {
   private voiceListeningActive = false;
   private hovering = false;
   private dragInWakeZone = false;
-  private dismissedPendingKey: string | null = null;
+  private selectedItem?: IslandSelection;
+  private dismissedPendingKeys = new Set<string>();
   private lastPendingKey: string | null = null;
   private focusedTaskId: string | null = null;
   private collapsedOfferIds: string[] = [];
+  private collapsedDeliveries = new Map<string, string | undefined>();
   private details = new Map<string, TaskDetail>();
   private homeDetails = new Map<string, HomeDetail>();
   private listeners = new Set<(event: CompanionEvent) => void>();
@@ -172,7 +175,7 @@ export class FakeWickBridge implements WickApi {
   private syncCompanionSurface() {
     const env = summarizeIslandEnvironment(this.workspace.tasks as IslandTaskSnapshot[], this.companionState.homeTaskId);
     if (env.pendingInterventionKey !== this.lastPendingKey || env.pendingInterventionKey === null) {
-      this.dismissedPendingKey = null;
+      this.dismissedPendingKeys.clear();
       this.lastPendingKey = env.pendingInterventionKey;
     }
     const projection = projectIslandSurface({
@@ -182,7 +185,10 @@ export class FakeWickBridge implements WickApi {
       focusedTaskId: this.focusedTaskId,
       workbenchFocused: false,
       collapsedOfferIds: this.collapsedOfferIds,
-      dismissedInterventionKey: this.dismissedPendingKey,
+      collapsedDeliveries: this.collapsedDeliveries,
+      dismissedInterventionKeys: this.dismissedPendingKeys,
+      selected: this.selectedItem,
+      quiet: this.companionState.responseMode === 'focus',
       homeTaskId: this.companionState.homeTaskId,
       island: {
         stealth: this.companionState.stealth,
@@ -503,6 +509,11 @@ export class FakeWickBridge implements WickApi {
   respondToTaskRequest(input: Parameters<WickApi['respondToTaskRequest']>[0]) { return this.run('respondToTaskRequest', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.request?.requestId !== input.requestId); this.sync('workspace'); }); }
   respondToTaskPlan(input: Parameters<WickApi['respondToTaskPlan']>[0]) { return this.run('respondToTaskPlan', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.plan?.planId !== input.planId || item.plan.revision !== input.revision); this.sync('workspace'); }); }
   respondToTaskApproval(input: Parameters<WickApi['respondToTaskApproval']>[0]) { return this.run('respondToTaskApproval', [input], () => { const task = this.task(input.taskId); task.pending = task.pending.filter(item => item.sessionId !== input.sessionId || item.approval?.approvalId !== input.approvalId); this.sync('workspace'); }); }
+  openMaterial(input: Parameters<WickApi['openMaterial']>[0]) { return this.run('openMaterial', [input], () => {}); }
+  listMaterials(input: Parameters<WickApi['listMaterials']>[0]): ReturnType<WickApi['listMaterials']> { return this.run('listMaterials', [input], () => []); }
+  materialPanel(input: Parameters<WickApi['materialPanel']>[0]): ReturnType<WickApi['materialPanel']> {
+    return this.run('materialPanel', [input], () => ({}));
+  }
   getTaskScreenshot(input: Parameters<WickApi['getTaskScreenshot']>[0]) { return this.run('getTaskScreenshot', [input], () => { const image = this.screenshots.get(input.path); if (!image) throw Object.assign(new Error('截图不可用。'), { code: 'WICK_404' }); return image; }); }
   getScreenSettings() { return this.run('getScreenSettings', [], () => clone(this.screenSettings)); }
   setScreenSettings(input: ScreenSettingsPatch) { return this.run('setScreenSettings', [input], () => {
@@ -512,6 +523,7 @@ export class FakeWickBridge implements WickApi {
   }); }
   getScreenPermission() { return this.run('getScreenPermission', [], () => this.screenPermission); }
   openScreenPermissionSettings() { return this.run('openScreenPermissionSettings', [], () => {}); }
+  relaunchApp() { return this.run('relaunchApp', [], () => {}); }
   listScreenWindows() { return this.run('listScreenWindows', [], () => {
     if (this.screenPermission === 'denied') {
       throw Object.assign(
@@ -600,8 +612,10 @@ export class FakeWickBridge implements WickApi {
     return this.run('discardFileContext', [input], () => { this.stagedFileContexts.delete(input.id); });
   }
 
-  pickLocalFiles(input: PickLocalFilesInput) {
-    return this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+  async pickLocalFiles(input: PickLocalFilesInput) {
+    const result = await this.stageFileContext({ scope: input.scope, ...(input.taskId ? { taskId: input.taskId } : {}), paths: this.pickedFileContextPaths });
+    const images = this.pickedImageLabels.map(label => this.seedStagedImage({ source: 'picker', label }));
+    return { ...result, ...(images.length ? { images } : {}) };
   }
   private syncSkillWorkspace() {
     this.workspace.skills = this.skillsState.skills
@@ -1035,6 +1049,16 @@ export class FakeWickBridge implements WickApi {
   setCompanionSurface(input: Parameters<WickApi['setCompanionSurface']>[0]) { return this.run('setCompanionSurface', [input], () => {
     this.syncCompanionSurface();
     const env = summarizeIslandEnvironment(this.workspace.tasks as IslandTaskSnapshot[], this.companionState.homeTaskId);
+    if (input.action === 'show_item') {
+      if (!selectedIslandCard(this.companionState.projection.groupedQueue, input)) return this.state();
+      this.selectedItem = input;
+      this.companionState.drawerOpen = false;
+      this.companionState.previewTaskId = null;
+      delete this.companionState.commandTaskId;
+      this.syncCompanionSurface();
+      return this.state();
+    }
+    this.selectedItem = undefined;
     if (input.clearUnreadTaskIds?.length && this.companionState.unreadTaskIds?.length) {
       const clearSet = new Set(input.clearUnreadTaskIds);
       const next = this.companionState.unreadTaskIds.filter(id => !clearSet.has(id));
@@ -1043,12 +1067,16 @@ export class FakeWickBridge implements WickApi {
     }
     const explicitFocus = (input.action === 'open_drawer' || input.action === 'open_preview') && input.focus === true;
     if (explicitFocus) {
-      this.dismissedPendingKey = null;
+      this.dismissedPendingKeys.clear();
       if (this.companionState.stealth) this.companionState.stealth = false;
     }
     if (input.action === 'collapse') {
+      const { focusCard, groupedQueue } = this.companionState.projection;
+      if (focusCard?.kind === 'delivery') {
+        this.collapsedDeliveries = new Map(groupedQueue.deliveries.map(card => [card.taskId, card.mergedOffer?.offerId]));
+      }
       if (this.companionState.projection.focusCard?.kind === 'approval') {
-        this.dismissedPendingKey = this.companionState.projection.focusCard.interventionKey;
+        this.dismissedPendingKeys.add(this.companionState.projection.focusCard.interventionKey);
         this.lastPendingKey = env.pendingInterventionKey;
       }
       this.companionState.drawerOpen = false;
@@ -1059,7 +1087,7 @@ export class FakeWickBridge implements WickApi {
       this.dragInWakeZone = false;
     } else if (input.action === 'dismiss_delivery') {
       if (this.companionState.projection.focusCard?.kind === 'approval') {
-        this.dismissedPendingKey = this.companionState.projection.focusCard.interventionKey;
+        this.dismissedPendingKeys.add(this.companionState.projection.focusCard.interventionKey);
         this.lastPendingKey = env.pendingInterventionKey;
       }
       this.companionState.drawerOpen = false;

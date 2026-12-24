@@ -53,7 +53,7 @@ export function BrowserTargetPicker({
           aria-haspopup="dialog"
           aria-expanded={open}
           disabled={disabled}
-          className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45"
+          className="inline-flex h-7 max-w-[220px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-45"
         >
           <Globe size={12} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           <span className="min-w-0 truncate">{selectedLabel}</span>
@@ -75,7 +75,7 @@ export function BrowserTargetPicker({
             aria-selected={value === null}
             onClick={() => choose(null)}
             className={cn(
-              'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60',
+              'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               value === null && 'bg-[var(--bg-hover)] font-medium',
             )}
           >
@@ -95,7 +95,7 @@ export function BrowserTargetPicker({
                 disabled={Boolean(stale)}
                 onClick={() => choose(entry.target)}
                 className={cn(
-                  'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+                  'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-45',
                   selected && 'bg-[var(--bg-hover)] font-medium',
                 )}
               >

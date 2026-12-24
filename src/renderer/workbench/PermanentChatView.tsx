@@ -1,18 +1,15 @@
-import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { ChevronRight } from 'reicon-react';
 import type { BrowserTarget, SettingsSection } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { needsBrowserOutcomeReview, sameStagedImageIds, useAppStore, type ScreenInputScope } from '../store/app-store.ts';
 import { TASK_STATUS_META } from '../components/ai-elements/task-status.ts';
 import { Message } from '../components/ai-elements/message.tsx';
-import {
-  ComposerCharacterCount, ComposerSendButton, PromptInput, PromptInputTextarea, PromptInputToolbar,
-} from '../components/ai-elements/prompt-input.tsx';
-import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
-import { appendVoiceTranscript, VoiceInputButton } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
-import { FileContextBar } from '../components/FileContextBar.tsx';
+import { PromptInput, PromptInputTextarea } from '../components/ai-elements/prompt-input.tsx';
+import { ComposerRow } from './ComposerRow.tsx';
+import { useDraftImageContext } from '../components/ImageContextBar.tsx';
+import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
 import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { HOME_TITLE } from '../store/app-store.ts';
@@ -20,7 +17,7 @@ import { ExecutionTimeline } from './ExecutionTimeline.tsx';
 import type { ExternalSession } from '../../storage/external-session-contract.ts';
 import { HomeTaskRefCard, ExternalReceiptCard, ExternalBrief } from './HomeTaskRefCard.tsx';
 import { ExternalIntervention, InterventionPanel } from './InterventionPanel.tsx';
-import { WallaBuddySvg } from '../companion/WallaBuddySvg.tsx';
+import { WickMark } from '../companion/WickMark.tsx';
 import { Button } from '../components/ui/button.tsx';
 
 export type PermanentDraftState = {
@@ -54,7 +51,6 @@ export function PermanentChatView({
   onOpenSettings: (section?: SettingsSection) => void;
   onSelectTask: (id: string | null) => void;
 }) {
-  const agent = useAppStore(state => state.agentState);
   const companionState = useAppStore(state => state.companionState);
   const homeDetail = useAppStore(state => state.homeDetail);
   const refreshHome = useAppStore(state => state.refreshHome);
@@ -62,26 +58,21 @@ export function PermanentChatView({
   const reassignContinuedTask = useAppStore(state => state.reassignContinuedTask);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const scope: ScreenInputScope = 'permanent';
-  const screenContext = useAppStore(state => state.screenContexts[scope]);
+  const screenContext = useDraftImageContext(scope);
   const stagedImages = screenContext?.stagedImages ?? [];
   const fileContext = useAppStore(state => state.fileContexts[scope]);
   const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
-  const stageImageFiles = useAppStore(state => state.stageImageFiles);
-  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
   const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
   const { text } = draft;
-  const setText = (next: string | ((current: string) => string)) => {
-    draftGeneration.current += 1;
-    setDraft(current => ({ ...current, text: typeof next === 'function' ? next(current.text) : next }));
-  };
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [voiceHint, setVoiceHint] = useState('');
   const voiceDrafts = useAppStore(state => state.voiceDrafts);
   const consumeVoiceDraft = useAppStore(state => state.consumeVoiceDraft);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const draftGeneration = useRef(0);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const home = homeDetail?.home;
   const browserTree = useAppStore(state => state.browserTree);
   const pairingPattern = /目标浏览器尚未连接|浏览器扩展连接已断开|重新发起配对|login_required|anti_bot|dynamic_spa_empty|需要登录|人机验证/;
@@ -89,20 +80,7 @@ export function PermanentChatView({
     pairingPattern.test(error)
     || (homeDetail?.events.some(event => pairingPattern.test(event.text)) ?? false));
   const homeRunId = homeDetail?.runs[0]?.id ?? null;
-  const imageDrop = useImagePasteDrop({
-    disabled: sending,
-    stage: (files, source) => {
-      void (async () => {
-        const images = files.filter(isImageFile);
-        const others = files.filter(file => !isImageFile(file));
-        if (images.length) await stageImageFiles(scope, images, source);
-        if (others.length) await stageFileContextFiles(scope, others);
-      })();
-    },
-  });
-  const destinationModel = home?.participants.find(
-    participant => participant.sessionId === home.primarySessionId,
-  )?.model ?? agent?.settings.agent;
+  const imageDrop = useImagePasteDrop({ scope, disabled: sending });
   const thinking = sending || home?.status === 'running';
 
   const queue = companionState?.projection.groupedQueue;
@@ -118,32 +96,45 @@ export function PermanentChatView({
   useEffect(() => {
     if (!workspace) return;
     let current = true;
-    void getDesktopApi().externalSessionsList().then(sessions => {
-      if (current) setExternal(sessions);
-    }).catch(() => { if (current) setExternal([]); });
+    void (async () => {
+      try {
+        const state = await getDesktopApi().externalAgentsGetState();
+        if (!current) return;
+        if (!state.codex.enabled) {
+          setExternal(currentExternal => currentExternal.length ? [] : currentExternal);
+          return;
+        }
+        const sessions = await getDesktopApi().externalSessionsList();
+        if (current) setExternal(sessions);
+      } catch {
+        if (current) setExternal(currentExternal => currentExternal.length ? [] : currentExternal);
+      }
+    })();
     return () => { current = false; };
   }, [workspace]);
   const stream = [
-    ...external.flatMap(session => session.dispatches.filter(d => d.kind !== 'evidence_followup').map(receipt => ({
-      at: receipt.createdAt,
-      key: receipt.dispatchId,
-      node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt}
-        superseded={receipt.superseded} />,
-    }))),
     ...(homeDetail?.messages ?? []).map(message => ({
       at: message.at,
-      key: message.id,
       node: (
         <Message
           key={message.id}
+          conversation
           role={message.role === 'user' ? 'user' : message.role === 'assistant' ? 'assistant' : 'system'}
           content={message.text}
         />
       ),
     })),
+    ...external.flatMap(session => {
+      const history = session.dispatches.filter(d => d.kind !== 'evidence_followup');
+      const receipt = history.pop();
+      return receipt ? [{
+        at: receipt.createdAt,
+        node: <ExternalReceiptCard key={receipt.dispatchId} session={session} receipt={receipt}
+          history={history} superseded={receipt.superseded} />,
+      }] : [];
+    }),
     ...(homeDetail?.taskRefs ?? []).map(item => ({
       at: item.at,
-      key: item.dispatchId,
       node: (
         <HomeTaskRefCard
           key={item.dispatchId}
@@ -155,7 +146,20 @@ export function PermanentChatView({
         />
       ),
     })),
-  ].sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
+  ].sort((a, b) => a.at.localeCompare(b.at));
+
+  const latestId = homeDetail?.messages.at(-1)?.id;
+  const needsDecision = home && (home.pending.length > 0 || needsBrowserOutcomeReview(home));
+  const hasDraftAttachments = stagedImages.length > 0 || stagedFileContextIds.length > 0;
+  useLayoutEffect(() => {
+    const panel = streamRef.current;
+    if (!panel || !followLatest.current) return;
+    if (brief.length && !sending && !hasDraftAttachments && panel.scrollTop === 0) {
+      followLatest.current = panel.scrollHeight <= panel.clientHeight;
+      return;
+    }
+    panel.scrollTo?.({ top: panel.scrollHeight });
+  }, [latestId, stream.length, thinking, sending, needsDecision, brief.length, hasDraftAttachments]);
 
   useEffect(() => {
     if (!homeDetail) void refreshHome().catch(() => {});
@@ -190,7 +194,8 @@ export function PermanentChatView({
   const send = async () => {
     const content = text.trim();
     const stagedImageIds = stagedImages.map(image => image.id);
-    if ((!content && !stagedImageIds.length && !stagedFileContextIds.length) || sending) return;
+    if (sending || screenContext?.busy || fileContext?.busy
+      || (!content && !stagedImageIds.length && !stagedFileContextIds.length)) return;
     if (!home) {
       setError('专属对话尚未就绪，请稍后再试。');
       return;
@@ -199,13 +204,16 @@ export function PermanentChatView({
       setError('内容不能超过 20000 字。');
       return;
     }
-    const generation = draftGeneration.current;
-    const pending = operation.current ?? {
+    const previous = operation.current;
+    const pending = previous && previous.text === content
+      && sameStagedImageIds(previous.stagedImageIds, stagedImageIds)
+      && sameStagedImageIds(previous.stagedFileContextIds ?? [], stagedFileContextIds) ? previous : {
       operationId: crypto.randomUUID(), requestId: crypto.randomUUID(), text: content,
       stagedImageIds, stagedFileContextIds,
       ...(draft.target ? { target: draft.target } : {}),
     };
     operation.current = pending;
+    followLatest.current = true;
     setSending(true);
     setError('');
     try {
@@ -220,11 +228,11 @@ export function PermanentChatView({
         const runId = detail.runs[0]?.id;
         if (runId) trackImageSubmission(scope, { taskId: detail.home.id, runId, imageIds: pending.stagedImageIds });
       }
-      clearFileContextsForScope(scope);
-      if (draftGeneration.current === generation) {
-        setDraft(current => ({ ...current, text: '', target: null, todo: false }));
+      if (pending.stagedFileContextIds?.length) clearFileContextsForScope(scope, pending.stagedFileContextIds);
+      if (operation.current === pending) {
+        operation.current = null;
+        setDraft({ text: '', target: null, todo: false });
       }
-      if (operation.current === pending) operation.current = null;
       await Promise.all([refreshHome(), refreshWorkspace()]);
     } catch (caught) {
       setError(formatUiError(caught).message);
@@ -243,12 +251,16 @@ export function PermanentChatView({
 
   return (
     <div className="permanent-chat flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="permanent-stream min-h-0 flex-1 overflow-y-auto px-8 py-7">
+      <div
+        ref={streamRef}
+        className="permanent-stream min-h-0 flex-1 overflow-y-auto px-8 py-7"
+        onScroll={({ currentTarget: panel }) => {
+          followLatest.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 1;
+        }}
+      >
         <div className="mx-auto flex min-h-full w-full max-w-[768px] flex-col gap-4">
-          {home && <InterventionPanel task={home} />}
-
           {brief.length > 0 && (
-            <section aria-label="工作简报" className="mb-2">
+            <section aria-label="工作简报" className="mb-2 border-b border-[var(--border-subtle)] pb-3">
               <h2 className="mb-3 flex items-baseline gap-3 text-[24px] font-semibold tracking-tight">
                 工作简报
                 <span className="text-[14px] font-normal text-[var(--text-muted)]">{brief.length} 项待看</span>
@@ -262,7 +274,7 @@ export function PermanentChatView({
                   key={item.kind === 'approval' ? item.interventionKey : item.taskId}
                   type="button"
                   onClick={() => onSelectTask(item.taskId)}
-                  className="flex w-full items-center gap-4 border-b border-[var(--border-subtle)] py-3 text-left hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent-solid)]"
+                  className="flex w-full items-center gap-4 rounded-lg px-3 py-3 text-left transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                 >
                   <span className="w-16 shrink-0 text-[12px] font-medium text-[var(--accent-text)]">
                     {item.kind === 'approval' ? '等你处理' : item.reviewRequired ? '待核对' : TASK_STATUS_META[item.status].label}
@@ -277,11 +289,11 @@ export function PermanentChatView({
             </section>
           )}
 
-          {stream.length === 0 && (!brief.length || unconfigured) && !home?.pending.length ? (
+          {stream.length === 0 && (!brief.length || unconfigured) && !needsDecision ? (
             unconfigured ? (
               <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
                 <div className="h-14 w-14">
-                  <WallaBuddySvg mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
+                  <WickMark mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
                 </div>
                 <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                   尚未配置模型
@@ -293,7 +305,7 @@ export function PermanentChatView({
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
                 <div className="mb-3 h-14 w-14">
-                  <WallaBuddySvg mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
+                  <WickMark mood="idle" reduceMotion={companionState?.reduceMotion ?? false} />
                 </div>
                 <h2 className="m-0 text-[24px] font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
                   {HOME_TITLE}
@@ -303,7 +315,7 @@ export function PermanentChatView({
           ) : null}
 
           {stream.length > 0 && (
-            <h2 className={brief.length ? 'text-[16px] font-semibold' : 'text-[24px] font-semibold tracking-tight'}>
+            <h2 className={brief.length ? 'text-[16px] font-semibold' : 'mb-auto text-[16px] font-semibold'}>
               {homeDetail?.messages.length ? '专属对话' : '交办记录'}
             </h2>
           )}
@@ -321,17 +333,18 @@ export function PermanentChatView({
 
           {thinking && (
             <div role="status" className="flex items-center gap-2 px-1 text-[12px] text-[var(--text-secondary)]">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-solid)]" />
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent-text)]" />
               <span>Wick 正在思考…</span>
             </div>
           )}
         </div>
       </div>
 
+      {home && <InterventionPanel task={home} />}
       <div className="bg-[var(--bg-app)] px-8 pt-2 pb-6">
         <div className="mx-auto w-full max-w-[768px]">
           <PromptInput
-            className="permanent-composer"
+            className="permanent-composer rounded-[24px] px-2 py-1 shadow-none"
             onPaste={imageDrop.onPaste}
             onDragOver={imageDrop.onDragOver}
             onDrop={imageDrop.onDrop}
@@ -340,58 +353,33 @@ export function PermanentChatView({
               void send();
             }}
           >
-            <PromptInputTextarea
-              ref={textareaRef}
-              aria-label="Wick 消息"
-              placeholder="告诉 Wick 你想做什么…"
-              value={text}
-              onChange={event => {
-                setText(event.target.value);
+            {draft.target && (
+              <BrowserTargetPicker value={draft.target} disabled={sending} onChange={target => {
                 operation.current = null;
-              }}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void send();
-                }
-              }}
-            />
-
-            <PromptInputToolbar className="permanent-actions">
-              <div className="flex min-w-0 flex-wrap items-center gap-1">
-                <ImageContextBar
-                  scope={scope}
-                  disabled={sending}
-                />
-                <FileContextBar
-                  scope={scope}
-                  disabled={sending}
-                />
-                <BrowserTargetPicker
-                  value={draft.target}
-                  disabled={sending || home?.status === 'running'}
-                  onChange={target => {
-                    operation.current = null;
-                    setDraft(current => ({ ...current, target }));
-                  }}
-                />
-              </div>
-              <div className="ml-auto flex min-w-0 items-center gap-2">
-                <ComposerCharacterCount length={text.length} limit={20000} />
-                <VoiceInputButton
-                  target={{ kind: 'home' }}
-                  browserTarget={draft.target ?? undefined}
-                  stagedImageIds={stagedImages.map(image => image.id)}
-                  disabled={sending}
-                />
-                <ComposerModelPicker taskId={home?.id} model={destinationModel} align="end" />
-                <ComposerSendButton
-                  variant={unconfigured ? 'secondary' : 'primary'}
-                  disabled={sending || home?.status === 'running'
-                    || (!text.trim() && !stagedImages.length && !stagedFileContextIds.length)}
-                />
-              </div>
-            </PromptInputToolbar>
+                setDraft(current => ({ ...current, target }));
+              }} />
+            )}
+            <ComposerRow scope={scope} text={text} target={{ kind: 'home' }} browserTarget={draft.target ?? undefined}
+              disabled={sending || home?.status === 'running'} secondary={unconfigured}>
+              <PromptInputTextarea
+                className="min-w-0 flex-1 px-1 py-2"
+                ref={textareaRef}
+                aria-label="Wick 消息"
+                placeholder="告诉 Wick 你想做什么…"
+                value={text}
+                onChange={event => {
+                  const text = event.target.value;
+                  setDraft(current => ({ ...current, text }));
+                  operation.current = null;
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    if (!event.repeat) void send();
+                  }
+                }}
+              />
+            </ComposerRow>
 
             {error && (
               <p role="alert" className="workbench-error mt-2 mb-0 text-[12px] text-[var(--status-red)]">

@@ -2,6 +2,7 @@ import type { JSX } from 'react';
 import { CommandSettingsBlock } from './CommandSettingsBlock.tsx';
 import { McpSettingsBlock } from './McpSettingsBlock.tsx';
 import { SkillsSettingsBlock } from './SkillsSettingsBlock.tsx';
+import { SettingsPageHeader } from '../components/ui/setting-row.tsx';
 
 /**
  * Thin grouped shell for the Stage B management surface. Each capability block owns its controls;
@@ -10,18 +11,32 @@ import { SkillsSettingsBlock } from './SkillsSettingsBlock.tsx';
 export function CommandsSkillsMcpSection(): JSX.Element {
   return (
     <section className="settings-section">
-      <header className="space-y-1">
-        <h1 className="m-0 text-[24px] font-semibold tracking-tight text-[var(--text-primary)]">命令、技能与 MCP</h1>
-        <p className="m-0 max-w-[640px] text-[14px] leading-relaxed text-[var(--text-secondary)]">
-          受控命令、动态技能与外部 MCP Server 在这里统一管理。所有本地写入与非只读调用仍须逐次审批。
-        </p>
-      </header>
+      <SettingsPageHeader
+        title="命令、技能与 MCP"
+        description="受控命令、动态技能与外部 MCP Server 在这里统一管理。所有本地写入与非只读调用仍须逐次审批。"
+      />
 
-      <CommandSettingsBlock />
+      <nav aria-label="命令、技能与 MCP 页面导航" className="flex flex-wrap items-center gap-1.5 border-y border-[var(--border-subtle)] py-2">
+        {[
+          ['命令权限', '#settings-commands'],
+          ['技能', '#settings-skills'],
+          ['MCP Server', '#settings-mcp'],
+        ].map(([label, href]) => (
+          <a
+            key={href}
+            href={href}
+            className="rounded-lg px-2.5 py-1 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
 
-      <SkillsSettingsBlock />
+      <div id="settings-commands" className="scroll-mt-4"><CommandSettingsBlock /></div>
 
-      <McpSettingsBlock />
+      <div id="settings-skills" className="scroll-mt-4"><SkillsSettingsBlock /></div>
+
+      <div id="settings-mcp" className="scroll-mt-4"><McpSettingsBlock /></div>
     </section>
   );
 }

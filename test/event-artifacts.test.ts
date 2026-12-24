@@ -3,8 +3,7 @@ import test from 'node:test';
 import {
   countEventFileArtifacts,
   extractEventFileArtifacts,
-  formatEventActionBadge,
-  hasRenderableEventTrace,
+  countEventScreenshots,
 } from '../src/renderer/lib/event-artifacts.ts';
 import type { StoredTaskEvent } from '../src/renderer/lib/event-artifacts.ts';
 
@@ -19,7 +18,7 @@ function event(over: Partial<StoredTaskEvent>): StoredTaskEvent {
   } as StoredTaskEvent;
 }
 
-test('截断命令日志作为受管 Artifact 进入文件画廊并参与轨迹渲染', () => {
+test('无文本的截断命令日志只计入文件，不计入截图', () => {
   const command = event({
     text: '',
     commandAction: {
@@ -36,8 +35,7 @@ test('截断命令日志作为受管 Artifact 进入文件画廊并参与轨迹�
     scope: 'artifact',
   }]);
   assert.equal(countEventFileArtifacts([command]), 1);
-  assert.equal(hasRenderableEventTrace(command), true, '无文本的命令事件仍要出现在时间轴');
-  assert.equal(formatEventActionBadge(command), '命令 · 退出码 0');
+  assert.equal(countEventScreenshots([command]), 0);
 });
 
 test('未截断命令没有日志，不产生虚假文件条目；本地文件动作与命令日志可同时出现', () => {
@@ -48,7 +46,7 @@ test('未截断命令没有日志，不产生虚假文件条目；本地文件�
     },
   });
   assert.deepEqual(extractEventFileArtifacts(unlogged), []);
-  assert.equal(formatEventActionBadge(unlogged), '命令 · 退出码 无');
+  assert.equal(countEventFileArtifacts([unlogged]), 0);
 
   const both = event({
     localFileAction: {

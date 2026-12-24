@@ -34,7 +34,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   const harness = {
     app, ready: false, quit: false, errors: [] as string[], paths: {} as Record<string, string>,
     windows: [] as MockWindow[], handlers: new Map<string, (event: unknown, input?: unknown) => Promise<BridgeResult<unknown>>>(),
-    captureFails: false,
+    captureFails: false, tray: Buffer.alloc(0),
     headerFilter: null as null | { urls: string[] },
     headerListener: null as null | ((details: { url: string; responseHeaders?: Record<string, string[]> }, callback: (response: { responseHeaders: Record<string, string[]> }) => void) => void),
   };
@@ -70,7 +70,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
       };
       harness.windows.push(this);
     }
-    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (url.endsWith('?window=companion')) harness.ready = true; }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
@@ -96,9 +96,13 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
   }
   const electron = {
     BrowserWindow: MockWindow,
+    nativeTheme: Object.assign(new EventEmitter(), { shouldUseDarkColors: false }),
     Tray: class { setToolTip() {} setContextMenu() {} destroy() {} },
     Menu: { buildFromTemplate: (items: unknown[]) => items },
-    nativeImage: { createFromBitmap: () => ({ setTemplateImage() {} }) },
+    nativeImage: { createFromBitmap: (bytes: Buffer) => {
+      harness.tray = Buffer.from(bytes);
+      return { setTemplateImage() {} };
+    } },
     desktopCapturer: { getSources: async (input: { types: string[] }) => {
       if (harness.captureFails) throw new Error('capture failed');
       if (input.types.includes('screen')) return [{
@@ -184,7 +188,7 @@ async function startMain(profile: string, options: { rendererUrl?: string; packa
     } }] });
   await import(pathToFileURL(bundle).href);
   return {
-    harness,
+    harness, nativeTheme: electron.nativeTheme,
     async close() {
       harness.app.emit('before-quit', { preventDefault() {} });
       await until(() => harness.quit);
@@ -204,11 +208,30 @@ test('WICK_USER_DATA_DIR 使用绝对隔离路径并实际创建数据库', asyn
   try {
     await until(() => session.harness.ready);
     assert.equal(session.harness.paths.userData, profile);
+    const { tray } = session.harness;
+    assert.equal(tray.length, 18 * 18 * 4);
+    const alpha = (x: number, y: number) => tray[(y * 18 + x) * 4 + 3]!;
+    assert.equal(alpha(8, 8), 0, '银环中心应当透明');
+    assert.ok(alpha(8, 4) > 100 && alpha(9, 13) > 100);
+    assert.equal(alpha(0, 0), 0);
     assert.equal(session.harness.windows[0]?.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
     assert.equal(session.harness.windows[0]?.maximized, false);
     assert.equal(session.harness.windows[0]?.options.alwaysOnTop, true);
     assert.equal(session.harness.windows[0]?.options.frame, false);
-    assert.deepEqual(session.harness.windows[0]?.bounds, { x: 360, y: 0, width: 720, height: 560 });
+    assert.deepEqual(session.harness.windows[0]?.bounds, { x: 240, y: 25, width: 960, height: 800 });
+    const sender = session.harness.windows[0]!.webContents;
+    const state = async () => {
+      const result = await session.harness.handlers.get('window:companion-state')!({
+        sender, senderFrame: sender.mainFrame,
+      });
+      assert.ok(result.ok);
+      return result.value as { theme: string; followSystem?: boolean };
+    };
+    assert.equal((await state()).followSystem, true);
+    assert.equal((await state()).theme, 'light');
+    session.nativeTheme.shouldUseDarkColors = true;
+    session.nativeTheme.emit('updated');
+    assert.equal((await state()).theme, 'dark');
     assert.equal(session.harness.headerListener, null);
     assert.equal(existsSync(join(profile, 'data', 'tasks.sqlite')), true);
     const logFile = join(profile, 'logs', 'main.log');
@@ -226,6 +249,9 @@ test('看屏成功或失败都恢复自有窗口，伴侣草稿失焦不丢失',
     await until(() => session.harness.ready);
     const window = session.harness.windows[0]!;
     const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    assert.equal(session.harness.windows.length, 1);
+    assert.equal((await session.harness.handlers.get('window:main-open')!(event, { view: 'workbench' })).ok, true);
+    await until(() => session.harness.windows.length === 2);
     await session.harness.handlers.get('window:companion-surface')!(event, { action: 'open_drawer', tab: 'chat', focus: true });
     const capture = session.harness.handlers.get('screen:capture')!;
     const useOpacity = process.platform === 'darwin' || process.platform === 'win32';

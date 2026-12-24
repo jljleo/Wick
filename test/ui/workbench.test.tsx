@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ComposerModelPicker } from '../../src/renderer/components/ComposerModelPicker.tsx';
+import type { WickApi } from '../../src/electron/contract.ts';
 import { WorkbenchView } from '../../src/renderer/workbench/WorkbenchView.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
 import { FakeWickBridge } from './helpers/fake-bridge.ts';
@@ -35,7 +37,12 @@ async function mount(fake: FakeWickBridge, initial: string | null = null, onOpen
   render(<Wrapper />);
   return { onOpenSettings };
 }
-function seedScopeImage(scope: 'draft' | 'permanent' | 'companion' | `task:${string}`, id: string, label: string) {
+function expectNoTabFill(input: HTMLElement) {
+  expect(input).not.toHaveAttribute('aria-keyshortcuts');
+  expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(true);
+  expect(input).toHaveValue('');
+}
+function seedScopeImage(scope: 'permanent' | `task:${string}`, id: string, label: string) {
   act(() => {
     const current = useAppStore.getState().screenContexts[scope]
       ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0 };
@@ -55,6 +62,335 @@ function seedScopeImage(scope: 'draft' | 'permanent' | 'companion' | `task:${str
 }
 
 describe('Wick workbench', () => {
+  test('同一会话的补充合并展示，不丢本轮、排队或未确认回执和历史原话', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    await fake.externalAgentsUpdateSettings({ codex: { enabled: true, consentAcceptedAt: at } });
+    const base = { externalSessionId: 'session', homeRunId: 'home', kind: 'supplement', createdAt: at,
+      externalTurnId: null, deliveryMode: 'started' } as const;
+    vi.spyOn<WickApi, 'externalSessionsList'>(fake, 'externalSessionsList').mockResolvedValue([{
+      externalSessionId: 'session', provider: 'codex', externalThreadId: 'thread', projectPath: '/projects/shop',
+      title: '登录页', followState: 'following', lastKnownStatus: 'running', activeTurnId: 'turn',
+      lastVerifiedTurnId: null, lastNotifiedTurnId: null, canOpenNative: true,
+      dispatches: [
+        { ...base, dispatchId: 'a', receiptState: 'running', externalTurnId: 'turn', deliveryMode: 'appended_current_turn', userRawText: '保留小标题' },
+        { ...base, dispatchId: 'b', receiptState: 'queued', deliveryMode: 'queued_next_turn', userRawText: '不要改动接口' },
+        { ...base, dispatchId: 'c', receiptState: 'unknown', userRawText: '检查手机端' },
+        { ...base, dispatchId: 'd', receiptState: 'running', kind: 'evidence_followup', userRawText: '内部补查' },
+      ],
+    }]);
+    await mount(fake);
+    const status = await screen.findByRole('status');
+    expect(status).not.toHaveTextContent('本轮已收到');
+    expect(status).not.toHaveTextContent('已开工');
+    expect(status).toHaveTextContent(/已排入下一轮/);
+    expect(status).toHaveTextContent(/投递未确认/);
+    expect(screen.getByRole('button', { name: '重新投递' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '停止跟进' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '打开原会话' })).toBeEnabled();
+    expect(screen.getByText('保留小标题')).not.toBeVisible();
+    fireEvent.click(screen.getByText('交办详情'));
+    expect(screen.getByText('本轮已收到')).toBeVisible();
+    for (const text of ['保留小标题', '不要改动接口', '检查手机端']) expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByText('内部补查')).toBeNull();
+  });
+
+  test.each(['主聊', '已有任务'])('%s 加号只选文件，纯文字草稿仍可追加语音', async kind => {
+    const fake = new FakeWickBridge(); configureCatalog(fake);
+    const task = kind === '已有任务' ? fake.seedTask({ title: '上传附件' }) : null;
+    fake.pickedFileContextPaths = ['/tmp/notes.md'];
+    const pick = vi.spyOn(fake, 'pickLocalFiles');
+    await mount(fake, task?.id);
+    const input = await screen.findByLabelText(kind === '主聊' ? 'Wick 消息' : '任务消息');
+    const form = within(input.closest('form')!);
+    expect(form.getAllByRole('button')).toHaveLength(task ? 3 : 2);
+    if (task) expect(form.getByRole('button', { name: '填入任务标题' })).toHaveAttribute('tabindex', '-1');
+    else expectNoTabFill(input);
+    expect(form.getByRole('button', { name: '语音输入' })).toBeEnabled();
+    await userEvent.click(form.getByRole('button', { name: '添加文件' }));
+    expect(pick).toHaveBeenCalledExactlyOnceWith(task
+      ? { scope: 'task', taskId: task.id, mode: 'file' } : { scope: 'workbench', mode: 'file' });
+    expect(await form.findByText('只读')).toBeVisible();
+    expect(form.getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(form.queryByRole('button', { name: '语音输入' })).toBeNull();
+    expect(form.queryByRole('button', { name: /文件夹|看屏幕|选择特定窗口|选择模型/ })).toBeNull();
+    await userEvent.click(form.getByRole('button', { name: '移除文件 notes.md' }));
+    expect(await form.findByRole('button', { name: '语音输入' })).toBeEnabled();
+    await userEvent.type(input, '继续');
+    expect(form.getByRole('button', { name: '发送' })).toBeEnabled();
+    expect(form.getByRole('button', { name: '语音输入' })).toBeEnabled();
+    expect(form.getAllByRole('button')).toHaveLength(3);
+    expect(fake.recordCalls('selectTaskModel')).toHaveLength(0);
+    expect(fake.recordCalls('captureScreen')).toHaveLength(0);
+  });
+
+  test('主聊发送失败后移除附件，重试不会再携带旧文件或沿用原请求', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    fake.pickedFileContextPaths = ['/tmp/notes.md'];
+    await mount(fake);
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '继续');
+    await userEvent.click(screen.getByRole('button', { name: '添加文件' }));
+    fake.setNextCallError('sendHomeMessage', { code: 'WICK_409', message: '发送被拒绝' });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByRole('alert');
+    await userEvent.click(screen.getByRole('button', { name: '移除文件 notes.md' }));
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    const [first, retry] = fake.recordCalls('sendHomeMessage');
+    expect(first?.[0]).toHaveProperty('stagedFileContextIds');
+    expect(retry?.[0]).toMatchObject({ text: '继续' });
+    expect(retry?.[0]).not.toHaveProperty('stagedFileContextIds');
+    expect(retry?.[0]).not.toMatchObject({ requestId: (first?.[0] as { requestId: string }).requestId });
+  });
+
+  test('已有任务语音回填当前草稿，不路由到主聊或创建任务', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '会议记录' });
+    await mount(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '语音输入' }));
+    const { target } = fake.recordCalls('startVoiceCapture').at(-1)![0] as Parameters<WickApi['startVoiceCapture']>[0];
+    expect(target).toMatchObject({ kind: 'task', taskId: task.id });
+    await act(async () => fake.emitVoiceDraft({ draftId: crypto.randomUUID(), target, text: '整理会议纪要', reason: 'review' }));
+    expect(screen.getByLabelText('任务消息')).toHaveValue('整理会议纪要');
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+  });
+
+  test('切到主聊后才到达的任务语音单独保留，返回原任务再回填', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '会议记录' });
+    await mount(fake, task.id);
+    await userEvent.click(await screen.findByRole('button', { name: '语音输入' }));
+    const { target } = fake.recordCalls('startVoiceCapture').at(-1)![0] as Parameters<WickApi['startVoiceCapture']>[0];
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
+    const input = screen.getByLabelText('Wick 消息');
+    await userEvent.type(input, '新的计划');
+    await act(async () => fake.emitVoiceDraft({ draftId: crypto.randomUUID(), target, text: '旧会议内容', reason: 'review' }));
+    expect(input).toHaveValue('新的计划');
+    expect(input).toHaveFocus();
+    expect(useAppStore.getState().voiceDrafts).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: /会议记录/ }));
+    await waitFor(() => expect(screen.getByLabelText('任务消息')).toHaveValue('旧会议内容'));
+    expect(screen.getByLabelText('任务消息')).toHaveFocus();
+    expect(useAppStore.getState().voiceDrafts).toHaveLength(0);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+  });
+
+  test.each(['审批', '结果核对'])('回看专属对话时，新到的%s独立于历史滚动区，不抢焦点', async kind => {
+    const fake = new FakeWickBridge(); configure(fake);
+    await mount(fake);
+    const original = await fake.getHome();
+    const sessionId = original.home.primarySessionId;
+    const panel = document.querySelector<HTMLElement>('.permanent-stream')!;
+    const input = screen.getByLabelText('Wick 消息');
+    input.focus();
+    Object.defineProperties(panel, { scrollHeight: { value: 1100 }, clientHeight: { value: 450 } });
+    panel.scrollTop = 160;
+    fireEvent.scroll(panel);
+    panel.scrollTo = vi.fn();
+    const home = kind === '审批'
+      ? { ...original.home, pending: fake.seedTask({ pending: [{ sessionId, agentName: 'Wick', request: null, plan: null,
+        approval: { approvalId: crypto.randomUUID(), phase: 'requested', capability: 'desktop_click',
+          actionSummary: '提交表单', targetApp: 'Safari', riskReason: '会提交表单' } }] }).pending }
+      : { ...original.home, latestRun: reviewRun(sessionId), browserOutcomeUncertain: true };
+    act(() => useAppStore.setState({ homeDetail: { ...original, home } }));
+    const decision = await screen.findByRole('button', { name: kind === '审批' ? '批准本次' : '我已核对并确认' });
+    expect(decision).toBeVisible();
+    expect(panel).not.toContainElement(decision);
+    expect(panel.scrollTo).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
+  });
+
+  test('专属对话跟随新消息，回看历史时保持阅读位置', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    await mount(fake);
+    const panel = document.querySelector<HTMLElement>('.permanent-stream')!;
+    const home = await fake.getHome();
+    const chat = (text: string) => act(() => {
+      home.messages.push({ id: crypto.randomUUID(), at, sessionId: home.home.primarySessionId,
+        agentName: 'Wick', senderAgentId: null, senderName: null, runId: null, role: 'assistant', text });
+      useAppStore.setState({ homeDetail: { ...home, messages: [...home.messages] } });
+    });
+    Object.defineProperties(panel, { scrollHeight: { value: 1100 }, clientHeight: { value: 450 } });
+    const scrollTo = vi.fn();
+    panel.scrollTo = scrollTo;
+    chat('到达最新回复');
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1100 });
+    panel.scrollTop = 160;
+    fireEvent.scroll(panel);
+    scrollTo.mockClear();
+    chat('翻历史时的新回复');
+    expect(scrollTo).not.toHaveBeenCalled();
+    panel.scrollTop = 650;
+    fireEvent.scroll(panel);
+    chat('回到底部后的新回复');
+    expect(scrollTo).toHaveBeenCalledWith({ top: 1100 });
+  });
+
+  test.each(['主对话', '任务详情'])('%s 普通问答只显示一次回复，没有三步流水或模型用量', async kind => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = kind === '任务详情' ? fake.seedTask({ status: 'succeeded' }) : null;
+    const home = await fake.getHome();
+    const agentId = (task ?? home.home).primarySessionId;
+    const runId = crypto.randomUUID();
+    const text = '先看什么？';
+    const result = '先看你手上这一项。';
+    const meta = { at, sessionId: agentId, senderAgentId: null, senderName: null, agentName: 'Wick', runId };
+    const event = { at, agentId, runId, exitCode: null };
+    const detail = {
+      runs: [{ id: runId, agentId, senderAgentId: null, status: 'succeeded' as const, text, result, error: null, startedAt: at, finishedAt: at }],
+      messages: [
+        { ...meta, id: crypto.randomUUID(), role: 'user' as const, text },
+        { ...meta, id: crypto.randomUUID(), role: 'assistant' as const, text: result },
+      ],
+      events: [
+        { ...event, id: 1, kind: 'status' as const, text: 'Agent · kimi-coding/k3' },
+        { ...event, id: 2, kind: 'message' as const, text: result },
+        { ...event, id: 3, kind: 'status' as const, text: '模型用量' },
+      ],
+      messageCursor: 2,
+    };
+    if (task) vi.spyOn(fake, 'getTask').mockResolvedValue({ ...detail, task });
+    else vi.spyOn(fake, 'getHome').mockResolvedValue({ ...home, ...detail });
+    await mount(fake, task?.id);
+    expect(await screen.findByText(result)).toBeVisible();
+    expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByText(/已执行.*步|Agent · kimi-coding|模型用量|^(状态|消息)$/)).toBeNull();
+    expect(screen.getByText(result).closest('.permanent-stream, .task-content')!.querySelector('details')).toBeNull();
+  });
+
+  test('同一毫秒的问答沿用消息写入顺序，不按随机 ID 重新排序', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const detail = await fake.getHome();
+    const meta = { at, sessionId: detail.home.primarySessionId, senderAgentId: null, senderName: null, agentName: 'Wick', runId: null };
+    detail.messages.push(
+      { ...meta, id: 'ffffffff-ffff-4fff-bfff-ffffffffffff', role: 'user', text: '先看什么？' },
+      { ...meta, id: '00000000-0000-4000-8000-000000000000', role: 'assistant', text: '先看你手上这一项。' },
+    );
+    vi.spyOn(fake, 'getHome').mockResolvedValue(detail);
+    await mount(fake);
+    await screen.findByText('先看你手上这一项。');
+    expect(screen.getAllByRole('article', { name: /^(你|Wick)$/ }).map(node => node.getAttribute('aria-label')))
+      .toEqual(['你', 'Wick']);
+  });
+
+  test('空任务消息按 Tab 只填标题，保留焦点，可继续编辑并回车发送', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const title = '修复 38742 项目登录页点击无响应（仅改 login.css）';
+    const task = fake.seedTask({ title, status: 'succeeded' });
+    await mount(fake, task.id);
+    const input = await screen.findByPlaceholderText(`给「${title}」发消息…`);
+    await userEvent.click(input);
+    await userEvent.tab();
+    expect(input).toHaveValue(title);
+    expect(input).toHaveFocus();
+    expect(input).toHaveProperty('selectionStart', title.length);
+    expect(input).not.toHaveAttribute('aria-keyshortcuts');
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.recordCalls('interveneTask')).toHaveLength(0);
+    await userEvent.tab();
+    expect(input).not.toHaveFocus();
+    await userEvent.clear(input);
+    const key = screen.getByRole('button', { name: '填入任务标题' });
+    expect(key.tabIndex).toBe(-1);
+    expect(input).toHaveAttribute('aria-keyshortcuts', 'Tab');
+    await userEvent.click(key);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue(title);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    await userEvent.keyboard('，只读{Enter}');
+    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toEqual([[
+      expect.objectContaining({ taskId: task.id, text: title + '，只读' }),
+    ]]));
+  });
+
+  test('消息已提交但仍在刷新时，空草稿不接收 Tab', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '等待刷新' });
+    await mount(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const refresh = fake.getWorkspace.bind(fake);
+    vi.spyOn(fake, 'getWorkspace').mockImplementation(async () => { await gate; return refresh(); });
+    await userEvent.type(input, '继续{Enter}');
+    await waitFor(() => expect(input).toBeDisabled());
+    expect(input).toHaveAttribute('aria-readonly', 'false');
+    expectNoTabFill(input);
+    await act(async () => { release(); });
+  });
+
+  test('Tab 不截获组合键、组字、重复和已处理事件，不覆盖空格或已有文字', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '核对截图' });
+    await mount(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
+    for (const init of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true },
+      { isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+      expect(fireEvent.keyDown(input, { key: 'Tab', ...init })).toBe(true);
+    }
+    input.addEventListener('keydown', event => event.preventDefault(), { once: true });
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(input).toHaveValue('');
+    for (const value of [' ', '手动填写']) {
+      fireEvent.change(input, { target: { value } });
+      expect(input).not.toHaveAttribute('aria-keyshortcuts');
+      expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(true);
+      expect(input).toHaveValue(value);
+    }
+  });
+
+  test('Tab 优先填首条建议，点击可选第二条，切换任务时沿用各自草稿', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '核对报告', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), at, role: 'assistant', agentName: 'Wick', senderName: null,
+      sessionId: crypto.randomUUID(), senderAgentId: null, runId: null,
+      text: '已核对。\n\n### 后续建议\n- 查看原文\n- 整理摘要',
+    }] });
+    fake.seedTask({ title: '另一个任务' });
+    await mount(fake, task.id);
+    const first = await screen.findByRole('button', { name: '查看原文' });
+    const input = screen.getByLabelText('任务消息');
+    expect(within(first).getByText('Tab')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getAllByText('Tab')).toHaveLength(1);
+    expect(input).toHaveAttribute('aria-keyshortcuts', 'Tab');
+    await userEvent.click(input);
+    await userEvent.tab();
+    expect(input).toHaveValue('查看原文');
+    expect(input).toHaveFocus();
+    await userEvent.clear(input);
+    await userEvent.click(screen.getByRole('button', { name: '整理摘要' }));
+    expect(input).toHaveValue('整理摘要');
+    expect(input).toHaveFocus();
+    await userEvent.click(screen.getByRole('button', { name: /另一个任务/ }));
+    const other = await screen.findByPlaceholderText('给「另一个任务」发消息…');
+    await userEvent.click(other);
+    await userEvent.tab();
+    expect(other).toHaveValue('另一个任务');
+    await userEvent.click(screen.getByRole('button', { name: /核对报告/ }));
+    expect(await screen.findByLabelText('任务消息')).toHaveValue('整理摘要');
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  });
+
+  test('工作台只在当前任务提供末条报告的追问，切回 Wick 时不串草稿', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    const task = fake.seedTask({ title: '识别窗口', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), at, role: 'assistant', agentName: 'Wick', senderName: null,
+      sessionId: crypto.randomUUID(), senderAgentId: null, runId: null,
+      text: '已提取三个字段。\n\n### 后续建议\n- 提取截图中的会话标题和时间',
+    }] });
+    await mount(fake, task.id);
+    const action = await screen.findByRole('button', { name: '提取截图中的会话标题和时间' });
+    expect(screen.getByRole('button', { name: '语音输入' })).toHaveAccessibleName('语音输入');
+    expect(screen.queryByText('后续建议')).toBeNull();
+    await userEvent.click(action);
+    expect(screen.getByLabelText('任务消息')).toHaveFocus();
+    expect(screen.getByLabelText('任务消息')).toHaveValue('提取截图中的会话标题和时间');
+    expect(screen.queryByRole('group', { name: '建议追问' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
+    expect(await screen.findByLabelText('Wick 消息')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '语音输入' })).toHaveAccessibleName('语音输入');
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
+  });
+
   test('专属对话优先列出待处理与未读交付，只打开所选任务并保留原草稿', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const pending = fake.seedTask({ title: '核对范围', status: 'waiting', pending: [{
@@ -103,83 +439,93 @@ describe('Wick workbench', () => {
     await userEvent.click(permanent);
     expect(await screen.findByLabelText('Wick 消息')).toBeInTheDocument();
     expect(permanent).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(screen.getByTestId('create-task'));
+    expect(within(sidebar).queryByRole('button', { name: /新建任务/ })).toBeNull();
+    expect(within(sidebar).queryByText('⌘N')).toBeNull();
+    expect(screen.queryByTestId('create-task')).toBeNull();
+    await userEvent.click(within(sidebar).getByRole('button', { name: /失败工作/ }));
     expect(permanent).not.toHaveAttribute('aria-current');
-    expect(screen.getByTestId('create-task')).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(permanent);
-    expect(screen.getByTestId('create-task')).not.toHaveAttribute('aria-current');
-    expect(permanent).toHaveAttribute('aria-current', 'page');
+    expect(await screen.findByLabelText('任务标题')).toHaveValue('失败工作');
     expect(fake.recordCalls('createTask')).toHaveLength(0);
     expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
   });
 
-  test('Cmd+N 仅在工作台激活且没有打开弹窗时新建任务', async () => {
+  test.each(['metaKey', 'ctrlKey'])('工作台不拦截 %s+N，也不改变主聊草稿', async modifier => {
     const fake = new FakeWickBridge(); configure(fake);
     uninstall = fake.installAsWindowGlobal();
     await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
     const { rerender } = render(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} active={false} />);
-    fireEvent.keyDown(window, { key: 'n', metaKey: true });
-    expect(screen.queryByRole('heading', { name: '新任务' })).not.toBeInTheDocument();
-
+    const input = screen.getByLabelText('Wick 消息');
+    await userEvent.type(input, '原草稿');
+    const press = () => {
+      expect(fireEvent.keyDown(window, { key: 'n', [modifier]: true })).toBe(true);
+      expect(screen.queryByRole('heading', { name: '新任务' })).toBeNull();
+      expect(screen.getByLabelText('Wick 消息')).toHaveValue('原草稿');
+      expect(input).toHaveFocus();
+    };
+    press();
     rerender(<WorkbenchView selectedTaskId={null} onSelectTask={() => {}} onOpenSettings={() => {}} active />);
     const dialog = document.createElement('div');
     dialog.setAttribute('role', 'dialog');
     document.body.append(dialog);
-    fireEvent.keyDown(window, { key: 'n', metaKey: true });
-    expect(screen.queryByRole('heading', { name: '新任务' })).not.toBeInTheDocument();
+    press();
     dialog.remove();
-
-    fireEvent.keyDown(window, { key: 'n', metaKey: true });
-    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    press();
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
   });
 
-  test('P1-A：另起新任务会丢弃上一份草稿的暂存图', async () => {
+  test('P1-A：已有任务主动移除的暂存图会还给宿主且不会随消息发送', async () => {
     const fake = new FakeWickBridge(); configure(fake);
-    await mount(fake);
-    await userEvent.click(screen.getByTestId('create-task'));
-    seedScopeImage('draft', 'img-old', '旧图.png');
+    const task = fake.seedTask({ title: '移除附件' });
+    await mount(fake, task.id);
+    seedScopeImage(`task:${task.id}`, 'img-old', '旧图.png');
     expect(await screen.findByLabelText('预览图片 旧图.png')).toBeInTheDocument();
+    expectNoTabFill(screen.getByLabelText('任务消息'));
 
-    await userEvent.click(screen.getByTestId('create-task'));
+    await userEvent.click(screen.getByRole('button', { name: '移除图片 旧图.png' }));
     expect(screen.queryByLabelText('预览图片 旧图.png')).not.toBeInTheDocument();
     await waitFor(() => expect(fake.recordCalls('discardStagedImage').at(-1)).toEqual([{ id: 'img-old' }]));
 
-    fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '全新任务' } });
+    fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '纯文字' } });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).not.toHaveProperty('stagedImageIds');
   });
 
-  test('P1-A：提交后立刻新建任务不会重复携带已提交的暂存图', async () => {
+  test('P1-A：提交后立刻切换任务不会重复携带已提交的暂存图', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     fake.completeImagesImmediately = false;
-    await mount(fake);
-    await userEvent.click(screen.getByTestId('create-task'));
-    seedScopeImage('draft', 'img-sent', '已发图.png');
+    const first = fake.seedTask({ title: '第一条' });
+    const second = fake.seedTask({ title: '下一项工作' });
+    await mount(fake, first.id);
+    await screen.findByLabelText('任务消息');
+    seedScopeImage(`task:${first.id}`, 'img-sent', '已发图.png');
     fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '第一条' } });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '第一条', stagedImageIds: ['img-sent'] });
     expect(await screen.findByLabelText('任务标题')).toHaveValue('第一条');
 
-    fireEvent.keyDown(window, { key: 'n', metaKey: true });
-    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /下一项工作/ }));
+    expect(await screen.findByLabelText('任务标题')).toHaveValue(second.title);
+    await screen.findByLabelText('任务消息');
     expect(screen.queryByLabelText('预览图片 已发图.png')).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '第二条' } });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
+    expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).toMatchObject({ taskId: second.id, text: '第二条' });
     expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).not.toHaveProperty('stagedImageIds');
   });
 
-  test('输入区区分 Task 实际模型与常驻默认模型', async () => {
+  test('任务信息保留实际模型，主聊输入不展示默认模型或修改配置', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '专属模型任务' });
     fake.workspace.tasks[0]!.participants = [{ sessionId: task.primarySessionId, name: 'Wick', model: { provider: 'example', model: 'task-special-model', thinkingLevel: 'medium' }, status: 'idle', action: '', error: null, skillIds: ['browser-use'], toolIds: ['list_tabs'] }];
     await mount(fake, task.id);
-    await waitFor(() => expect(screen.getAllByText('task-special-model')).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText('task-special-model')).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: '返回专属对话' }));
-    expect(screen.getByText('sample')).toBeInTheDocument();
+    expect(screen.queryByText('sample')).toBeNull();
+    expect(fake.agentState.settings.agent.model).toBe('sample');
     expect(screen.queryByText('task-special-model')).not.toBeInTheDocument();
   });
 
@@ -196,21 +542,61 @@ describe('Wick workbench', () => {
     expect(input).toHaveValue('');
   });
 
-  test('Home 可选择浏览器标签并随消息发送，交接后仍保留同一目标', async () => {
+  test('主聊发送时确认替换草稿，旧回包保留新文字、网页和文件', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    await mount(fake);
+    const input = screen.getByLabelText('Wick 消息');
+    const target = { browserId: 'chrome-1', tabId: 8 };
+    const file = await fake.stageFileContext({ scope: 'companion', paths: ['/tmp/next-home.md'] });
+    const fileId = file.items[0]!.id;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const send = fake.sendHomeMessage.bind(fake);
+    const pending = vi.spyOn(fake, 'sendHomeMessage').mockImplementationOnce(async request => {
+      await gate;
+      return send(request);
+    });
+    fireEvent.change(input, { target: { value: '上一份草稿' } });
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(pending).toHaveBeenCalledOnce();
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '对照新附件', taskId: null, target, handoffId: 'next-home', stagedFileContextIds: [fileId] },
+    }));
+    await userEvent.click(await screen.findByRole('button', { name: '替换当前草稿' }));
+    await screen.findByText('next-home.md');
+    expect(input).toHaveValue('对照新附件');
+    await act(async () => { release(); });
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
+    expect(input).toHaveValue('对照新附件');
+    expect(screen.getByText('next-home.md')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')[1]?.[0]).toMatchObject({
+      text: '对照新附件', target, stagedFileContextIds: [fileId],
+    }));
+  });
+
+  test('Home 仅展示已交接的浏览器标签，允许移除或随消息发送', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     fake.browserTree.browsers = [{
       browserId: 'chrome-1', browserName: 'Chrome', connectedAt: 1,
       tabs: [{ tabId: 8, windowId: 1, title: '示例页', url: 'https://example.com/', active: true, pinned: false, debuggerAttached: false }],
     }];
     await mount(fake);
+    expect(screen.queryByRole('button', { name: '选择浏览器标签页' })).toBeNull();
+    await act(async () => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, target: { browserId: 'chrome-1', tabId: 8 } } }));
+    expect(await screen.findByText('Chrome · 示例页')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
-    await userEvent.click(screen.getByRole('option', { name: /Chrome · 示例页/ }));
+    await userEvent.click(screen.getByRole('option', { name: '不附带标签页' }));
+    expect(screen.queryByRole('button', { name: '选择浏览器标签页' })).toBeNull();
     await userEvent.type(screen.getByLabelText('Wick 消息'), '读取这个标签页');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendHomeMessage')).toHaveLength(1));
     expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({
-      text: '读取这个标签页', target: { browserId: 'chrome-1', tabId: 8 },
+      text: '读取这个标签页',
     });
+    expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).not.toHaveProperty('target');
 
     await act(async () => {
       fake.emitCompanionEvent({
@@ -232,8 +618,10 @@ describe('Wick workbench', () => {
       tabs: [{ tabId: 8, windowId: 1, title: '示例页', url: 'https://example.com/', active: true, pinned: false, debuggerAttached: false }],
     }];
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
-    await userEvent.click(screen.getByRole('option', { name: /Chrome · 示例页/ }));
+    expect(screen.queryByRole('button', { name: '选择浏览器标签页' })).toBeNull();
+    await act(async () => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, target: { browserId: 'chrome-1', tabId: 8 } } }));
+    expect(await screen.findByText('Chrome · 示例页')).toBeVisible();
     await userEvent.click(screen.getByRole('button', { name: '语音输入' }));
     expect(fake.recordCalls('startVoiceCapture').at(-1)?.[0]).toMatchObject({
       target: { kind: 'home' }, browserTarget: { browserId: 'chrome-1', tabId: 8 },
@@ -261,8 +649,10 @@ describe('Wick workbench', () => {
       ],
     }];
     await mount(fake);
-    await userEvent.click(screen.getByRole('button', { name: '选择浏览器标签页' }));
-    await userEvent.click(screen.getByRole('option', { name: /Chrome · 当前页/ }));
+    expect(screen.queryByRole('button', { name: '选择浏览器标签页' })).toBeNull();
+    await act(async () => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench',
+      handoff: { text: '', taskId: null, target: { browserId: 'chrome-1', tabId: 8 } } }));
+    expect(await screen.findByText('Chrome · 当前页')).toBeVisible();
     await act(async () => {
       fake.emitCompanionEvent({
         kind: 'navigate', view: 'workbench',
@@ -311,7 +701,7 @@ describe('Wick workbench', () => {
     expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(0);
 
     await userEvent.click(screen.getByRole('button', { name: /正在整理/ }));
-    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+    await userEvent.click(await screen.findByText('1 张截图'));
     expect(await screen.findByRole('img', { name: '任务截图' })).toHaveAttribute('src', 'data:image/png;base64,iVBORw0KGgo=');
   });
 
@@ -349,7 +739,7 @@ describe('Wick workbench', () => {
   test('空态使用 Wick 品牌并保持安静聚焦', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
-    expect(screen.getByTestId('walla-buddy-svg')).toBeInTheDocument();
+    expect(screen.getByTestId('wick-mark')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Wick · 专属对话' })).toBeInTheDocument();
     expect(screen.queryByText('把笔记或会议纪要整理成摘要与行动项')).not.toBeInTheDocument();
     expect(screen.queryByText('比较多个网页中的方案、价格与结论')).not.toBeInTheDocument();
@@ -357,65 +747,65 @@ describe('Wick workbench', () => {
     expect(screen.queryByRole('button', { name: '附加当前浏览器标签页' })).not.toBeInTheDocument();
   });
 
-  test('onboarding navigates to model settings and draft-first creation waits for submit', async () => {
+  test('引导可前往模型设置，主聊发送不直接创建任务', async () => {
     const fake = new FakeWickBridge();
     for (let i = 0; i < 6; i++) fake.seedTask({ title: `任务 ${i}` });
     const { onOpenSettings } = await mount(fake);
     await userEvent.click(screen.getByRole('button', { name: '配置模型' }));
     expect(onOpenSettings).toHaveBeenCalledWith('model-usage');
-    await userEvent.click(screen.getByTestId('create-task'));
-    expect(fake.recordCalls('createTask')).toHaveLength(0);
-    expect(screen.getByRole('heading', { name: '新任务' })).toBeInTheDocument();
-    expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
-    expect(screen.queryByText('草稿（发送后创建）')).not.toBeInTheDocument();
-    const draftInput = screen.getByLabelText('任务消息');
-    expect(draftInput).toHaveFocus();
+    expect(screen.queryByRole('button', { name: /新建任务/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '新任务' })).toBeNull();
+    expect(screen.queryByLabelText('任务标题')).toBeNull();
+    expect(screen.queryByText('草稿（发送后创建）')).toBeNull();
+    const draftInput = screen.getByLabelText('Wick 消息');
     await userEvent.type(draftInput, '首条真实内容');
+    expect(draftInput).toHaveFocus();
+    expect(fake.recordCalls('sendHomeMessage')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
-    await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '首条真实内容', operationId: expect.any(String) });
-    await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '首条真实内容' }));
+    await waitFor(() => expect(fake.recordCalls('sendHomeMessage')[0]?.[0]).toMatchObject({ text: '首条真实内容' }));
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
   });
 
-  test('新 Task 空白提交不落库，发送失败保留草稿和请求身份', async () => {
+  test('已有任务空白提交不落库，发送失败保留草稿和请求身份', async () => {
     const fake = new FakeWickBridge(); configure(fake);
-    await mount(fake);
-    await userEvent.click(screen.getByTestId('create-task'));
-    const input = screen.getByLabelText('任务消息');
+    const task = fake.seedTask({ title: '原始标题' });
+    await mount(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '   ' } });
-    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
     expect(fake.recordCalls('createTask')).toHaveLength(0);
 
-    fireEvent.change(input, { target: { value: '保留这条新任务草稿' } });
+    fireEvent.change(input, { target: { value: '保留这条任务草稿' } });
     fake.setNextCallError('sendTaskMessage', { code: 'WICK_500', message: '发送失败' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
-    expect(input).toHaveValue('保留这条新任务草稿');
+    expect(input).toHaveValue('保留这条任务草稿');
     const firstSend = fake.recordCalls('sendTaskMessage')[0];
 
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
-    expect(fake.recordCalls('createTask')[0]?.[0]).toMatchObject({ title: '保留这条新任务草稿', operationId: expect.any(String) });
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
+    expect(firstSend?.[0]).toMatchObject({ taskId: task.id, text: '保留这条任务草稿', requestId: expect.any(String) });
     expect(fake.recordCalls('sendTaskMessage')[1]?.[0]).toEqual(firstSend?.[0]);
   });
 
-  test('新任务首发失败后编辑正文，重试复用已创建任务', async () => {
+  test('已有任务发送失败后编辑正文，重试沿用原任务并更换请求身份', async () => {
     const fake = new FakeWickBridge(); configure(fake);
-    await mount(fake);
-    await userEvent.click(screen.getByTestId('create-task'));
-    const input = screen.getByLabelText('任务消息');
+    const task = fake.seedTask({ title: '原始标题' });
+    await mount(fake, task.id);
+    const input = await screen.findByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '原始标题' } });
     fake.setNextCallError('sendTaskMessage', { code: 'WICK_500', message: '发送失败' });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('发送失败');
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
     const firstSend = fake.recordCalls('sendTaskMessage')[0]?.[0] as { taskId: string; requestId: string };
 
     fireEvent.change(input, { target: { value: '编辑后的正文' } });
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-    expect(fake.recordCalls('createTask')).toHaveLength(1);
+    expect(fake.recordCalls('createTask')).toHaveLength(0);
     const retry = fake.recordCalls('sendTaskMessage')[1]?.[0] as { taskId: string; requestId: string; text: string };
     expect(retry).toMatchObject({ taskId: firstSend.taskId, text: '编辑后的正文' });
     expect(retry.requestId).not.toBe(firstSend.requestId);
@@ -436,6 +826,8 @@ describe('Wick workbench', () => {
     await userEvent.click(screen.getByRole('button', { name: '更多任务操作' }));
     await userEvent.click(screen.getByRole('button', { name: '删除' }));
     const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveAccessibleName('确认删除任务「新标题」？');
+    expect(dialog).toHaveAccessibleDescription(/受管产物和覆写备份/);
     expect(dialog).toHaveTextContent('历史用量记录会保留');
     expect(fake.recordCalls('deleteTask')).toHaveLength(0);
     await userEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
@@ -470,7 +862,9 @@ describe('Wick workbench', () => {
     expect(await screen.findByText('请先核对外部执行结果')).toBeInTheDocument();
     const input = await screen.findByLabelText('任务消息');
     expect(input).toBeDisabled();
-    expect(screen.getByRole('button', { name: '发送' })).toHaveClass('bg-[var(--bg-elevated)]');
+    expectNoTabFill(input);
+    expect(screen.getByRole('button', { name: '语音输入' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加文件' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '我已核对并确认' })).toHaveClass('bg-[var(--accent-solid)]');
     await userEvent.click(screen.getByRole('button', { name: '我已核对并确认' }));
     await waitFor(() => expect(screen.queryByText('请先核对外部执行结果')).not.toBeInTheDocument());
@@ -492,7 +886,7 @@ describe('Wick workbench', () => {
     fake.screenshots.set('good.png', 'data:image/png;base64,iVBORw0KGgo=');
     fake.setNextCallError('getTaskScreenshot', { code: 'WICK_403', message: '禁止访问' });
     await mount(fake, task.id);
-    await userEvent.click(await screen.findByText('已执行 2 步 · 含 2 张截图'));
+    await userEvent.click(await screen.findByText('2 张截图'));
     expect(await screen.findByText('截图不可用')).toBeInTheDocument();
     await userEvent.click(await screen.findByRole('button', { name: '预览截图' }));
     const dialog = screen.getByRole('dialog');
@@ -504,6 +898,7 @@ describe('Wick workbench', () => {
     const fake = new FakeWickBridge(); configure(fake); const paused = fake.seedTask({ title: '暂停任务', status: 'paused', paused: true });
     await mount(fake, paused.id);
     const input = await screen.findByLabelText('任务消息');
+    expectNoTabFill(input);
     fireEvent.change(input, { target: { value: '字'.repeat(4001) } });
     await userEvent.click(screen.getByRole('button', { name: '发送介入指令' }));
     expect(screen.getByRole('alert')).toHaveTextContent('4000');
@@ -513,7 +908,7 @@ describe('Wick workbench', () => {
   test('running pause control calls pauseTask', async () => {
     const fake = new FakeWickBridge(); configure(fake); const task = fake.seedTask({ title: '执行中', status: 'running' });
     await mount(fake, task.id);
-    await screen.findByLabelText('任务消息');
+    expectNoTabFill(await screen.findByLabelText('任务消息'));
     await userEvent.click(screen.getByRole('button', { name: '暂停' }));
     await waitFor(() => expect(fake.recordCalls('pauseTask').at(-1)).toEqual([{ taskId: task.id }]));
   });
@@ -525,11 +920,17 @@ describe('Wick workbench', () => {
       fake.setNextCallError('sendTaskMessage', { code: 'INTERNAL_ERROR', message: '连接中断' });
       await mount(fake, task.id);
       const input = await screen.findByLabelText('任务消息');
+      await act(async () => {
+        await useAppStore.getState().stageFileContextPaths(`task:${task.id}`, ['/tmp/receipt.md'], task.id);
+      });
+      expect(screen.getByText('receipt.md')).toBeInTheDocument();
+      expectNoTabFill(input);
       await userEvent.type(input, '保留这条');
       await userEvent.click(screen.getByRole('button', { name: '发送' }));
       await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
       if (result === 'applied') await waitFor(() => expect(input).toHaveValue(''));
       else { expect(input).toHaveValue('保留这条'); expect(await screen.findByRole('alert')).toHaveTextContent('草稿已保留'); }
+      expect(Boolean(screen.queryByText('receipt.md'))).toBe(result !== 'applied');
       expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1);
     });
   }
@@ -565,6 +966,7 @@ describe('Wick workbench', () => {
     await mount(fake, task.id);
     expect(await screen.findByText('恢复归档后可继续')).toBeInTheDocument();
     expect(await screen.findByLabelText('任务消息')).toBeDisabled();
+    expectNoTabFill(screen.getByLabelText('任务消息'));
     await userEvent.click(screen.getByRole('button', { name: '更多任务操作' }));
     await userEvent.click(screen.getByRole('button', { name: '恢复' }));
     await waitFor(() => expect(fake.recordCalls('archiveTask').at(-1)).toEqual([{ taskId: task.id, archived: false }]));
@@ -576,7 +978,7 @@ describe('Wick workbench', () => {
     await mount(fake, task.id);
     const input = await screen.findByLabelText('任务消息');
     fireEvent.change(input, { target: { value: '  ' } });
-    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
     expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
     fireEvent.change(input, { target: { value: '字'.repeat(20001) } });
@@ -617,7 +1019,8 @@ describe('Wick workbench', () => {
     await mount(fake, task.id);
     expect(screen.getByRole('button', { name: '配置模型' })).toHaveClass('bg-[var(--accent-solid)]');
     expect(await screen.findByRole('button', { name: '批准执行' })).toHaveClass('bg-[var(--bg-elevated)]');
-    expect(screen.getByRole('button', { name: /^发送$/ })).toHaveClass('bg-[var(--bg-elevated)]');
+    expect(screen.queryByRole('button', { name: /^发送$/ })).toBeNull();
+    expect(screen.getByRole('button', { name: '语音输入' })).toBeDisabled();
   });
 
   test('高危审批在工作台展示目标与风险，批准不再提供永久免批', async () => {
@@ -700,7 +1103,7 @@ describe('Wick workbench', () => {
       browserAction: { name: 'observe', browserId: 'fixture-browser', tabId: 1, outcome: 'completed', summary: '已观察任务页面', screenshot: 'bad.png' } }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail); fake.screenshots.set('bad.png', 'data:image/png;base64,invalid');
     await mount(fake, task.id);
-    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+    await userEvent.click(await screen.findByText('1 张截图'));
     const img = await screen.findByRole('img', { name: '任务截图' });
     fireEvent.error(img);
     expect(await screen.findByText('截图不可用')).toBeInTheDocument();
@@ -708,7 +1111,7 @@ describe('Wick workbench', () => {
   });
 
 
-  test('empty permanent state has no starter cards or duplicate browser entry, while new draft still opens', async () => {
+  test('empty permanent state has no starter cards, duplicate browser entry or manual task composer', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     expect(screen.getByRole('heading', { name: 'Wick · 专属对话' })).toBeInTheDocument();
@@ -716,16 +1119,20 @@ describe('Wick workbench', () => {
     expect(screen.queryByText('调研网页')).not.toBeInTheDocument();
     expect(screen.queryByText('梳理计划')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '附加当前浏览器标签页' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByTestId('create-task'));
-    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
-    expect(screen.getByLabelText('任务消息')).toHaveValue('');
-    expect(screen.getByLabelText('任务消息')).toHaveFocus();
+    expect(screen.queryByRole('button', { name: /新建任务/ })).toBeNull();
+    expect(screen.queryByRole('heading', { name: '新任务' })).toBeNull();
+    expect(screen.queryByLabelText('任务消息')).toBeNull();
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('');
+    await userEvent.click(screen.getByLabelText('Wick 消息'));
+    expect(screen.getByLabelText('Wick 消息')).toHaveFocus();
   });
 
-  test('任务详情输入区切换模型携带当前 taskId', async () => {
+  test('独立模型选择器切换模型携带当前 taskId', async () => {
     const fake = new FakeWickBridge(); configureCatalog(fake);
     const task = fake.seedTask({ title: '任务级模型' });
-    await mount(fake, task.id);
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    render(<ComposerModelPicker taskId={task.id} />);
     await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     await userEvent.click(within(list).getByRole('option', { name: /视觉模型/ }));
@@ -739,7 +1146,9 @@ describe('Wick workbench', () => {
   test('P2：模型选择器支持方向键在选项间移动', async () => {
     const fake = new FakeWickBridge(); configureCatalog(fake);
     const task = fake.seedTask({ title: '键盘模型' });
-    await mount(fake, task.id);
+    uninstall = fake.installAsWindowGlobal();
+    await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+    render(<ComposerModelPicker taskId={task.id} />);
     await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
     const list = await screen.findByRole('listbox', { name: '示例供应商 的模型' });
     const options = within(list).getAllByRole('option');
@@ -765,6 +1174,7 @@ describe('Wick workbench', () => {
     await mount(fake, task.id);
     expect(await screen.findByText('请先处理上方待办。')).toBeInTheDocument();
     expect(await screen.findByLabelText('任务消息')).toBeDisabled();
+    expectNoTabFill(screen.getByLabelText('任务消息'));
     await userEvent.type(screen.getByLabelText('补充回答'), '已补充');
     await userEvent.click(screen.getByRole('button', { name: '提交回答' }));
     await waitFor(() => expect(screen.getByLabelText('任务消息')).not.toBeDisabled());
@@ -809,7 +1219,7 @@ describe('Wick workbench', () => {
     await waitFor(() => expect(fake.recordCalls('respondToTaskRequest').at(-1)).toEqual([{ taskId: task.id, sessionId, requestId, answer: { confirmed: false } }]));
   });
 
-  test('localized execution trace renders Chinese labels and archived view hides active alerts', async () => {
+  test('归档任务不显示无附件的浏览器流水或活跃待办', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const sessionId = crypto.randomUUID();
     fake.seedTask({ title: '活跃待办', primarySessionId: sessionId, latestRun: reviewRun(sessionId), browserOutcomeUncertain: true });
@@ -821,8 +1231,8 @@ describe('Wick workbench', () => {
     }];
     vi.spyOn(fake, 'getTask').mockResolvedValue(detail);
     await mount(fake, archivedTask.id);
-    await userEvent.click(await screen.findByText('已执行 1 步'));
-    expect(await screen.findByText('浏览器 · 已完成')).toBeInTheDocument();
+    expect(await screen.findByLabelText('任务消息')).toBeInTheDocument();
+    expect(screen.queryByText(/已执行.*步|访问页面|浏览器 · 已完成/)).toBeNull();
     await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
     expect(screen.queryByRole('region', { name: '待处理队列' })).not.toBeInTheDocument();
   });
@@ -866,24 +1276,21 @@ describe('Wick workbench', () => {
     expect(home.id).toBeTruthy();
   });
 
-  test('P1-B：伴侣“新建独立任务”交接打开新任务输入框，不覆盖当前任务草稿', async () => {
+  test('P1-B：拒收旧新建交接并保留当前任务草稿与焦点', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '原任务', status: 'succeeded' });
     await mount(fake, task.id);
     await userEvent.type(await screen.findByLabelText('任务消息'), '原任务草稿');
 
+    const handoffId = crypto.randomUUID();
     act(() => fake.emitCompanionEvent({
       kind: 'navigate', view: 'workbench',
-      handoff: { text: '岛上的新任务', taskId: null, newTask: true, handoffId: crypto.randomUUID() },
+      handoff: { text: '岛上的新任务', taskId: null, newTask: true, handoffId },
     }));
 
-    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
-    expect(screen.getByLabelText('任务消息')).toHaveValue('岛上的新任务');
-    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
-      { handoffId: expect.any(String), ok: true },
-    ]));
-
-    await userEvent.click(screen.getByRole('button', { name: /原任务/ }));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff')).toEqual([[{ handoffId, ok: false }]]));
+    expect(screen.queryByRole('heading', { name: '新任务' })).toBeNull();
+    expect(screen.getByLabelText('任务消息')).toHaveFocus();
     expect(await screen.findByLabelText('任务标题')).toHaveValue('原任务');
     expect(screen.getByLabelText('任务消息')).toHaveValue('原任务草稿');
   });
@@ -907,7 +1314,33 @@ describe('Wick workbench', () => {
     ]));
   });
 
-  test('P1-B：伴侣空草稿选择新建任务时打开空白新任务输入框', async () => {
+  test('拒收旧新建交接中的浏览器标签和附件，保留主聊待确认项', async () => {
+    const fake = new FakeWickBridge(); configure(fake);
+    await mount(fake);
+    await userEvent.type(screen.getByLabelText('Wick 消息'), '主聊草稿');
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: { text: '正常交接', taskId: null, handoffId: 'pending' },
+    }));
+    const banner = await screen.findByRole('region', { name: '伴侣草稿待确认' });
+    act(() => fake.emitCompanionEvent({
+      kind: 'navigate', view: 'workbench',
+      handoff: {
+        text: '主聊草稿', newTask: true, handoffId: 'legacy', target: { browserId: 'chrome-1', tabId: 8 },
+        stagedImageIds: ['legacy-img'], stagedFileContextIds: ['legacy-file'],
+      },
+    }));
+    await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff')).toEqual([[{ handoffId: 'legacy', ok: false }]]));
+    expect(fake.recordCalls('adoptStagedImages')).toHaveLength(0);
+    expect(fake.recordCalls('adoptFileContext')).toHaveLength(0);
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('主聊草稿');
+    expect(banner).toHaveTextContent('正常交接');
+    await userEvent.click(within(banner).getByRole('button', { name: '替换当前草稿' }));
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('正常交接');
+    expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([{ handoffId: 'pending', ok: true }]);
+  });
+
+  test('P1-B：拒收旧新建空草稿，无交接 ID 不发回执', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     await mount(fake);
     act(() => fake.emitCompanionEvent({
@@ -915,8 +1348,8 @@ describe('Wick workbench', () => {
       handoff: { text: '', taskId: null, newTask: true },
     }));
 
-    expect(await screen.findByRole('heading', { name: '新任务' })).toBeInTheDocument();
-    expect(screen.getByLabelText('任务消息')).toHaveValue('');
+    expect(screen.queryByRole('heading', { name: '新任务' })).toBeNull();
+    expect(screen.getByLabelText('Wick 消息')).toHaveValue('');
     expect(fake.recordCalls('acknowledgeCompanionHandoff')).toHaveLength(0);
   });
 
@@ -1049,7 +1482,7 @@ describe('Wick workbench', () => {
     const getTaskSpy = vi.spyOn(fake, 'getTask').mockResolvedValue(detail1);
 
     await mount(fake, task.id);
-    await userEvent.click(await screen.findByText('已执行 1 步 · 含 1 张截图'));
+    await userEvent.click(await screen.findByText('1 张截图'));
     expect(await screen.findByText('加载截图…')).toBeInTheDocument();
 
     // Update task events while shot-a.png is still in flight
@@ -1094,13 +1527,14 @@ describe('Wick workbench', () => {
     await userEvent.click(screen.getByRole('tab', { name: '已归档' }));
     await userEvent.click(await screen.findByRole('button', { name: '更多操作' }));
     await userEvent.click(await screen.findByRole('button', { name: '删除任务' }));
-    expect(await screen.findByRole('alertdialog')).toBeInTheDocument();
+    const dialog = await screen.findByRole('alertdialog', { name: '确认删除任务「已重命名任务」？' });
+    expect(dialog).toHaveAccessibleDescription(/受管产物和覆写备份/);
     await userEvent.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => expect(fake.recordCalls('deleteTask').at(-1)).toEqual([{ taskId: task.id }]));
     expect(screen.queryByRole('button', { name: /已重命名任务/ })).not.toBeInTheDocument();
   });
 
-  test('TaskDetail 手动展开 55 条执行记录保留阅读位置，新消息仅在贴底时自动跟随', async () => {
+  test('TaskDetail 手动展开附件保留阅读位置，新消息仅在贴底时自动跟随', async () => {
     const fake = new FakeWickBridge(); configure(fake);
     const task = fake.seedTask({ title: '长执行记录任务', status: 'succeeded' });
     const messageMeta = { at, senderAgentId: null, runId: null, sessionId: task.primarySessionId, agentName: 'Wick', senderName: null };
@@ -1116,6 +1550,10 @@ describe('Wick workbench', () => {
       kind: 'status' as const,
       text: `步骤记录 ${i + 1}`,
       exitCode: 0,
+      localFileAction: {
+        action: 'write' as const, outcome: 'completed' as const, scope: 'artifact' as const,
+        path: `report-${i + 1}.md`, sizeBytes: 42, summary: '已写入报告',
+      },
     }));
     let currentDetail = { task, messages: [...messages], events, runs: [], messageCursor: 2 };
     vi.spyOn(fake, 'getTask').mockImplementation(async () => currentDetail);
@@ -1132,10 +1570,10 @@ describe('Wick workbench', () => {
 
     const content = container.querySelector('.task-content') as HTMLDivElement;
     expect(content).toBeTruthy();
-    let mockScrollHeight = 1000;
+    const scrollHeight = () => content.querySelector('details[open] [aria-label="任务产物"]') ? 2600 : 1000;
     const mockClientHeight = 400;
     let mockScrollTop = 600;
-    Object.defineProperty(content, 'scrollHeight', { configurable: true, get: () => mockScrollHeight });
+    Object.defineProperty(content, 'scrollHeight', { configurable: true, get: scrollHeight });
     Object.defineProperty(content, 'clientHeight', { configurable: true, get: () => mockClientHeight });
     Object.defineProperty(content, 'scrollTop', {
       configurable: true,
@@ -1143,27 +1581,24 @@ describe('Wick workbench', () => {
       set: (value: number) => { mockScrollTop = value; },
     });
     const scrollToSpy = vi.fn(({ top }: { top?: number }) => {
-      if (typeof top === 'number') mockScrollTop = Math.max(0, Math.min(mockScrollHeight - mockClientHeight, top));
+      if (typeof top === 'number') mockScrollTop = Math.max(0, Math.min(scrollHeight() - mockClientHeight, top));
     });
     (content as unknown as { scrollTo: typeof scrollToSpy }).scrollTo = scrollToSpy;
 
-    expect(await screen.findByText('已执行 55 步')).toBeInTheDocument();
+    const summary = await screen.findByText('55 个文件');
+    expect(screen.queryByText('report-55.md')).toBeNull();
     scrollToSpy.mockClear();
 
-    const traceDetails = container.querySelector('details.execution-trace') as HTMLDetailsElement;
-    expect(traceDetails).toBeTruthy();
-    traceDetails.open = true;
-    mockScrollHeight = 2600;
-    fireEvent(traceDetails, new Event('toggle'));
+    await userEvent.click(summary);
+    expect(await screen.findByText('report-55.md')).toBeVisible();
+    expect(screen.queryByText(/步骤记录/)).toBeNull();
 
     expect(scrollToSpy).not.toHaveBeenCalled();
     expect(mockScrollTop).toBe(600);
-    expect(screen.getByRole('button', { name: '回到底部' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '回到底部' })).toBeInTheDocument();
 
-    traceDetails.open = false;
-    mockScrollHeight = 1000;
-    fireEvent(traceDetails, new Event('toggle'));
-    expect(screen.queryByRole('button', { name: '回到底部' })).not.toBeInTheDocument();
+    await userEvent.click(summary);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '回到底部' })).not.toBeInTheDocument());
 
     scrollToSpy.mockClear();
     currentDetail = {
@@ -1197,7 +1632,7 @@ test('纯文本伴侣交接不会清空已暂存的截图', async () => {
   const task = fake.seedTask({ title: '交接任务' });
   await mount(fake, task.id);
 
-  await userEvent.click(await screen.findByRole('button', { name: '看屏幕' }));
+  await act(async () => useAppStore.getState().captureScreen(`task:${task.id}`, { mode: 'cursor-display' }));
   await waitFor(() => expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1));
 
   act(() => {
@@ -1209,22 +1644,13 @@ test('纯文本伴侣交接不会清空已暂存的截图', async () => {
   expect(useAppStore.getState().screenContexts[`task:${task.id}`]?.stagedImages).toHaveLength(1);
 });
 
-test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId 对账，换图也不串号', async () => {
+test('⑪：已有任务首发回包失败时用实际发送的 taskId/requestId 和图片对账', async () => {
   const fake = new FakeWickBridge(); configureCatalog(fake);
   fake.agentState.settings.agent = { provider: 'example', model: 'vision-model', thinkingLevel: 'medium' };
-  await mount(fake);
-  await userEvent.click(screen.getByTestId('create-task'));
-
-  // 首发前先暂存一张图，让 requestId 在发送瞬间才被轮换（草稿快照里的还是旧值）。
-  act(() => {
-    const scope = useAppStore.getState().screenContexts['draft'] ?? { stagedImages: [], windows: [], busy: false, error: null, permissionError: false, stagingEpoch: 0 };
-    useAppStore.setState({
-      screenContexts: {
-        ...useAppStore.getState().screenContexts,
-        draft: { ...scope, stagedImages: [{ id: 'img-first', source: 'paste', label: '首图.png', mimeType: 'image/png', previewDataUrl: 'data:image/png;base64,AA', byteLength: 2 }] },
-      },
-    });
-  });
+  const task = fake.seedTask({ title: '核对图片' });
+  await mount(fake, task.id);
+  await screen.findByLabelText('任务消息');
+  seedScopeImage(`task:${task.id}`, 'img-first', '首图.png');
 
   const sent: Parameters<FakeWickBridge['sendTaskMessage']>[0][] = [];
   const original = fake.sendTaskMessage.bind(fake);
@@ -1238,10 +1664,11 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
 
   await waitFor(() => expect(fake.recordCalls('getTaskSubmission')).toHaveLength(1));
-  const created = fake.recordCalls('createTask')[0]?.[0] as { operationId: string };
+  expect(fake.recordCalls('createTask')).toHaveLength(0);
   const sendCall = sent[0]!;
   const reconcile = fake.recordCalls('getTaskSubmission')[0]?.[0] as { taskId: string; requestId: string; stagedImageIds?: string[] };
-  expect(created.operationId).toBeTruthy();
+  expect(sendCall.taskId).toBe(task.id);
+  expect(sendCall.requestId).toBeTruthy();
   expect(reconcile.taskId).toBe(sendCall.taskId);
   expect(reconcile.requestId).toBe(sendCall.requestId);
   expect(reconcile.stagedImageIds).toEqual(['img-first']);
@@ -1250,66 +1677,69 @@ test('⑪：新草稿首发回包失败时用实际发送的 taskId/requestId �
   fake.sendTaskMessage = original;
 });
 
-test('建任务期间草稿被同文交接替换时，旧 taskId 不得并进新草稿', async () => {
+test('发送期间收到同文交接，旧回包不清除交接草稿，再发时使用独立请求', async () => {
   const fake = new FakeWickBridge(); configure(fake);
-  await mount(fake);
-  await userEvent.click(screen.getByTestId('create-task'));
-
-  // 卡住建任务回包，让交接在 await 期间落地并替换草稿。
-  let releaseCreate!: () => void;
-  const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
-  const originalCreate = fake.createTask.bind(fake);
-  fake.createTask = async (input) => {
-    await createGate;
-    return originalCreate(input);
-  };
-
-  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '同一句草稿' } });
+  const task = fake.seedTask({ title: '同文交接' });
+  await mount(fake, task.id);
+  const input = await screen.findByLabelText('任务消息');
+  seedScopeImage(`task:${task.id}`, 'img-first', '首图.png');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const send = fake.sendTaskMessage.bind(fake);
+  const pending = vi.spyOn(fake, 'sendTaskMessage').mockImplementationOnce(async input => {
+    await gate;
+    return send(input);
+  });
+  fireEvent.change(input, { target: { value: '同一句草稿' } });
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
-  await screen.findByRole('button', { name: '创建中' });
-
+  expect(pending).toHaveBeenCalledOnce();
+  const file = await fake.stageFileContext({ scope: 'companion', paths: ['/tmp/next-task.md'] });
+  const fileId = file.items[0]!.id;
   act(() => {
-    useAppStore.setState({ companionHandoff: { text: '同一句草稿', newTask: true, handoffId: crypto.randomUUID() } });
+    useAppStore.setState({ companionHandoff: {
+      text: '同一句草稿', taskId: task.id, handoffId: 'same-text', stagedFileContextIds: [fileId],
+    } });
   });
   await waitFor(() => expect(fake.recordCalls('acknowledgeCompanionHandoff').at(-1)).toEqual([
-    expect.objectContaining({ ok: true }),
+    { handoffId: 'same-text', ok: true },
   ]));
 
-  releaseCreate();
-  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-  await screen.findByRole('button', { name: '发送' });
+  await act(async () => { release(); });
+  await waitFor(() => expect(screen.getByRole('button', { name: '发送' })).toBeEnabled());
   expect(screen.getByLabelText('任务消息')).toHaveValue('同一句草稿');
-
-  // 新草稿是新的一份：再次发送必须新建任务，而不是落进上一份草稿建出的任务。
+  expect(screen.getByText('next-task.md')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
   await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(2));
-  expect(fake.recordCalls('createTask')).toHaveLength(2);
-  const sends = fake.recordCalls('sendTaskMessage') as [{ taskId: string }][];
-  expect(sends[1]?.[0].taskId).not.toBe(sends[0]?.[0].taskId);
+  expect(fake.recordCalls('createTask')).toHaveLength(0);
+  const [first, second] = pending.mock.calls;
+  expect(first![0]).toMatchObject({ taskId: task.id, stagedImageIds: ['img-first'] });
+  expect(second![0]).toMatchObject({ taskId: task.id, text: '同一句草稿', stagedFileContextIds: [fileId] });
+  expect(second![0]).not.toHaveProperty('stagedImageIds');
+  expect(second![0].requestId).not.toBe(first![0].requestId);
 });
 
-test('后台有任务运行时，工作台新建草稿仍可并发提交并进入运行态', async () => {
+test('后台有任务运行时，工作台其他已有任务仍可并发提交并进入运行态', async () => {
   const fake = new FakeWickBridge(); configure(fake);
   const running = fake.seedTask({ title: '运行中的后台任务', status: 'running' });
-  await mount(fake);
+  const other = fake.seedTask({ title: '并发执行的任务' });
+  await mount(fake, other.id);
   expect(useAppStore.getState().workspace?.tasks.filter(task => task.status === 'running').map(task => task.id)).toEqual([running.id]);
 
-  await userEvent.click(screen.getByTestId('create-task'));
-  fireEvent.change(screen.getByLabelText('任务消息'), { target: { value: '并发执行的新草稿任务' } });
+  fireEvent.change(await screen.findByLabelText('任务消息'), { target: { value: '并发执行的任务' } });
   const sendButton = screen.getByRole('button', { name: '发送' });
   expect(sendButton).not.toBeDisabled();
   await userEvent.click(sendButton);
 
-  await waitFor(() => expect(fake.recordCalls('createTask')).toHaveLength(1));
+  expect(fake.recordCalls('createTask')).toHaveLength(0);
   await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toHaveLength(1));
-  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ text: '并发执行的新草稿任务' });
+  expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: other.id, text: '并发执行的任务' });
   await waitFor(() => {
     const runningIds = useAppStore.getState().workspace?.tasks
       .filter(item => item.status === 'running')
       .map(item => item.id) ?? [];
     expect(runningIds).toHaveLength(2);
     expect(runningIds).toContain(running.id);
-    expect(useAppStore.getState().workspace?.tasks.find(item => item.title === '并发执行的新草稿任务')?.status).toBe('running');
+    expect(useAppStore.getState().workspace?.tasks.find(item => item.id === other.id)?.status).toBe('running');
   });
 });
 

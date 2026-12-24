@@ -17,7 +17,7 @@ export function PromptInput({ onSubmit, children, className, ...props }: PromptI
         {...props}
         onSubmit={onSubmit}
         className={cn(
-          'rounded-[20px] border border-[var(--border-strong)] bg-[var(--bg-card)] px-3 pb-3 pt-4 shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--accent-solid)]/80',
+          'rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 pb-3 pt-4 shadow-[var(--shadow-composer)] transition-[border-color,box-shadow] duration-150 focus-within:border-[var(--focus-ring)] focus-within:ring-2 focus-within:ring-[var(--focus-ring)]/15',
           className,
         )}
       >

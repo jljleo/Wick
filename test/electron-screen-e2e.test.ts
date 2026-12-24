@@ -148,7 +148,7 @@ async function createHarness() {
       openAccessibilitySettings: async () => {},
       getFrontmostContext: async () => ({
         appName: 'Safari', bundleId: 'com.apple.Safari', pid: 4242,
-        windowTitle: '示例页面', selectedText: null,
+        windowTitle: '示例页面', windowId: 7, selectedText: null,
       }),
       captureScreen: async () => {
         desktopCaptureCalls += 1;
@@ -332,6 +332,7 @@ async function createHarness() {
 
   const window = windows[0];
   assert.ok(window);
+  assert.equal(window.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
   const event = {
     sender: window.webContents,
     senderFrame: window.webContents.mainFrame,
@@ -342,15 +343,13 @@ async function createHarness() {
     return handler(event, input) as Promise<BridgeResult<T>>;
   };
   const call = <T>(channel: string, input?: unknown) => invokeResult<T>(channel, input);
-  const companionWindow = windows.find(candidate => candidate !== window);
-  const companionEvent = companionWindow
-    ? { sender: companionWindow.webContents, senderFrame: companionWindow.webContents.mainFrame } as unknown as IpcMainInvokeEvent
-    : null;
-  const companionValue = async <T>(channel: string, input?: unknown) => {
+  const mainValue = async <T>(channel: string, input?: unknown) => {
+    const main = windows.find(candidate => candidate.webContents.mainFrame.url.endsWith('?window=main'));
+    assert.ok(main, 'main window must exist');
+    const mainEvent = { sender: main.webContents, senderFrame: main.webContents.mainFrame } as unknown as IpcMainInvokeEvent;
     const handler = handlers.get(channel);
     assert.ok(handler, channel);
-    assert.ok(companionEvent, 'companion window must exist');
-    const result = await handler(companionEvent, input) as BridgeResult<T>;
+    const result = await handler(mainEvent, input) as BridgeResult<T>;
     assert.ok(result.ok, JSON.stringify(result));
     return result.value;
   };
@@ -423,7 +422,7 @@ async function createHarness() {
     runtime,
     screenCaptureCalls: () => screenCaptureCalls,
     desktopCaptureCalls: () => desktopCaptureCalls,
-    companionValue,
+    mainValue,
     value,
     rejected,
     detail,
@@ -672,7 +671,8 @@ test('Wave4-05 静默自动看屏：岛面提交抓一帧且零落盘，主窗�
     assert.equal(sessionText.includes(testPixelPng.toString('base64')), false, 'session.jsonl 不得含 base64');
 
     harness.runtime.faux!.setResponses([reply('主窗继续。')]);
-    await harness.companionValue('tasks:send', { taskId: task.id, text: '主窗继续', requestId: randomUUID() });
+    await harness.value('window:main-open', { view: 'workbench' });
+    await harness.mainValue('tasks:send', { taskId: task.id, text: '主窗继续', requestId: randomUUID() });
     await harness.settled(task.id);
     assert.equal(harness.desktopCaptureCalls(), 1, '主工作台提交不触发自动抓屏');
   } finally {

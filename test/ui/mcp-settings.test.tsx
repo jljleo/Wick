@@ -34,7 +34,7 @@ function server(over: Partial<McpServerView> = {}): McpServerView {
   };
 }
 
-test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注', async () => {
+test('MCP 区块展示连接状态、工具数量与单工具权限标注', async () => {
   const fake = new FakeWickBridge();
   fake.mcpState = {
     servers: [
@@ -54,13 +54,14 @@ test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注'
   await mount(fake);
   expect(await screen.findByText('Fixture MCP')).toBeInTheDocument();
   expect(screen.getByText('已启用')).toBeInTheDocument();
+  expect(screen.getByText('已配置 3 个服务 · 2 个工具已启用')).toBeInTheDocument();
   expect(screen.getByText('待测试')).toBeInTheDocument();
   expect(screen.getByText('待重新信任')).toBeInTheDocument();
-  expect(screen.getByText(/活跃工具 2 \/ 40/)).toBeInTheDocument();
+  expect(screen.getByText(/已启用 2 \/ 40 个工具/)).toBeInTheDocument();
   expect(screen.getByText('read_echo')).toBeInTheDocument();
-  expect(screen.getAllByText('只读免批').length).toBeGreaterThan(0);
-  expect(screen.getAllByText('逐次审批').length).toBeGreaterThan(0);
-  expect(screen.getByText(/Streamable HTTP · https:\/\/mcp\.example\.com\/mcp/)).toBeInTheDocument();
+  expect(screen.getAllByText('读取无需确认').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('执行前确认').length).toBeGreaterThan(0);
+  expect(screen.getByText(/远程服务 · https:\/\/mcp\.example\.com\/mcp/)).toBeInTheDocument();
   expect(screen.getAllByText(/未连接（按需懒加载）/).length).toBeGreaterThan(0);
   // 密钥只以键名出现，值永不回显。
   expect(screen.getAllByText(/环境变量 1 项/).length).toBeGreaterThan(0);
@@ -68,7 +69,7 @@ test('MCP 区块展示状态徽标、活跃工具上限与单工具读写标注'
   expect(fake.recordCalls('mcpList')).toHaveLength(1);
 });
 
-test('同时标记只读与破坏性的工具按逐次审批展示，不误标免批', async () => {
+test('同时标记只读与破坏性的工具按执行前确认展示，不误标直接读取', async () => {
   const fake = new FakeWickBridge();
   fake.mcpState = {
     servers: [server({
@@ -80,9 +81,9 @@ test('同时标记只读与破坏性的工具按逐次审批展示，不误标�
   };
   await mount(fake);
   expect(await screen.findByText('both_hints')).toBeInTheDocument();
-  expect(screen.getByText('逐次审批')).toBeInTheDocument();
+  expect(screen.getAllByText('执行前确认').length).toBeGreaterThan(0);
   expect(screen.getByText('破坏性')).toBeInTheDocument();
-  expect(screen.queryByText('只读免批')).not.toBeInTheDocument();
+  expect(screen.queryByText('读取无需确认')).not.toBeInTheDocument();
 });
 
 test('测试连接展示真实工具预览，信任并启用使用预览指纹', async () => {
@@ -180,6 +181,9 @@ test('新增表单、mcpServers JSON 导入与删除都经过宿主 IPC', async 
   await mount(fake);
   expect(await screen.findByText(/尚未配置 MCP Server/)).toBeInTheDocument();
 
+  expect(screen.queryByLabelText('MCP Server 名称')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '添加 MCP' }));
+
   fireEvent.change(screen.getByLabelText('MCP Server 名称'), { target: { value: 'Stdio Draft' } });
   fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'node' } });
   fireEvent.change(screen.getByLabelText('命令参数'), { target: { value: 'server.mjs --flag' } });
@@ -192,16 +196,32 @@ test('新增表单、mcpServers JSON 导入与删除都经过宿主 IPC', async 
   }));
   expect(await screen.findByText('Stdio Draft')).toBeInTheDocument();
 
+  await userEvent.click(screen.getByRole('button', { name: '导入配置' }));
   fireEvent.change(screen.getByLabelText('mcpServers JSON'), {
     target: { value: JSON.stringify({ mcpServers: { Remote: { url: 'https://mcp.example.com/mcp' } } }) },
   });
-  await userEvent.click(screen.getByRole('button', { name: '导入' }));
+  await userEvent.click(screen.getByRole('button', { name: '导入配置' }));
   await waitFor(() => expect(fake.recordCalls('mcpImportJson')[0]?.[0]).toMatchObject({ json: expect.stringContaining('mcpServers') }));
   expect(await screen.findByText('Remote')).toBeInTheDocument();
 
   await userEvent.click(screen.getAllByRole('button', { name: '删除' })[0]!);
   await waitFor(() => expect(fake.recordCalls('mcpDelete')[0]?.[0]).toMatchObject({ serverId: expect.any(String) }));
   expect(screen.queryByText('Stdio Draft')).not.toBeInTheDocument();
+});
+
+test('刷新按钮常驻可见且编辑与导入面板互斥', async () => {
+  const fake = new FakeWickBridge();
+  fake.mcpState = { servers: [server()], activeTools: 2, maxActiveTools: 40, limitReached: false, configError: null };
+  await mount(fake);
+  expect(await screen.findByText('Fixture MCP')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(fake.recordCalls('mcpList')).toHaveLength(2));
+
+  await userEvent.click(screen.getByRole('button', { name: '导入配置' }));
+  expect(screen.getByLabelText('mcpServers JSON')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '编辑' }));
+  expect(screen.queryByLabelText('mcpServers JSON')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '收起编辑' })).toBeInTheDocument();
 });
 
 test('配置损坏与上限提示以可读告警呈现', async () => {

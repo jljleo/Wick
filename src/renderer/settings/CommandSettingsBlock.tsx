@@ -8,10 +8,10 @@ import { Badge } from '../components/ui/badge.tsx';
 import { SettingRow, SettingSection } from '../components/ui/setting-row.tsx';
 import { Switch } from '../components/ui/switch.tsx';
 
-const TIERS = [
-  { id: 1, label: '只读免批', detail: 'ls、stat、file、wc、head、tail、cat、rg、find、du、shasum、md5 与只读 git 子命令；只能读取当前任务产物、授权文件夹与附带资料。' },
-  { id: 2, label: '逐次审批', detail: '解释器、shell 管道、写入或联网命令会先展示完整命令、工作目录、可写目录与网络状态，批准后才在受限边界内执行。' },
-  { id: 3, label: '硬禁止', detail: '提权与系统安全工具、直接 rm/rmdir 删除以及触及凭据路径（SSH、云凭据、钥匙串、.env）的命令直接拒绝，不会弹出审批。' },
+const SAFETY_RULES = [
+  { label: '安全读取', detail: '读取当前任务产物、已授权文件夹与附带资料的操作会直接运行。' },
+  { label: '执行前确认', detail: '写入、联网、解释器和 shell 管道会先展示完整动作，得到你的确认后才运行。' },
+  { label: '始终禁止', detail: '提权、直接 rm/rmdir 删除文件以及触及 SSH、云凭据、钥匙串、.env 的操作会直接拒绝。' },
 ] as const;
 
 /**
@@ -58,7 +58,7 @@ export function CommandSettingsBlock(): JSX.Element {
   const sandbox = state?.commandSandbox;
   return (
     <SettingSection
-      title="受控命令"
+      title="命令权限"
       aside={sandbox ? (
         <Badge variant={sandbox.available ? 'done' : 'wait'}>
           {sandbox.available ? 'Seatbelt 已启用' : '沙箱降级'}
@@ -87,15 +87,17 @@ export function CommandSettingsBlock(): JSX.Element {
             : `当前没有可用的 OS 沙箱（${sandbox.reason ?? '非 macOS 环境'}）：逐次审批卡会明确标注无内核隔离，绝不会静默降级。`}
         </p>
       ) : null}
-      <ul className="m-0 list-disc space-y-2 pl-5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-        {TIERS.map(tier => (
-          <li key={tier.id}>
-            <span className="font-medium text-[var(--text-primary)]">Tier {tier.id} · {tier.label}</span>
-            {'：'}
-            {tier.detail}
-          </li>
-        ))}
-      </ul>
+      <details className="rounded-lg border border-[var(--border-subtle)] px-3 py-2">
+        <summary className="cursor-pointer text-[12px] font-medium text-[var(--text-secondary)]">查看命令安全边界</summary>
+        <ul className="m-0 mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+          {SAFETY_RULES.map(rule => (
+            <li key={rule.label} className="flex gap-2">
+              <span className="shrink-0 font-medium text-[var(--text-primary)]">{rule.label}</span>
+              <span>{rule.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
     </SettingSection>
   );
 }

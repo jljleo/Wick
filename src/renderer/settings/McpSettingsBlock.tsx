@@ -78,9 +78,9 @@ function formFor(server: McpServerView): FormState {
 
 function transportSummary(server: McpServerView): string {
   if (server.transport.transport === 'stdio') {
-    return `stdio · ${server.transport.command} ${server.transport.args.join(' ')}`.trim();
+    return `本机服务 · ${server.transport.command} ${server.transport.args.join(' ')}`.trim();
   }
-  return `Streamable HTTP · ${server.transport.url}`;
+  return `远程服务 · ${server.transport.url}`;
 }
 
 /**
@@ -95,6 +95,8 @@ export function McpSettingsBlock(): JSX.Element {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const mounted = useRef(true);
   const seq = useRef(0);
 
@@ -167,6 +169,7 @@ export function McpSettingsBlock(): JSX.Element {
     void run('save', async () => {
       const next = await getDesktopApi().mcpUpsert(input);
       setForm(emptyForm());
+      setShowForm(false);
       return next;
     });
   };
@@ -179,6 +182,7 @@ export function McpSettingsBlock(): JSX.Element {
     void run('import', async () => {
       const next = await getDesktopApi().mcpImportJson({ json: importText });
       setImportText('');
+      setShowImport(false);
       return next;
     });
   };
@@ -220,11 +224,30 @@ export function McpSettingsBlock(): JSX.Element {
     <SettingSection
       title="MCP Server"
       aside={(
-        <span className="text-[12px] text-[var(--text-muted)]" role="status">
-          活跃工具 {snapshot?.activeTools ?? 0} / {snapshot?.maxActiveTools ?? 40}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[12px] text-[var(--text-muted)] tabular-nums" role="status">
+            已启用 {snapshot?.activeTools ?? 0} / {snapshot?.maxActiveTools ?? 40} 个工具
+          </span>
+          <Button size="xs" variant="ghost" onClick={() => void refresh()} disabled={loading || busy !== ''}>
+            刷新
+          </Button>
+          <Button size="xs" variant="secondary" onClick={() => { setForm(emptyForm()); setShowForm(value => !value); setShowImport(false); }}>
+            {showForm ? (form.serverId ? '收起编辑' : '收起添加') : '添加 MCP'}
+          </Button>
+          <Button size="xs" variant="ghost" onClick={() => { setShowImport(value => !value); setShowForm(false); }}>
+            {showImport ? '收起导入' : '导入配置'}
+          </Button>
+        </div>
       )}
     >
+      <div className="rounded-xl bg-[var(--accent-soft)] px-3 py-2.5">
+        <p className="m-0 text-[14px] font-medium text-[var(--text-primary)]">
+          {snapshot?.servers.length ? `已配置 ${snapshot.servers.length} 个服务 · ${snapshot.activeTools ?? 0} 个工具已启用` : '连接外部工具'}
+        </p>
+        <p className="m-0 mt-0.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+          只读工具可以直接使用，写入和有风险的操作仍会在执行前询问你。
+        </p>
+      </div>
       {snapshot?.configError ? <Alert variant="danger">{snapshot.configError}</Alert> : null}
       {error ? <Alert variant="danger">{error}</Alert> : null}
       {snapshot?.limitReached ? (
@@ -235,7 +258,7 @@ export function McpSettingsBlock(): JSX.Element {
       ) : null}
       {snapshot && snapshot.servers.length === 0 ? (
         <p className="settings-note m-0 text-[12px] text-[var(--text-muted)]">
-          尚未配置 MCP Server。可手动新增，或粘贴标准 mcpServers JSON 一键导入。
+          尚未配置 MCP Server。使用右上角的添加或导入操作开始连接。
         </p>
       ) : null}
 
@@ -252,8 +275,8 @@ export function McpSettingsBlock(): JSX.Element {
                 </span>
               )}
               description={(
-                <span className="space-y-0.5">
-                  <span className="block break-all">{transportSummary(server)}</span>
+                <span className="block min-w-0 space-y-0.5">
+                  <span className="block truncate" title={transportSummary(server)}>{transportSummary(server)}</span>
                   <span className="block">
                     {server.connected ? '已连接' : '未连接（按需懒加载）'}
                     {' · '}
@@ -266,7 +289,7 @@ export function McpSettingsBlock(): JSX.Element {
                 </span>
               )}
             >
-              <span className="flex items-center gap-2">
+              <span className="flex shrink-0 items-center gap-2">
                 <Switch
                   checked={server.enabled}
                   ariaLabel={`启用 ${server.name}`}
@@ -277,7 +300,7 @@ export function McpSettingsBlock(): JSX.Element {
                 <Button size="xs" variant="subtle" onClick={() => void testServer(server)} disabled={busy !== ''}>
                   测试连接
                 </Button>
-                <Button size="xs" variant="subtle" onClick={() => setForm(formFor(server))} disabled={busy !== ''}>
+                <Button size="xs" variant="subtle" onClick={() => { setForm(formFor(server)); setShowForm(true); setShowImport(false); }} disabled={busy !== ''}>
                   编辑
                 </Button>
                 <Button size="xs" variant="ghost" onClick={() => removeServer(server)} disabled={busy !== ''}>
@@ -298,7 +321,7 @@ export function McpSettingsBlock(): JSX.Element {
                       <span className="inline-flex items-center gap-2">
                         <span className="font-mono text-[12px]">{tool.name}</span>
                         <Badge variant={tool.readOnly && !tool.destructive ? 'done' : 'wait'}>
-                          {tool.readOnly && !tool.destructive ? '只读免批' : '逐次审批'}
+                          {tool.readOnly && !tool.destructive ? '读取无需确认' : '执行前确认'}
                         </Badge>
                         {tool.destructive ? <Badge variant="error">破坏性</Badge> : null}
                       </span>
@@ -329,7 +352,7 @@ export function McpSettingsBlock(): JSX.Element {
                       <span className="inline-flex min-w-0 items-center gap-2">
                         <span className="font-mono">{tool.name}</span>
                         <Badge variant={tool.readOnly && !tool.destructive ? 'done' : 'wait'}>
-                          {tool.readOnly && !tool.destructive ? '只读免批' : '逐次审批'}
+                          {tool.readOnly && !tool.destructive ? '读取无需确认' : '执行前确认'}
                         </Badge>
                       </span>
                       <span className="min-w-0 truncate text-[var(--text-muted)]">{tool.description}</span>
@@ -345,9 +368,9 @@ export function McpSettingsBlock(): JSX.Element {
         );
       })}
 
-      <div className="space-y-2">
+      {showForm && <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] px-3 py-3">
         <h3 className="m-0 text-[14px] font-medium text-[var(--text-primary)]">
-          {form.serverId ? '编辑 MCP Server' : '新增 MCP Server'}
+          {form.serverId ? '编辑 MCP Server' : '添加 MCP Server'}
         </h3>
         <Input
           aria-label="MCP Server 名称"
@@ -363,7 +386,7 @@ export function McpSettingsBlock(): JSX.Element {
               checked={form.transport === 'stdio'}
               onChange={() => setForm(current => ({ ...current, transport: 'stdio' }))}
             />
-            stdio
+            本机服务
           </label>
           <label className="inline-flex items-center gap-1">
             <input
@@ -372,7 +395,7 @@ export function McpSettingsBlock(): JSX.Element {
               checked={form.transport === 'http'}
               onChange={() => setForm(current => ({ ...current, transport: 'http' }))}
             />
-            Streamable HTTP
+            远程服务
           </label>
         </div>
         {form.transport === 'stdio' ? (
@@ -438,13 +461,12 @@ export function McpSettingsBlock(): JSX.Element {
             保存
           </Button>
           {form.serverId ? (
-            <Button size="sm" variant="ghost" onClick={() => setForm(emptyForm())}>取消编辑</Button>
+            <Button size="sm" variant="ghost" onClick={() => { setForm(emptyForm()); setShowForm(false); }}>取消编辑</Button>
           ) : null}
-          <Button size="sm" variant="ghost" onClick={() => void refresh()} disabled={loading || busy !== ''}>刷新</Button>
         </div>
-      </div>
+      </div>}
 
-      <div className="space-y-2">
+      {showImport && <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] px-3 py-3">
         <h3 className="m-0 text-[14px] font-medium text-[var(--text-primary)]">导入 mcpServers JSON</h3>
         <Textarea
           aria-label="mcpServers JSON"
@@ -453,11 +475,11 @@ export function McpSettingsBlock(): JSX.Element {
           value={importText}
           onChange={event => setImportText(event.target.value)}
         />
-        <Button size="sm" variant="subtle" onClick={importJson} disabled={busy !== ''}>导入</Button>
+        <Button size="sm" variant="subtle" onClick={importJson} disabled={busy !== ''}>导入配置</Button>
         <p className="settings-note m-0 text-[12px] text-[var(--text-muted)]">
           导入后状态为「待测试」，需要先测试连接再信任并启用；启用前不会启动任何子进程或网络连接。
         </p>
-      </div>
+      </div>}
     </SettingSection>
   );
 }

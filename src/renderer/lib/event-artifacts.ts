@@ -22,11 +22,6 @@ export type EventFileArtifact = {
 
 const FILE_ARTIFACT_ACTIONS = new Set(['write', 'edit', 'move']);
 
-const ACTION_OUTCOME_LABELS: Record<string, string> = {
-  completed: '已完成',
-  failed: '失败',
-};
-
 /** 汇总单条事件携带的可读取静态截图（兼容浏览器动作截图与持久化看屏附件）。 */
 export function extractEventScreenshots(event: StoredTaskEvent): EventScreenshot[] {
   const items: EventScreenshot[] = [];
@@ -102,26 +97,4 @@ export function countEventScreenshots(events: StoredTaskEvent[]): number {
 /** File-only Runs still need the artifact gallery even when they produced no screenshots. */
 export function countEventFileArtifacts(events: StoredTaskEvent[]): number {
   return events.reduce((count, event) => count + extractEventFileArtifacts(event).length, 0);
-}
-
-/** 空文本事件也可能携带动作证据或临时图片，过滤轨迹时不能只看 text。 */
-export function hasRenderableEventTrace(event: StoredTaskEvent): boolean {
-  return Boolean(event.text.trim() || event.browserAction || event.screenAttachments?.length
-    || event.localFileAction || event.commandAction);
-}
-
-/** 返回渲染在时间轴行尾的能力动作状态徽标。 */
-export function formatEventActionBadge(event: StoredTaskEvent): string | null {
-  if (event.browserAction) {
-    const label = ACTION_OUTCOME_LABELS[event.browserAction.outcome] ?? event.browserAction.outcome;
-    return `浏览器 · ${label}`;
-  }
-  if (event.commandAction) {
-    return `命令 · 退出码 ${event.commandAction.exitCode ?? '无'}`;
-  }
-  if (event.localFileAction) {
-    const label = ACTION_OUTCOME_LABELS[event.localFileAction.outcome] ?? event.localFileAction.outcome;
-    return `本地文件 · ${label}`;
-  }
-  return null;
 }

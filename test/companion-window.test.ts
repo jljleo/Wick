@@ -17,8 +17,16 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
   const profile = join(dir, 'profile');
   const data = join(profile, 'data');
   const appDirectory = join(dir, 'app');
+  const piDir = join(data, 'pi');
   await mkdir(join(appDirectory, 'dist'), { recursive: true });
-  await mkdir(data, { recursive: true });
+  await mkdir(piDir, { recursive: true });
+  await writeFile(join(piDir, 'auth.json'), JSON.stringify({ openai: { type: 'api_key', key: 'sk-fixture-only' } }));
+  await writeFile(join(piDir, 'settings.json'), JSON.stringify({
+    version: 3,
+    agent: { provider: 'openai', model: 'gpt-5.4-mini', thinkingLevel: 'medium' },
+    timeoutMinutes: 5,
+    maxTurns: 16,
+  }));
   await writeFile(join(data, WINDOW_STATE_FILE), JSON.stringify({ version: 2, hotkey: 'Alt+Space', visible: true, theme: 'light', reduceMotion: false }));
   await writeFile(join(appDirectory, 'package.json'), JSON.stringify({ name: 'walla-companion-test', version: '1.0.0', type: 'module', main: 'dist/electron/main.mjs' }));
   await symlink(join(rootDir, 'node_modules'), join(appDirectory, 'node_modules'), 'dir');
@@ -30,33 +38,45 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
   let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
   try {
     app = await electron.launch({ executablePath: electronPath, args: [appDirectory], env });
-    await app.firstWindow({ timeout: 30000 });
+    const page = await app.firstWindow({ timeout: 30000 });
+    await page.waitForLoadState('domcontentloaded');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.deepEqual(app.windows().map(item => item.url()), ['wick://app/index.html?window=companion'],
+      '启动应用只应打开灵动岛，不得弹出工作台');
+    assert.equal(await page.evaluate(() => window.wick.initialTheme), 'light');
+    await page.waitForFunction(() => Boolean(window.wick?.getCompanionState));
+    // 工作台仅由灵动岛按需打开。
+    await page.evaluate(() => window.wick.openMainWindow({ view: 'workbench' }));
     const deadline = Date.now() + 30000;
     while (app.windows().length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
     const pages = app.windows();
     assert.equal(pages.length, 2);
-    await Promise.all(pages.map(page => page.waitForLoadState('domcontentloaded')));
-    assert.deepEqual(pages.map(page => page.url()).sort(), ['wick://app/index.html?window=companion', 'wick://app/index.html?window=main']);
-    for (const page of pages) assert.equal(await page.evaluate(() => window.wick.initialTheme), 'light');
-    const page = pages.find(item => item.url().endsWith('?window=companion')); assert.ok(page);
+    await Promise.all(pages.map(item => item.waitForLoadState('domcontentloaded')));
+    assert.deepEqual(pages.map(item => item.url()).sort(), ['wick://app/index.html?window=companion', 'wick://app/index.html?window=main']);
     const main = pages.find(item => item.url().endsWith('?window=main')); assert.ok(main);
+    assert.equal(await main.evaluate(() => window.wick.initialTheme), 'light');
     const waitForDrawerClosed = () => t.waitFor(async () => {
       const state = await page.evaluate(() => window.wick.getCompanionState());
       assert.equal(state.drawerOpen, false, '灵动岛抽屉未关闭');
     }, { timeout: 5000 });
     await main.waitForFunction(() => document.readyState === 'complete');
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.isVisible()), true);
-    await page.waitForFunction(() => Boolean(window.wick?.getCompanionState));
     assert.equal((await main.evaluate(() => window.wick.getCompanionState())).surface, 'idle');
     const initialMeta = await app.evaluate(({ BrowserWindow, screen }) => {
       const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
+      const mainWin = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=main'))!;
       const display = screen.getDisplayMatching(win.getBounds());
-      return { maximized: win.isMaximized(), alwaysOnTop: win.isAlwaysOnTop(), hiddenInMissionControl: win.isHiddenInMissionControl(),
-        bounds: win.getBounds(), displayBounds: display.bounds };
+      return {
+        maximized: win.isMaximized(), alwaysOnTop: win.isAlwaysOnTop(), hiddenInMissionControl: win.isHiddenInMissionControl(),
+        companionTitle: win.getTitle(), mainTitle: mainWin.getTitle(),
+        bounds: win.getBounds(), displayBounds: display.bounds, workArea: display.workArea,
+      };
     });
     assert.equal(initialMeta.maximized, false);
     assert.equal(initialMeta.alwaysOnTop, true);
     assert.equal(initialMeta.hiddenInMissionControl, true);
+    assert.equal(initialMeta.companionTitle, '', '伴侣浮层窗标题必须保持为空，避免 macOS Dock 出现两个 Wick');
+    assert.equal(initialMeta.mainTitle, 'Wick');
     if (process.platform === 'darwin') {
       const cgWindowId = await app.evaluate(({ BrowserWindow }) => {
         const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().endsWith('?window=companion'))!;
@@ -94,20 +114,30 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       const layer = execFileSync(layerBinary, [String(cgWindowId)], { encoding: 'utf8' }).trim();
       assert.equal(Number(layer), 25, '伴侣窗必须位于 NSStatusWindowLevel（CGWindowLayer 25）');
     }
+    const initial = await page.evaluate(() => window.wick.getCompanionState());
+    const { form, notchWidth, notchHeight, safeAreaTop } = initial.displayGeometry;
     const expectedCanvas = {
-      x: Math.round(initialMeta.displayBounds.x + (initialMeta.displayBounds.width - Math.min(initialMeta.displayBounds.width, 720)) / 2),
-      y: initialMeta.displayBounds.y,
-      width: Math.min(initialMeta.displayBounds.width, 720),
-      height: Math.min(initialMeta.displayBounds.height, 560),
+      x: Math.round(initialMeta.displayBounds.x + (initialMeta.displayBounds.width - Math.min(initialMeta.displayBounds.width, 960)) / 2),
+      y: form === 'notch' ? initialMeta.displayBounds.y : initialMeta.workArea.y,
+      width: Math.min(initialMeta.displayBounds.width, 960),
+      height: Math.min(initialMeta.workArea.height, 800),
     };
     assert.deepEqual(initialMeta.bounds, expectedCanvas);
-    const initial = await page.evaluate(() => window.wick.getCompanionState());
     assert.equal(initial.surface, 'idle');
     assert.equal(initial.drawerOpen, false);
     assert.ok(['notch', 'pill'].includes(initial.displayGeometry.form));
-    if (initial.displayGeometry.form === 'notch') {
-      assert.ok(initial.displayGeometry.notchWidth > 0);
-      assert.ok(initial.displayGeometry.notchHeight > 0);
+    if (form === 'notch') {
+      assert.ok(notchWidth > 0 && notchHeight > 0);
+      const idle = await page.locator('.island-idle-pill').evaluate(el => {
+        const mark = el.querySelector('svg')!.getBoundingClientRect();
+        const label = el.querySelector('span')!.getBoundingClientRect();
+        const shell = el.closest('.island-shell')!.getBoundingClientRect();
+        return { top: shell.top, bottom: shell.bottom, markRight: mark.right, labelLeft: label.left };
+      });
+      assert.equal(idle.top, 0);
+      assert.equal(idle.bottom, Math.max(notchHeight, safeAreaTop), '静息岛不能在刘海下另占一行');
+      assert.ok(idle.markRight <= (expectedCanvas.width - notchWidth) / 2, '图标应在摄像头左侧');
+      assert.ok(idle.labelLeft >= (expectedCanvas.width + notchWidth) / 2, '状态文字应在摄像头右侧');
     } else {
       assert.deepEqual({
         notchWidth: initial.displayGeometry.notchWidth,
@@ -158,7 +188,8 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
       assert.equal(actual.maximized, false);
       assert.deepEqual(actual.bounds, next.bounds);
       assert.deepEqual(actual.bounds, expectedCanvas);
-      assert.equal(actual.bounds.y, actual.displayBounds.y);
+      assert.equal(actual.bounds.y, form === 'notch' ? actual.displayBounds.y : initialMeta.workArea.y);
+      assert.ok(actual.bounds.y >= actual.displayBounds.y);
       assert.equal(actual.boundsWrites, 0, '活态切换不得改变 OS 窗口边界');
     }
     const drawerState = await page.evaluate(() => window.wick.getCompanionState());
@@ -172,6 +203,8 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     assert.deepEqual(stateEvents.map(event => event.state.drawerOpen).slice(-3), [true, true, false]);
     const syncEvents = events.filter(event => event.kind === 'sync');
     assert.equal(syncEvents.every(event => ['workspace', 'agent', 'browser', 'preferences'].includes(event.scope)), true);
+    const focusedUrl = () => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.webContents.getURL());
+    const beforePassiveReveal = await focusedUrl();
     const drawer = await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat' }));
     assert.equal(drawer.drawerOpen, true);
     assert.equal(drawer.surface, 'input');
@@ -183,16 +216,26 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await page.waitForFunction(() => document.querySelector('[data-island-surface="input"]')?.getAnimations().length === 0);
     const cardBox = await page.locator('[data-testid="island-shell"]').boundingBox();
     assert.ok(cardBox && cardBox.width > 0 && cardBox.height > 0, 'drawer island shell should have visible bounds');
-    await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
-    let lastMouseEvent: { ignore: boolean; forward?: boolean } | undefined;
-    const pollDeadline = Date.now() + 2_000;
-    while (true) {
-      lastMouseEvent = await app.evaluate(() =>
-        (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents.at(-1));
-      if ((lastMouseEvent && !lastMouseEvent.ignore) || Date.now() >= pollDeadline) break;
-      await new Promise(resolve => setTimeout(resolve, 25));
+    if (form === 'notch') {
+      assert.equal(cardBox.y, 0);
+      const body = await page.locator('.island-drawer').boundingBox();
+      assert.ok(body && body.y >= Math.max(notchHeight, safeAreaTop), '抽屉内容须避开摄像头');
     }
-    assert.deepEqual(lastMouseEvent, { ignore: false });
+    const expectMousePolicy = (expected: { ignore: boolean; forward?: boolean }) => t.waitFor(async () => {
+      const event = await app!.evaluate(() =>
+        (globalThis as typeof globalThis & { __wallaMouseEvents: Array<{ ignore: boolean; forward?: boolean }> }).__wallaMouseEvents.at(-1));
+      assert.deepEqual(event, expected);
+    }, { timeout: 2000 });
+    for (const x of [4, expectedCanvas.width - 4]) {
+      await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+      await expectMousePolicy({ ignore: false });
+      await page.mouse.move(x, 8);
+      await expectMousePolicy({ ignore: true, forward: true });
+    }
+    assert.equal(await focusedUrl(), beforePassiveReveal, '被动展开不抢其他窗口的键盘焦点');
+    // 收起会归还焦点给工作台，先显式进入灵动岛才能产生下一次主窗 focus。
+    await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+    await t.waitFor(async () => assert.ok((await focusedUrl())?.endsWith('?window=companion')), { timeout: 5000 });
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find(win => win.webContents.getURL().endsWith('?window=main'))!.focus();
     });
@@ -266,11 +309,12 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await page.keyboard.press('Escape');
     await waitForDrawerClosed();
     await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'tasks', focus: true }));
-    await page.locator('button:has-text("回到对话派单")').waitFor({ state: 'visible' });
-    assert.equal(await page.locator('[data-testid="companion-command-input"]').count(), 0, '任务标签页不得继续占用底部聊天输入框');
-    await page.locator('button:has-text("回到对话派单")').click();
+    const backToChat = page.getByRole('button', { name: '对话', exact: true });
+    await backToChat.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="companion-command-input"]').count(), 0, '没有任务时不得误把主聊输入框当作追问入口');
+    await backToChat.click();
     await page.locator('[data-testid="companion-command-input"]').waitFor({ state: 'visible' });
-    await page.locator('[data-testid="companion-command-input"]').focus();
+    assert.equal(await page.getByTestId('companion-command-input').evaluate(input => document.activeElement === input), true);
     await page.keyboard.press('Escape');
     await waitForDrawerClosed();
     await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
@@ -278,8 +322,10 @@ test('真实 Electron 启动双窗口、状态切换及私有状态持久化', {
     await commandInput.fill('保留草稿');
     await page.locator('button[aria-label="在工作台展开"]').focus();
     await page.keyboard.press('Escape');
-    await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal((await page.evaluate(() => window.wick.getCompanionState())).drawerOpen, true);
+    await waitForDrawerClosed();
+    // 单次 Esc 立即收回抽屉，再次打开后草稿仍保留。
+    await page.evaluate(() => window.wick.setCompanionSurface({ action: 'open_drawer', tab: 'chat', focus: true }));
+    await commandInput.waitFor({ state: 'visible' });
     assert.equal(await commandInput.inputValue(), '保留草稿');
     await commandInput.fill('');
     const composingPrevented = await commandInput.evaluate(element => {

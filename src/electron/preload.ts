@@ -81,4 +81,7 @@ const api = Object.freeze({
   },
 }) as WickApi & { cspNonce: string; initialTheme: AppTheme };
 
-contextBridge.exposeInMainWorld('wick', api);
+const panel = process.argv.includes('--wick-material-panel');
+contextBridge.exposeInMainWorld('wick', panel ? Object.freeze({
+  cspNonce, initialTheme, materialPanel: api.materialPanel, onCompanionEvent: api.onCompanionEvent,
+}) : api);

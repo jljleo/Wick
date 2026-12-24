@@ -13,9 +13,9 @@ import {
   ISLAND_CANVAS_MAX_SIZE,
   computeDragWakeZones,
   computeFixedCanvasBounds,
-  computeVoiceErrorHitRect,
+  computeVoiceHitRect,
   isInteractiveIslandSurface,
-  resolveDisplayGeometry,
+  resolveIslandLayout,
 } from '../src/electron/island-machine.ts';
 import {
   DualWindowController, setAppPreferencesInputSchema, setCompanionDraftDirtyInputSchema,
@@ -37,8 +37,8 @@ const SECONDARY_DISPLAY: DisplayDescriptor = {
   bounds: { x: -1280, y: 0, width: 1280, height: 720 },
   workArea: { x: -1280, y: 25, width: 1280, height: 695 },
 };
-const PRIMARY_CANVAS: Rect = { x: 360, y: 0, width: 720, height: 560 };
-const SECONDARY_CANVAS: Rect = { x: -1000, y: 0, width: 720, height: 560 };
+const PRIMARY_CANVAS: Rect = { x: 240, y: 25, width: 960, height: 800 };
+const SECONDARY_CANVAS: Rect = { x: -1120, y: 25, width: 960, height: 695 };
 
 const idleInputs: IslandSurfaceInputs = {
   stealth: false,
@@ -51,7 +51,7 @@ const idleInputs: IslandSurfaceInputs = {
 
 const projectionInput = (overrides: Partial<IslandProjectorInput> = {}): IslandProjectorInput => ({
   tasks: undefined, unreadTaskIds: [], pendingInterventions: [], activeOffers: [], dueCommitments: [],
-  focusedTaskId: null, workbenchFocused: false, collapsedOfferIds: [], dismissedInterventionKey: null,
+  focusedTaskId: null, workbenchFocused: false, collapsedOfferIds: [], dismissedInterventionKeys: new Set(),
   homeTaskId: null, island: idleInputs, ...overrides,
 });
 
@@ -196,7 +196,7 @@ test('voice hotkey wake exits stealth, shows the island and persists the wake', 
 
 test('fixed island canvas stays centered on the physical display top edge', () => {
   assert.deepEqual(computeFixedCanvasBounds({ x: -1280, y: -40, width: 2560, height: 1440 }), {
-    x: -360,
+    x: -480,
     y: -40,
     width: ISLAND_CANVAS_MAX_SIZE.width,
     height: ISLAND_CANVAS_MAX_SIZE.height,
@@ -208,11 +208,17 @@ test('fixed island canvas stays centered on the physical display top edge', () =
     height: 480,
   });
   assert.deepEqual(computeFixedCanvasBounds({ x: 0, y: 25, width: 1441, height: 561 }), {
-    x: 361,
+    x: 241,
     y: 25,
-    width: 720,
-    height: 560,
+    width: 960,
+    height: 561,
   });
+});
+
+test('M3 原生画布避开菜单栏和底部 Dock，负坐标副屏仍居中', () => {
+  const display = { x: -1280, y: -750, width: 1280, height: 650 };
+  assert.deepEqual(computeFixedCanvasBounds(display, { x: -1280, y: -716, width: 1190, height: 540 }),
+    { x: -1120, y: -716, width: 960, height: 540 });
 });
 
 test('display geometry uses a real helper notch and falls back to a pill', () => {
@@ -226,26 +232,26 @@ test('display geometry uses a real helper notch and falls back to a pill', () =>
     auxiliaryTopLeft: { x: 0, y: 0, width: 662, height: 38 },
     auxiliaryTopRight: { x: 850, y: 0, width: 662, height: 38 },
   };
-  assert.deepEqual(resolveDisplayGeometry(display, notch), {
+  assert.deepEqual(resolveIslandLayout(display, notch).geometry, {
     form: 'notch',
     displayId: 7,
     notchWidth: 188,
     notchHeight: 38,
     safeAreaTop: 38,
-    canvasWidth: 720,
-    canvasHeight: 560,
+    canvasWidth: 960,
+    canvasHeight: 800,
   });
-  assert.deepEqual(resolveDisplayGeometry(display, null), {
+  assert.deepEqual(resolveIslandLayout(display, null).geometry, {
     form: 'pill',
     displayId: 7,
     notchWidth: 0,
     notchHeight: 0,
     safeAreaTop: 0,
-    canvasWidth: 720,
-    canvasHeight: 560,
+    canvasWidth: 960,
+    canvasHeight: 800,
   });
-  assert.equal(resolveDisplayGeometry(display, { ...notch, hasNotch: false, notchRect: null }).form, 'pill');
-  assert.equal(resolveDisplayGeometry({ ...display, id: 8 }, notch).form, 'pill');
+  assert.equal(resolveIslandLayout(display, { ...notch, hasNotch: false, notchRect: null }).geometry.form, 'pill');
+  assert.equal(resolveIslandLayout({ ...display, id: 8 }, notch).geometry.form, 'pill');
 });
 
 test('drag wake zones cover only helper-known displays with a 48px minimum height', () => {
@@ -309,7 +315,7 @@ function displayContaining(displays: DisplayDescriptor[], bounds: Rect): Display
     ?? displays[0]!;
 }
 
-async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY]) {
+async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY], systemTheme?: import('../src/electron/window-topology.ts').SystemThemePort) {
   const directory = await mkdtemp(join(tmpdir(), 'walla-topology-'));
   let displays = initialDisplays.map(cloneDisplay);
   let cursorDisplayId = displays[0]!.id;
@@ -332,6 +338,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
     showInactive() { panelVisible = true; calls.push('inactive'); },
     show() { panelVisible = true; calls.push('panel-show'); },
     focus() { calls.push('panel-focus'); },
+    releaseFocus() { calls.push('panel-release'); },
     hide() { panelVisible = false; calls.push('panel-hide'); },
     isVisible: () => panelVisible,
     isDestroyed: () => panelDestroyed,
@@ -349,6 +356,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
   };
   const controller = new DualWindowController({
     directory,
+    systemTheme,
     screen: {
       getPrimaryDisplay: () => cloneDisplay(displays[0]!),
       getDisplayMatching: value => cloneDisplay(displayContaining(displays, value)),
@@ -386,7 +394,7 @@ async function fixture(initialDisplays: DisplayDescriptor[] = [PRIMARY_DISPLAY])
   };
 }
 
-test('fixed transparent canvas anchors the physical top edge and live mode switches never move it', async () => {
+test('fixed transparent canvas starts below the menu bar and live mode switches never move it', async () => {
   const f = await fixture();
   try {
     assert.deepEqual(f.controller.getInitialCompanionBounds(), PRIMARY_CANVAS);
@@ -394,7 +402,7 @@ test('fixed transparent canvas anchors the physical top edge and live mode switc
     const initial = f.controller.getState();
     assert.equal(initial.surface, 'idle');
     assert.deepEqual(initial.displayGeometry, {
-      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 960, canvasHeight: 800,
     });
     assert.equal(initial.helperStatus, 'unsupported');
 
@@ -536,7 +544,7 @@ test('host arbitrates every surface and click-through cannot be unlocked by the 
   } finally { await f.cleanup(); }
 });
 
-test('helper displays update notch geometry, status and drag wake zones without moving the canvas', async () => {
+test('helper notch detection moves the canvas to the display edge until the notch is removed', async () => {
   const f = await fixture([PRIMARY_DISPLAY, SECONDARY_DISPLAY]);
   try {
     f.controller.attachCompanion(f.panel);
@@ -559,15 +567,17 @@ test('helper displays update notch geometry, status and drag wake zones without 
       auxiliaryTopRight: null,
     };
     f.controller.setHelperDisplays([notch]);
+    const notchCanvas = { ...PRIMARY_CANVAS, y: 0 };
+    assert.deepEqual(f.panel.getBounds(), notchCanvas);
     assert.deepEqual(f.controller.getState().displayGeometry, {
-      form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560,
+      form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 960, canvasHeight: 800,
     });
     assert.equal(f.controller.setHelperStatus('ready').helperStatus, 'ready');
     assert.deepEqual(f.controller.getDragWakeZones(), [
       { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
     ]);
-    assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
-    assert.equal(f.setBoundsCalls.length, 1);
+    assert.deepEqual(f.panel.getBounds(), notchCanvas);
+    assert.deepEqual(f.setBoundsCalls, [PRIMARY_CANVAS, notchCanvas]);
 
     f.controller.setHelperDisplays([notch, external]);
     assert.deepEqual(f.controller.getDragWakeZones(), [
@@ -584,6 +594,7 @@ test('helper displays update notch geometry, status and drag wake zones without 
       { displayId: 1, rect: { x: 360, y: 0, width: 720, height: 48 } },
       { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
     ], 'S05-2：松手后立即收回 48px');
+    assert.equal(f.setBoundsCalls.length, 2);
 
     f.controller.setHelperDisplays([external]);
     assert.equal(f.controller.getState().displayGeometry.form, 'pill');
@@ -591,7 +602,49 @@ test('helper displays update notch geometry, status and drag wake zones without 
       { displayId: 2, rect: { x: -1000, y: 0, width: 720, height: 48 } },
     ]);
     assert.deepEqual(f.panel.getBounds(), PRIMARY_CANVAS);
-    assert.equal(f.setBoundsCalls.length, 1);
+    assert.deepEqual(f.setBoundsCalls, [PRIMARY_CANVAS, notchCanvas, PRIMARY_CANVAS]);
+  } finally { await f.cleanup(); }
+});
+
+test('a notch above the primary display stays anchored across surface changes, migration and metrics refresh', async () => {
+  const upper = {
+    id: 2,
+    bounds: { x: 0, y: -1117, width: 1728, height: 1117 },
+    workArea: { x: 0, y: -1084, width: 1728, height: 1084 },
+  };
+  const notch = {
+    displayId: 2, bounds: upper.bounds, safeAreaTop: 32, hasNotch: true,
+    notchRect: { x: 772, y: -1117, width: 185, height: 32 },
+    auxiliaryTopLeft: null, auxiliaryTopRight: null,
+  };
+  const canvas = { x: 384, y: -1117, width: 960, height: 800 };
+  const f = await fixture([PRIMARY_DISPLAY, upper]);
+  try {
+    f.controller.attachCompanion(f.panel);
+    f.controller.setHelperDisplays([notch]);
+    f.setCursorDisplay(2);
+    const voice = f.controller.setVoiceListeningActive(true);
+    assert.deepEqual(voice.bounds, canvas);
+    assert.deepEqual(computeVoiceHitRect(voice.bounds, voice.displayGeometry),
+      { x: 612, y: -1117, width: 504, height: 82 });
+    assert.deepEqual(computeVoiceHitRect(voice.bounds, voice.displayGeometry, true),
+      { x: 612, y: -1117, width: 505, height: 82 });
+    f.controller.setVoiceListeningActive(false);
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat' });
+    f.controller.handleSurface({ action: 'collapse' });
+    f.controller.setHelperDisplays([notch]);
+    f.setDisplays([PRIMARY_DISPLAY, { ...upper, workArea: upper.bounds }]);
+    f.controller.handleDisplayChange();
+    assert.deepEqual(f.setBoundsCalls, [PRIMARY_CANVAS, canvas]);
+
+    f.setCursorDisplay(1);
+    f.controller.setVoiceListeningActive(true);
+    f.controller.setVoiceListeningActive(false);
+    f.setDisplays([PRIMARY_DISPLAY, upper]);
+    f.controller.handleDisplayChange();
+    f.setCursorDisplay(2);
+    f.controller.setVoiceListeningActive(true);
+    assert.deepEqual(f.setBoundsCalls, [PRIMARY_CANVAS, canvas, PRIMARY_CANVAS, canvas]);
   } finally { await f.cleanup(); }
 });
 
@@ -631,7 +684,7 @@ test('multi-display follow needs a 450ms dwell on the other display and respects
     f.controller.attachCompanion(f.panel);
     assert.equal(f.setBoundsCalls.length, 1);
     assert.deepEqual(f.controller.getState().displayGeometry, {
-      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 960, canvasHeight: 800,
     });
 
     f.setCursorDisplay(2);
@@ -724,7 +777,7 @@ test('explicit wake and helper drag use the target display before locking intera
   } finally { await f.cleanup(); }
 });
 
-test('desktop control banner owns the island in stealth and lifts click-through until it clears', async () => {
+test('desktop control banner stays clickable in stealth while its transparent margins pass clicks through', async () => {
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
@@ -737,10 +790,19 @@ test('desktop control banner owns the island in stealth and lifts click-through 
     const state = f.controller.getState();
     assert.deepEqual(state.desktopControl, banner);
     assert.equal(state.surface, 'desktop_control');
+    f.controller.setMousePassthrough({ ignore: true });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } }, '急停条两侧的透明区域应放行菜单点击');
+    f.controller.setMousePassthrough({ ignore: false });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false }, '移回急停条后必须立即可点');
     f.controller.setDesktopControl(null);
     assert.equal(f.controller.getState().desktopControl, null);
     assert.equal(f.panel.isVisible(), false);
     assert.equal(f.ignoreCalls.at(-1)?.ignore, true);
+    f.controller.setDesktopControl(banner);
+    f.controller.setMousePassthrough({ ignore: true });
+    f.controller.setDesktopControl(null);
+    f.controller.setDesktopControl(banner);
+    assert.equal(f.ignoreCalls.at(-1)?.ignore, false, '新急停条不能继承上一次的穿透状态');
   } finally { await f.cleanup(); }
 });
 
@@ -768,7 +830,7 @@ test('stealth persists, hotkey or tray summon exits it and opens the chat drawer
       previewTaskId: null, homeTaskId: null, hotkey: 'Alt+Space', hotkeyConflict: false,
       bounds: PRIMARY_CANVAS, surface: 'stealth', drawerOpen: false, drawerTab: 'chat',
       stealth: true, displayGeometry: {
-        form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+        form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 960, canvasHeight: 800,
       },
       helperStatus: 'unsupported', theme: 'dark', reduceMotion: false, desktopControl: null,
       projection: {
@@ -1019,7 +1081,7 @@ test('helper loss clears drag interaction but keeps physical notch geometry unti
   const f = await fixture();
   try {
     f.controller.attachCompanion(f.panel);
-    f.controller.setHelperDisplays([{
+    const notch = {
       displayId: 1,
       bounds: PRIMARY_DISPLAY.bounds,
       safeAreaTop: 38,
@@ -1027,7 +1089,8 @@ test('helper loss clears drag interaction but keeps physical notch geometry unti
       notchRect: { x: 626, y: 0, width: 188, height: 38 },
       auxiliaryTopLeft: { x: 0, y: 0, width: 626, height: 38 },
       auxiliaryTopRight: { x: 814, y: 0, width: 626, height: 38 },
-    }]);
+    };
+    f.controller.setHelperDisplays([notch]);
     f.controller.setHelperStatus('ready');
     f.controller.setDragState({ active: true, hasFiles: true, inWakeZone: true, displayId: 1 });
     assert.equal(f.controller.getState().surface, 'drop_zone');
@@ -1037,6 +1100,7 @@ test('helper loss clears drag interaction but keeps physical notch geometry unti
     assert.equal(degraded.surface, 'idle');
     assert.equal(degraded.displayGeometry.form, 'notch');
     assert.equal(degraded.displayGeometry.notchWidth, 188);
+    assert.equal(f.panel.getBounds().y, 0);
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
 
     const resized = { ...PRIMARY_DISPLAY, bounds: { x: 0, y: 0, width: 1280, height: 800 } };
@@ -1044,6 +1108,17 @@ test('helper loss clears drag interaction but keeps physical notch geometry unti
     const changed = f.controller.handleDisplayChange();
     assert.equal(changed.displayGeometry.form, 'pill');
     assert.deepEqual(f.controller.getDragWakeZones(), []);
+    assert.equal(f.panel.getBounds().y, 25);
+
+    f.controller.setHelperStatus('ready');
+    const calls = f.setBoundsCalls.length;
+    assert.equal(f.controller.setHelperDisplays([notch]).displayGeometry.form, 'pill',
+      '尺寸不符的 helper 快照不能把小胶囊移入菜单栏');
+    assert.equal(f.setBoundsCalls.length, calls);
+    f.setDisplays([PRIMARY_DISPLAY]);
+    assert.equal(f.controller.handleDisplayChange().displayGeometry.form, 'notch',
+      'Electron 更新到同一尺寸后应采用先到达的 helper 快照');
+    assert.deepEqual(f.panel.getBounds(), { ...PRIMARY_CANVAS, y: 0 });
   } finally { await f.cleanup(); }
 });
 
@@ -1270,6 +1345,11 @@ test('drawer, unread delivery and draft-protected collapse use surface state', a
     assert.equal(chatDrawer.surface, 'input');
     assert.equal(chatDrawer.drawerTab, 'chat');
     assert.ok(f.calls.includes('panel-focus'));
+    f.controller.setDraftDirty(true);
+    assert.equal(f.controller.handleCompanionBlur().drawerOpen, true, '普通聊天有草稿时失焦保留抽屉');
+    f.controller.setDraftDirty(false);
+    assert.equal(f.controller.handleCompanionBlur().drawerOpen, false, '清空后失焦收起');
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
     assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
 
     f.controller.markTasksUnread([taskId, taskId2]);
@@ -1433,7 +1513,19 @@ test('controller per-item read, same-task merge and Tier-1 offer collapse conver
     assert.equal(readB.projection.pendingCount, 0);
 
     f.controller.handleMainBlur();
-    f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [offer(offerId, taskB)] });
+    f.controller.markTasksUnread([taskB]);
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    const due = { ...offer(crypto.randomUUID(), taskB), sourceKind: 'commitment_due' as const };
+    const delayed = f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [due] });
+    assert.equal(delayed.surface, 'delivery', '同一任务的新提醒要唤起已收起的交付');
+    assert.equal(delayed.projection.pendingCount, 1);
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [due] }).surface,
+      'idle', '同一提醒不得随快照重放');
+    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [] }).surface,
+      'idle', '撤回提醒不得唤起旧结果');
+    assert.equal(f.controller.setIslandContent({ tasks: [task(taskA), task(taskB)], activeOffers: [offer(offerId, taskB)] }).surface,
+      'delivery', '同一任务的另一条提醒仍可唤起');
     f.controller.markTasksUnread([taskB]);
     const merged = f.controller.getState();
     assert.equal(merged.surface, 'delivery');
@@ -1497,6 +1589,65 @@ test('collapsing an offer surface reconciles mouse passthrough for idle and live
     assert.equal(collapsedLive.surface, 'live_tasks');
     assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } },
       'offer → live_tasks collapse must restore click-through');
+  } finally { await f.cleanup(); }
+});
+
+test('同名 Codex 待办按回执会话标号，补充不占号，重排后保持同一审批', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    const approval = {
+      taskId: second, title: 'Codex · 登录页', summary: '等待回答',
+      interventionKey: 'external:input:two', external: 'input' as const,
+    };
+    const receipt = (externalSessionId: string) => ({
+      externalSessionId, dispatchId: crypto.randomUUID(), executor: 'Codex' as const,
+      deliveryMode: 'started' as const, receiptState: 'running' as const, projectPath: '/shop', userRawText: '确认提示方式',
+    });
+    const dispatchId = crypto.randomUUID();
+    const delivery = {
+      kind: 'delivery' as const, taskId: dispatchId, title: 'Codex · 登录页', summary: '核对结果',
+      status: 'succeeded' as const, reviewRequired: false, mergedOffer: null,
+      external: { externalSessionId: second, turnId: 'turn', verification: {
+        requirements: [], reportedItems: [], verifiedItems: [], unverifiedGaps: [], pendingNextTurnSupplements: [],
+        needsUserDecision: [], wickTokens: 0 as const, externalTokens: null, followupId: null, read: false,
+      } },
+    };
+    for (const [order, title] of [
+      [[first, first, second], 'Codex 2 · 登录页'], [[second, first], 'Codex 1 · 登录页'],
+      [[second], 'Codex · 登录页'], [[first], 'Codex 2 · 登录页'], [[], 'Codex · 登录页'],
+    ] as const) {
+      const { projection } = f.controller.setIslandContent({
+        tasks: [], pendingInterventions: [approval], externalReceipts: order.map(receipt),
+      });
+      assert.equal(projection.focusCard?.kind, 'approval');
+      assert.equal(projection.focusCard.interventionKey, approval.interventionKey);
+      assert.equal(projection.focusCard.title, title);
+      assert.equal(projection.groupedQueue.approvals[0]?.title, title);
+      const externalReceipts = order.map(receipt);
+      const pending = f.controller.setIslandContent({ tasks: [], externalReceipts, externalDeliveries: [delivery] });
+      assert.equal(pending.projection.groupedQueue.deliveries[0]?.title, title);
+      assert.equal(pending.projection.groupedQueue.deliveries[0]?.taskId, dispatchId);
+      const read = { ...delivery, external: {
+        ...delivery.external, verification: { ...delivery.external.verification, read: true },
+      } };
+      f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks' });
+      const recent = f.controller.setIslandContent({ tasks: [], externalReceipts, externalDeliveries: [read] });
+      assert.equal(recent.projection.recentExternalDelivery?.title, title);
+      assert.equal(recent.projection.recentExternalDelivery?.external?.externalSessionId, second);
+      assert.equal(recent.projection.recentExternalDelivery?.taskId, dispatchId);
+      if (order[0] === first) assert.equal(recent.projection.externalReceipts?.[0]?.sessionNumber, 1);
+      assert.equal(recent.projection.externalReceipts?.length ?? 0, order.length);
+      assert.equal(delivery.title, 'Codex · 登录页');
+      f.controller.handleSurface({ action: 'collapse' });
+    }
+    const earlier = { ...delivery, taskId: crypto.randomUUID(), external: { ...delivery.external, externalSessionId: first } };
+    const bothDone = f.controller.setIslandContent({ tasks: [], externalDeliveries: [earlier, delivery] });
+    assert.deepEqual(bothDone.projection.groupedQueue.deliveries.map(card => [card.title, card.taskId]), [
+      ['Codex 1 · 登录页', earlier.taskId], ['Codex 2 · 登录页', dispatchId],
+    ]);
   } finally { await f.cleanup(); }
 });
 
@@ -1615,20 +1766,20 @@ test('hover_peek clears on blur, main focus, drawer/main transitions, and cursor
   }
 });
 
-test('computeVoiceErrorHitRect matches notch, pill, and narrow display bounds', () => {
-  const notchRect = computeVoiceErrorHitRect(
+test('computeVoiceHitRect matches notch, pill, and narrow display bounds', () => {
+  const notchRect = computeVoiceHitRect(
     { x: 396, y: 0, width: 720, height: 560 },
     { form: 'notch', displayId: 1, notchWidth: 188, notchHeight: 38, safeAreaTop: 38, canvasWidth: 720, canvasHeight: 560 },
   );
   assert.deepEqual(notchRect, { x: 504, y: 0, width: 504, height: 88 });
 
-  const pillRect = computeVoiceErrorHitRect(
+  const pillRect = computeVoiceHitRect(
     { x: 360, y: 0, width: 720, height: 560 },
     { form: 'pill', displayId: 2, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560 },
   );
   assert.deepEqual(pillRect, { x: 486, y: 0, width: 468, height: 58 });
 
-  const narrowRect = computeVoiceErrorHitRect(
+  const narrowRect = computeVoiceHitRect(
     { x: 0, y: 0, width: 320, height: 480 },
     { form: 'pill', displayId: 3, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 320, canvasHeight: 480 },
   );
@@ -1696,5 +1847,340 @@ test('blur and main focus invoke onCompanionDismiss for voice listening without 
   } finally {
     await controller.dispose();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('permission setup supports per-kind dismiss, collapse passthrough restore, and completedFlash lifecycle', async () => {
+  const f = await fixture();
+  const axStep = {
+    kind: 'accessibility' as const,
+    title: '我需要监听你的语音快捷键',
+    description: '只在你触发语音快捷键时响应，不记录其他输入。',
+    actionLabel: '开启辅助功能',
+  };
+  const screenStep = {
+    kind: 'screenRecording' as const,
+    title: '我需要看到你的屏幕',
+    description: '只有你按下快捷键时，我才会看屏幕。',
+    actionLabel: '开启录屏权限',
+  };
+  const micStep = {
+    kind: 'microphone' as const,
+    title: '我需要听到你的声音',
+    description: '只在你按住说话时录音，原始音频不落盘。',
+    actionLabel: '开启麦克风权限',
+  };
+  try {
+    f.controller.attachCompanion(f.panel);
+    const shown = f.controller.setPermissionSetup({ steps: [axStep, screenStep], totalSteps: 2, completedCount: 0 });
+    assert.equal(shown.surface, 'permission_setup');
+    assert.equal(shown.permissionSetup?.steps.length, 2);
+    // 权限卡走 renderer 命中区模型（forward: true），等待轮询重复刷新不得把 透明画布锁成点击黑洞。
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+    const countBeforePoll = f.ignoreCalls.length;
+    f.controller.setPermissionSetup({ steps: [axStep, screenStep], totalSteps: 2, completedCount: 0, waitingKind: 'accessibility' });
+    assert.equal(f.ignoreCalls.length, countBeforePoll);
+
+    // 未完成权限校验前，不得通过 open_drawer 进入正式对话抽屉。
+    const blockedDrawer = f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal(blockedDrawer.surface, 'permission_setup');
+    assert.equal(blockedDrawer.drawerOpen, false);
+
+    // 在 permission_setup 可见时收起，写入 per-kind dismiss 且同一组缺失步骤被动刷新不会反复弹出。
+    const collapsed = f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(collapsed.surface, 'idle');
+    assert.equal(collapsed.permissionSetup, undefined);
+    assert.equal(f.controller.hasPendingPermissions(), true);
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: true, options: { forward: true } });
+
+    const ignoredAgain = f.controller.setPermissionSetup({ steps: [axStep, screenStep], totalSteps: 2, completedCount: 0 });
+    assert.equal(ignoredAgain.surface, 'idle');
+
+    // 权限仍未通过时，悬停/点击/快捷键唤醒灵动岛不得进入 hover_peek 或正式抽屉，而是直接重开权限引导卡。
+    const hoveredReopen = f.controller.setHover(true);
+    assert.equal(hoveredReopen.surface, 'permission_setup');
+    assert.equal(hoveredReopen.permissionSetup?.steps.length, 2);
+    assert.equal(hoveredReopen.permissionSetup?.waitingKind, undefined);
+
+    assert.equal(f.controller.toggleFromHotkey().surface, 'idle');
+    assert.equal(f.controller.toggleFromHotkey().surface, 'permission_setup');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true }).surface, 'permission_setup');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+
+    // 新增未忽略的步骤会只展示新步骤。
+    const newStep = f.controller.setPermissionSetup({ steps: [axStep, micStep], totalSteps: 2, completedCount: 0 });
+    assert.equal(newStep.surface, 'permission_setup');
+    assert.deepEqual(newStep.permissionSetup?.steps.map(step => step.kind), ['microphone']);
+
+    // 全部授权完成后进入 completedFlash，且冗余空刷新不会提前截断，之后才解锁正式 hover_peek 与抽屉。
+    const completed = f.controller.setPermissionSetup({ steps: [], totalSteps: 2, completedCount: 2 });
+    assert.equal(completed.surface, 'permission_setup');
+    assert.equal(completed.permissionSetup?.completedFlash, true);
+    assert.equal(f.controller.hasPendingPermissions(), false);
+    const redundant = f.controller.setPermissionSetup({ steps: [], totalSteps: 0, completedCount: 0 });
+    assert.equal(redundant.permissionSetup?.completedFlash, true);
+
+    assert.equal(f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true }).surface, 'input');
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    f.controller.setPermissionSetup({ steps: [], totalSteps: 0, completedCount: 0 });
+    assert.deepEqual(f.ignoreCalls.at(-1), { ignore: false });
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(f.controller.setHover(true).surface, 'hover_peek');
+    assert.equal(f.controller.setHover(false).surface, 'idle');
+
+    // 显式 forcePermissionSetup 可解除单类忽略；dispose 清理完成态定时器不抛错。
+    f.controller.dismissPermissionSetup();
+    f.controller.forcePermissionSetup(['accessibility']);
+    const forced = f.controller.setPermissionSetup({ steps: [axStep], totalSteps: 1, completedCount: 0 });
+    assert.equal(forced.surface, 'permission_setup');
+
+    // 模型未配置步骤在用户点击「配置模型」收起后仍保持门禁；在设置页配好模型后即使原卡已收起也应闪现完成态并解锁。
+    const modelStep = {
+      kind: 'model' as const,
+      title: '我需要连接一个模型',
+      description: '配置至少一个可用模型并设为默认，才能开始对话和执行任务。',
+      actionLabel: '配置模型',
+    };
+    const modelShown = f.controller.setPermissionSetup({ steps: [modelStep], totalSteps: 1, completedCount: 0 });
+    assert.equal(modelShown.surface, 'permission_setup');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(f.controller.hasPendingPermissions(), true);
+    assert.equal(f.controller.setHover(true).surface, 'permission_setup');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    const modelDone = f.controller.setPermissionSetup({ steps: [], totalSteps: 0, completedCount: 0 });
+    assert.equal(modelDone.surface, 'permission_setup');
+    assert.equal(modelDone.permissionSetup?.completedFlash, true);
+    assert.equal(modelDone.permissionSetup?.totalSteps, 1);
+    assert.equal(f.controller.hasPendingPermissions(), false);
+    assert.equal(f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true }).surface, 'input');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('M3 新安装跟随系统，显式主题不随系统改变，重载保留选择并释放原生订阅', async () => {
+  let dark = false;
+  const listeners = new Set<() => void>();
+  const f = await fixture([PRIMARY_DISPLAY], {
+    isDark: () => dark,
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+  });
+  try {
+    await f.controller.load();
+    f.controller.attachCompanion(f.panel);
+    assert.equal(f.controller.getState().theme, 'light');
+    assert.equal(f.controller.getState().followSystem, true);
+    dark = true;
+    listeners.forEach(fn => fn());
+    assert.equal(f.controller.getState().theme, 'dark');
+    assert.equal(f.companionEvents.at(-1)?.kind, 'state');
+    await f.controller.setPreferences({ theme: 'light' });
+    await f.controller.load();
+    assert.equal(f.controller.getState().theme, 'light');
+    assert.equal(f.controller.getState().followSystem, undefined);
+    listeners.forEach(fn => fn());
+    assert.equal(f.controller.getState().theme, 'light');
+    await f.controller.setPreferences({ theme: 'system' });
+    await f.controller.load();
+    assert.equal(f.controller.getState().theme, 'dark');
+    assert.equal(f.controller.getState().followSystem, true);
+    assert.equal(listeners.size, 1);
+  } finally { await f.cleanup(); }
+  assert.equal(listeners.size, 0);
+});
+
+test('M3 专注只留待办，不丢队列、急停、主动入口或设置，静音保留视觉提示', async () => {
+  const f = await fixture();
+  try {
+    await f.controller.load();
+    f.controller.attachCompanion(f.panel);
+    assert.equal(setAppPreferencesInputSchema.safeParse({ responseMode: 'stealth' }).success, false);
+    await f.controller.setPreferences({ responseMode: 'focus' });
+    await f.controller.load();
+    assert.equal(f.controller.getState().responseMode, 'focus');
+    const item = { taskId: crypto.randomUUID(), title: '修复登录', summary: '需要确认', interventionKey: 'approval:one' };
+    const state = f.controller.setIslandContent({ tasks: [], pendingInterventions: [item] });
+    assert.equal(state.projection.pendingCount, 1);
+    assert.equal(state.surface, 'idle');
+    assert.equal(state.stealth, false);
+    assert.equal(f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks', focus: true }).surface, 'input');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(f.controller.setVoiceListeningActive(true).surface, 'voice_listening');
+    f.controller.setVoiceListeningActive(false);
+    assert.equal((await f.controller.setPreferences({ responseMode: 'silent' })).surface, 'approval');
+    assert.equal(f.controller.getState().projection.pendingCount, 1);
+  } finally { await f.cleanup(); }
+});
+
+test('收起一批简报只暂停展示，未读可重看，新的交付和审批仍能出现', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const [a, b, c] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()] as const;
+    const deliveryId = (state: ReturnType<typeof f.controller.getState>) => {
+      const card = state.projection.focusCard;
+      assert.equal(card?.kind, 'delivery');
+      return card.taskId;
+    };
+    f.controller.markTasksUnread([a, b]);
+    assert.equal(f.controller.getState().surface, 'delivery');
+    const folded = f.controller.handleSurface({ action: 'collapse' });
+    assert.equal(folded.surface, 'idle');
+    assert.deepEqual(folded.unreadTaskIds, [a, b]);
+    assert.equal(folded.projection.pendingCount, 2);
+    assert.deepEqual(folded.projection.groupedQueue.deliveries.map(card => card.taskId), [a, b]);
+    const reopened = f.controller.handleSurface({ action: 'show_item', kind: 'delivery', key: b });
+    assert.equal(reopened.surface, 'delivery');
+    assert.equal(deliveryId(reopened), b);
+    assert.deepEqual(reopened.unreadTaskIds, [a, b]);
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    assert.equal(deliveryId(f.controller.markTasksUnread([c])), c);
+    assert.equal(f.controller.ackDelivery(c).surface, 'idle');
+    assert.equal(deliveryId(f.controller.markTasksUnread([a])), a);
+    assert.deepEqual(f.controller.ackDelivery(a).unreadTaskIds, [b]);
+    assert.equal(f.controller.setEnvironment({
+      hasPendingIntervention: true, hasActiveTasks: false, pendingTaskId: c, pendingInterventionKey: 'confirm',
+    }).surface, 'approval');
+  } finally { await f.cleanup(); }
+});
+
+test('收起仅抑制相同的 Codex 简报，迟到证据和重新未读会再次提示，不唤醒其他会话', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const delivery = (taskId: string, read = false, unverifiedGaps: string[] = []) => ({
+      taskId, kind: 'delivery' as const, title: 'Codex', summary: '核对结果',
+      status: 'succeeded' as const, reviewRequired: false, mergedOffer: null,
+      external: { externalSessionId: taskId, turnId: 'turn', verification: {
+        requirements: [], reportedItems: [], verifiedItems: [], unverifiedGaps, pendingNextTurnSupplements: [],
+        needsUserDecision: [], wickTokens: 0 as const, externalTokens: null, followupId: null, read,
+      } },
+    });
+    const update = (card?: ReturnType<typeof delivery>) => f.controller.setIslandContent({
+      tasks: [], externalDeliveries: [delivery('other'), ...(card ? [card] : [])],
+    });
+    const collapse = () => assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    const check = () => {
+      const { focusCard, pendingCount } = f.controller.getState().projection;
+      assert.equal(focusCard?.kind, 'delivery');
+      assert.equal(focusCard.taskId, 'login');
+      assert.equal(pendingCount, 2);
+    };
+    update(delivery('login'));
+    collapse();
+    assert.equal(update(delivery('login')).surface, 'idle');
+    update(delivery('login', false, ['移动端测试']));
+    check();
+    collapse();
+    assert.equal(update(delivery('login', true, ['移动端测试'])).surface, 'idle');
+    update(delivery('login', false, ['移动端测试']));
+    check();
+    collapse();
+    assert.equal(update().surface, 'idle');
+    update(delivery('login'));
+    check();
+  } finally { await f.cleanup(); }
+});
+
+test('M3 明确查看指定条目不视为同意或已读，后台变化不能替换阅读中的结果，过期选择不能误开另一项', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const taskId = crypto.randomUUID();
+    const approval = { taskId: crypto.randomUUID(), interventionKey: 'e:login:2', title: '登录', summary: '需要确认' };
+    const report: IslandTaskSnapshot = { id: taskId, title: '周报', status: 'succeeded', archivedAt: null,
+      pending: [], updatedAt: '2026-12-20', action: '', error: null, latestRun: null, browserOutcomeUncertain: false, browserOutcomeReviewedRunId: null };
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [approval] });
+    f.controller.markTasksUnread([taskId]);
+    const show = { action: 'show_item', kind: 'delivery', key: taskId } as const;
+    const approve = { action: 'show_item', kind: 'approval', key: approval.interventionKey } as const;
+    assert.equal(setCompanionSurfaceInputSchema.safeParse({ ...approve, approved: true }).success, false);
+    assert.equal(setCompanionSurfaceInputSchema.safeParse({ ...show, clearUnreadTaskIds: [taskId] }).success, false);
+    assert.equal(f.controller.getState().surface, 'approval');
+    const opened = f.controller.handleSurface(show);
+    assert.equal(opened.surface, 'delivery');
+    assert.deepEqual(opened.unreadTaskIds, [taskId]);
+    assert.equal(opened.projection.pendingCount, 2);
+    const callCount = f.calls.filter(c => c === 'panel-focus').length;
+    const newer = { ...approval, interventionKey: 'e:login:3', title: '第二件事' };
+    const refreshed = f.controller.setIslandContent({ tasks: [report], pendingInterventions: [newer, approval] });
+    assert.equal(refreshed.projection.focusCard?.kind, 'delivery');
+    assert.equal(refreshed.projection.overflowCount, 2);
+    assert.equal(f.calls.filter(c => c === 'panel-focus').length, callCount);
+    await f.controller.setPreferences({ responseMode: 'focus' });
+    const picked = f.controller.handleSurface(approve).projection.focusCard;
+    assert.ok(picked?.kind === 'approval');
+    assert.equal(picked.title, '登录');
+    assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'idle');
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'tasks', focus: true });
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [newer] });
+    assert.equal(f.controller.handleSurface(approve).surface, 'input');
+    assert.equal(f.controller.getState().projection.pendingCount, 2);
+    const next = f.controller.handleSurface({ ...approve, key: newer.interventionKey }).projection.focusCard;
+    assert.ok(next?.kind === 'approval');
+    assert.equal(next.title, '第二件事');
+    assert.equal(f.controller.ackDelivery(taskId).surface, 'approval');
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [] });
+    assert.equal(f.controller.getState().surface, 'idle');
+  } finally { await f.cleanup(); }
+});
+
+test('指针正在查看交付时，新审批先排队，移开后展示。问题解决后释放焦点且不抢占其他抽屉', async () => {
+  const f = await fixture();
+  try {
+    f.controller.attachCompanion(f.panel);
+    const id = crypto.randomUUID();
+    const report: IslandTaskSnapshot = { id, title: '周报', status: 'succeeded', archivedAt: null,
+      pending: [], updatedAt: '2026-12-20', action: '', error: null, latestRun: null, browserOutcomeUncertain: false, browserOutcomeReviewedRunId: null };
+    const approval = { taskId: crypto.randomUUID(), interventionKey: 'q:login', title: '登录', summary: '请确认' };
+    f.controller.setIslandContent({ tasks: [report] }, [id]);
+    f.controller.setMousePassthrough({ ignore: false });
+    const reading = f.controller.setIslandContent({ tasks: [report], pendingInterventions: [approval] });
+    assert.equal(reading.surface, 'delivery');
+    assert.equal(reading.projection.pendingCount, 2);
+    assert.equal(f.controller.setMousePassthrough({ ignore: true }).surface, 'approval');
+    f.controller.handleSurface({ action: 'show_item', kind: 'approval', key: approval.interventionKey });
+    const released = () => f.calls.filter(call => call === 'panel-release').length;
+    assert.equal(released(), 0);
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [] });
+    assert.equal(released(), 1);
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [approval] });
+    f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+    f.controller.setIslandContent({ tasks: [report], pendingInterventions: [] });
+    assert.equal(released(), 1);
+  } finally { await f.cleanup(); }
+});
+
+test('抽屉或语音结束展示的持久化待办须锁定，新到实时审批不能替换原输入', async () => {
+  for (const overlay of ['drawer', 'voice', 'reading']) {
+    const f = await fixture();
+    try {
+      f.controller.attachCompanion(f.panel);
+      const a = { taskId: crypto.randomUUID(), interventionKey: 'first', title: '文稿', summary: '请确认' };
+      const b = { taskId: crypto.randomUUID(), interventionKey: 'later', title: '登录', summary: '请决定', arrivalSeq: 1 };
+      const id = crypto.randomUUID();
+      const delivery: IslandTaskSnapshot = { id, title: '周报', status: 'succeeded', archivedAt: null, pending: [],
+        updatedAt: '', action: '', error: null, latestRun: null, browserOutcomeUncertain: false, browserOutcomeReviewedRunId: null };
+      if (overlay === 'drawer') f.controller.handleSurface({ action: 'open_drawer', tab: 'chat', focus: true });
+      else if (overlay === 'voice') f.controller.setVoiceListeningActive(true);
+      else {
+        f.controller.setIslandContent({ tasks: [delivery] }, [id]);
+        f.controller.handleSurface({ action: 'show_item', kind: 'delivery', key: id });
+      }
+      f.controller.setIslandContent({ tasks: [delivery], pendingInterventions: [a] });
+      if (overlay === 'drawer') f.controller.handleSurface({ action: 'collapse' });
+      else if (overlay === 'voice') f.controller.setVoiceListeningActive(false);
+      else f.controller.ackDelivery(id);
+      assert.equal(f.controller.getState().surface, 'approval');
+      const current = f.controller.setIslandContent({ tasks: [delivery], pendingInterventions: [a, b] });
+      const focus = current.projection.focusCard;
+      assert.equal(focus?.kind === 'approval' && focus.interventionKey, 'first', overlay);
+      assert.equal(f.controller.handleSurface({ action: 'collapse' }).surface, 'approval');
+      const collapsed = f.controller.handleSurface({ action: 'collapse' });
+      assert.equal(collapsed.surface, 'idle', '逐个收起不会反复弹出第一项');
+      assert.equal(collapsed.projection.pendingCount, 2);
+      assert.equal(f.controller.handleSurface({ action: 'show_item', kind: 'approval', key: 'later' }).surface, 'approval');
+    } finally { await f.cleanup(); }
   }
 });

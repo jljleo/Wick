@@ -4,7 +4,10 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const FROZEN_THEME_TOKENS = [
-  '#161918', '#FBFBF9', '#78D5B4', '#176950', '#9BA6A1', '#59655F',
+  '--bg-app: #101216', '--bg-app: #F9FAFC',
+  '--accent-solid: #E7EDF7', '--accent-solid: #1C2431',
+  '--text-muted: #A7B0BF', '--text-muted: #515D70',
+  '--focus-ring: #91BCFF', '--focus-ring: #3366B0',
   '--icon-slate', '--icon-blue',
   '--danger-solid', '--danger-soft', '--danger-border',
   '--shadow-control', '--shadow-card', '--shadow-composer', '--shadow-popover',
@@ -582,13 +585,13 @@ function findLocalMarkdownLinks(source) {
 export async function checkUiGuardrails(rootDir = process.cwd()) {
   const errors = [];
 
-  // 1. Frozen DESIGN.md color tokens in app.css & drifted colors in src/electron/*.ts
+  // 1. Frozen theme tokens in app.css & drifted colors in src/electron/*.ts
   const cssPath = join(rootDir, 'src/renderer/styles/app.css');
   if (await pathExists(cssPath)) {
-    const css = await readFile(cssPath, 'utf8');
+    const css = (await readFile(cssPath, 'utf8')).replace(/\s*:\s*/g, ': ').toUpperCase();
     for (const token of FROZEN_THEME_TOKENS) {
-      if (!css.toUpperCase().includes(token.toUpperCase())) {
-        errors.push(`src/renderer/styles/app.css is missing frozen DESIGN.md token ${token}.`);
+      if (!css.includes(token.toUpperCase())) {
+        errors.push(`src/renderer/styles/app.css is missing frozen theme token ${token}.`);
       }
     }
   }
@@ -596,7 +599,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   for (const file of await listFiles(join(rootDir, 'src/electron'), /\.ts$/)) {
     const source = await readFile(file, 'utf8');
     if (DRIFTED_COLOR_RE.test(source)) {
-      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #161918 / #78D5B4 / #9BA6A1.`);
+      errors.push(`${toPosixRelative(rootDir, file)} contains drifted theme color (hex or rgb/rgba); use the current Wick theme tokens.`);
     }
   }
 
@@ -649,7 +652,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
     if (DRIFTED_COLOR_RE.test(source)) {
       errors.push(
-        `${toPosixRelative(rootDir, file)} contains drifted theme color (#141416, #E08A1A, or #847E75 / rgb/rgba); use #161918 / #78D5B4 / #9BA6A1.`,
+        `${toPosixRelative(rootDir, file)} contains drifted theme color (hex or rgb/rgba); use the current Wick theme tokens.`,
       );
     }
     if (file !== cssPath && HARDCODED_DANGER_RE.test(source)) {
@@ -667,10 +670,15 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   }
 
   // 6. Repo-portable files must not hardcode personal home absolute paths
-  const docCandidates = ['AGENTS.md', 'DESIGN.md', 'README.md', 'CODING_STANDARDS.md']
-    .map(name => join(rootDir, name));
+  const projectDocs = [
+    ...(await readdir(rootDir, { withFileTypes: true }))
+      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
+      .map(entry => join(rootDir, entry.name)),
+    ...(await listFiles(join(rootDir, 'docs'), /\.md$/)),
+    ...(await listFiles(join(rootDir, '.agents'), /\.md$/)),
+  ];
   const portabilityFiles = [
-    ...(await Promise.all(docCandidates.map(async p => ((await pathExists(p)) ? [p] : [])))).flat(),
+    ...projectDocs,
     ...(await listFiles(join(rootDir, '.github'), SCAN_EXT_RE)),
     ...(await listFiles(join(rootDir, 'scripts'), SCAN_EXT_RE)),
     ...(await listFiles(join(rootDir, 'src'), SCAN_EXT_RE)),
@@ -829,16 +837,8 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
     }
   }
 
-  // 18. Core markdown docs, docs/**/*.md & skills must not contain broken relative local links or broken skill symlinks
-  const coreDocPaths = [
-    ...(await readdir(rootDir, { withFileTypes: true }))
-      .filter(entry => entry.isFile() && entry.name.endsWith('.md'))
-      .map(entry => entry.name),
-    'tasks/todo.md',
-  ].map(rel => join(rootDir, rel));
-  const docsTreePaths = await listFiles(join(rootDir, 'docs'), /\.md$/);
-  const skillDocPaths = await listFiles(join(rootDir, '.agents/skills'), /\.md$/);
-  for (const file of [...coreDocPaths, ...docsTreePaths, ...skillDocPaths]) {
+  // 18. Check local links in docs, skills and project playbooks, plus skill symlinks.
+  for (const file of [...projectDocs, join(rootDir, 'tasks/todo.md')]) {
     if (!(await pathExists(file))) continue;
     const rel = toPosixRelative(rootDir, file);
     const source = await readFile(file, 'utf8');
@@ -1056,7 +1056,7 @@ export async function checkUiGuardrails(rootDir = process.cwd()) {
   }
 
   // 28. Renderer voice/media privacy: disallow getUserMedia / getDisplayMedia in src/renderer
-  // 29. Renderer raw HTML ban (DESIGN.md §4.8): disallow dangerouslySetInnerHTML / innerHTML = in src/renderer
+  // 29. Renderer raw HTML ban: disallow dangerouslySetInnerHTML / innerHTML = in src/renderer
   for (const file of await listFiles(join(rootDir, 'src/renderer'), /\.tsx?$/)) {
     const rel = toPosixRelative(rootDir, file);
     const masked = maskJsLikeSource(await readFile(file, 'utf8'));

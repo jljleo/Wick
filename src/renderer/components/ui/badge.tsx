@@ -9,11 +9,11 @@ export interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 
 const variantClasses: Record<BadgeVariant, string> = {
   idle: 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
-  run: 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-solid)]/25',
-  wait: 'pill-wait bg-[var(--accent-soft)] text-[var(--status-amber)] border-[var(--accent-solid)]/30',
-  done: 'bg-[rgba(60,197,135,0.14)] text-[var(--status-green)] border-[rgba(60,197,135,0.28)]',
+  run: 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-transparent',
+  wait: 'pill-wait bg-[var(--status-amber)]/10 text-[var(--status-amber)] border-transparent',
+  done: 'bg-[var(--status-green)]/10 text-[var(--status-green)] border-transparent',
   error: 'bg-[var(--danger-soft)] text-[var(--status-red)] border-[var(--danger-border)]',
-  accent: 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-[var(--accent-solid)]/25',
+  accent: 'bg-[var(--accent-soft)] text-[var(--accent-text)] border-transparent',
 };
 
 export function Badge({ variant = 'idle', className, ...props }: BadgeProps) {

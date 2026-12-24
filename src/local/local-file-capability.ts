@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { Stats } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { UserError, eventSchema } from '../storage/domain.ts';
 import type { AgentEvent } from '../storage/domain.ts';
-import type { AgentStoredEvent, AgentTurn } from '../core/agent-contract.ts';
+import { MAX_IMAGE_BYTES, promptImageMimeSchema, type AgentStoredEvent, type AgentTurn } from '../core/agent-contract.ts';
+import type { StagedImageView } from '../screen/screen-contract.ts';
 import type {
   CapabilityAdapter,
   CapabilityOutcome,
@@ -31,6 +32,7 @@ import {
   type LocalFileApprovalDecision,
   type LocalFileApprovalRequest,
   type PickLocalFilesInput,
+  type PickLocalFilesResult,
   type RestoreFileBackupResult,
   type StageFileContextInput,
   type StagedFileContextResult,
@@ -39,6 +41,8 @@ import {
 import { PathBoundaryGuard } from './path-boundary.ts';
 import { PathPrefixLockManager, type PathLockManager, type PathLockRequest } from './path-lock.ts';
 import type { LocalCapabilitiesPreferences } from './local-preferences.ts';
+
+type StagePickedImage = (label: string, bytes: Buffer) => Promise<StagedImageView>;
 
 type StagedEntry = {
   view: StagedFileContextView;
@@ -92,6 +96,26 @@ function mimeGuessFor(path: string) {
 function labelFor(path: string) {
   const label = basename(path).replace(/\s+/g, ' ').trim();
   return (label || path).slice(0, 200);
+}
+
+async function readPickedImage(path: string, raw: string) {
+  const selected = await lstat(raw);
+  if (!selected.isFile()) throw new UserError('请选择普通图片文件。');
+  if (selected.size > MAX_IMAGE_BYTES) throw new UserError('单张图片超过 32 MiB 大小限制。', 413);
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.dev !== selected.dev || info.ino !== selected.ino
+      || info.size !== selected.size || await realpath(path) !== path) {
+      throw new UserError('图片已变更，请重新选择。');
+    }
+    const bytes = Buffer.alloc(info.size + 1);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== info.size) throw new UserError('图片已变更，请重新选择。');
+    return bytes.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 function relativeEventPath(path: string) {
@@ -161,40 +185,47 @@ export class LocalFileCapability implements CapabilityAdapter {
 
 
   async stage(input: StageFileContextInput): Promise<StagedFileContextResult> {
+    return this.#stage(input);
+  }
+
+  async #stage(input: StageFileContextInput, stageImage?: StagePickedImage): Promise<PickLocalFilesResult> {
     const parsed = parseOrThrow(() => stageFileContextInputSchema.parse(input), '附带的本地文件数量或格式无效。');
     this.#evictExpired();
     const items: StagedFileContextView[] = [];
+    const images: StagedImageView[] = [];
     const rejected: Array<{ path: string; reason: string }> = [];
     const seen = new Set<string>();
     for (const raw of parsed.paths) {
-      let canonical: Awaited<ReturnType<PathBoundaryGuard['canonicalizeTarget']>>;
       try {
-        canonical = await this.guard.canonicalizeTarget(raw);
+        const canonical = await this.guard.canonicalizeTarget(raw);
         this.guard.assertNotHardBlocked(canonical.canonicalPath);
         if (!canonical.exists) throw new UserError('该路径不存在或不可读取。', 404);
+        if (seen.has(canonical.canonicalPath)) throw new UserError('该路径已经附带。');
+        seen.add(canonical.canonicalPath);
+        if (stageImage && !canonical.isDirectory && promptImageMimeSchema.safeParse(mimeGuessFor(raw)).success) {
+          const bytes = await readPickedImage(canonical.canonicalPath, raw);
+          images.push(await stageImage(labelFor(canonical.canonicalPath), bytes));
+          continue;
+        }
+        const info = await lstat(canonical.canonicalPath);
+        const view: StagedFileContextView = {
+          id: randomUUID(),
+          label: labelFor(canonical.canonicalPath),
+          kind: canonical.isDirectory ? 'directory' : 'file',
+          ...(canonical.isDirectory ? {} : { byteSize: info.size }),
+        };
+        this.#staged.set(view.id, {
+          view, canonicalPath: canonical.canonicalPath, isDirectory: canonical.isDirectory, stagedAt: Date.now(),
+          scope: parsed.scope, taskId: parsed.scope === 'task' ? parsed.taskId ?? null : null,
+        });
+        items.push(view);
       } catch (error) {
         rejected.push({ path: raw, reason: error instanceof UserError ? error.message : '该路径不可读取。' });
-        continue;
       }
-      if (seen.has(canonical.canonicalPath)) {
-        rejected.push({ path: raw, reason: '该路径已经附带。' });
-        continue;
-      }
-      seen.add(canonical.canonicalPath);
-      const info = await lstat(canonical.canonicalPath);
-      const view: StagedFileContextView = {
-        id: randomUUID(),
-        label: labelFor(canonical.canonicalPath),
-        kind: canonical.isDirectory ? 'directory' : 'file',
-        ...(canonical.isDirectory ? {} : { byteSize: info.size }),
-      };
-      this.#staged.set(view.id, {
-        view, canonicalPath: canonical.canonicalPath, isDirectory: canonical.isDirectory, stagedAt: Date.now(),
-        scope: parsed.scope, taskId: parsed.scope === 'task' ? parsed.taskId ?? null : null,
-      });
-      items.push(view);
     }
-    return stagedFileContextResultSchema.parse({ items, rejected });
+    const result: PickLocalFilesResult = stagedFileContextResultSchema.parse({ items, rejected });
+    if (images.length) result.images = images;
+    return result;
   }
 
   listStaged(): StagedFileContextView[] {
@@ -237,14 +268,14 @@ export class LocalFileCapability implements CapabilityAdapter {
   /** Native picker bridge: validates and stages every path the host dialog returns. */
   async pick(input: PickLocalFilesInput, dialog: (options: {
     title?: string; properties: Array<'openFile' | 'openDirectory' | 'multiSelections'>;
-  }) => Promise<string[]>): Promise<StagedFileContextResult> {
+  }) => Promise<string[]>, stageImage: StagePickedImage): Promise<PickLocalFilesResult> {
     const parsed = parseOrThrow(() => pickLocalFilesInputSchema.parse(input), '选择本地文件的参数无效。');
     const properties: Array<'openFile' | 'openDirectory' | 'multiSelections'> = parsed.mode === 'directory'
       ? ['openDirectory', 'multiSelections']
       : ['openFile', 'multiSelections'];
     const paths = await dialog({ title: parsed.mode === 'directory' ? '选择要附加的本地文件夹' : '选择要附加的本地文件', properties });
     if (!paths.length) return { items: [], rejected: [] };
-    return this.stage({ scope: parsed.scope, ...(parsed.taskId ? { taskId: parsed.taskId } : {}), paths });
+    return this.#stage({ scope: parsed.scope, taskId: parsed.taskId, paths }, parsed.mode === 'file' ? stageImage : undefined);
   }
 
   /** Renderer-facing local settings snapshot; canonical paths only, never credentials. */
@@ -565,7 +596,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     });
   }
 
-  async #resolveReadPath(run: CapabilityRun, raw: string): Promise<string> {
+  async #resolveReadPath(run: CapabilityRun, raw: string, operation: 'list' | 'read' | 'search'): Promise<string> {
     const artifactRoot = run.role === 'task' ? await this.#artifactRoot(run, false) : null;
     let candidate: string;
     if (isAbsolute(raw)) candidate = raw;
@@ -588,7 +619,13 @@ export class LocalFileCapability implements CapabilityAdapter {
       || contexts.some(entry => entry.isDirectory
         ? this.guard.isWithinRoot(canonical.canonicalPath, entry.canonicalPath)
         : canonical.canonicalPath === entry.canonicalPath);
-    if (!allowed) throw new UserError('该路径不在本轮可读取的本地文件边界内。', 403);
+    if (!allowed) {
+      // Only an explicit directory can trigger a grant. Never infer a broader parent from a read.
+      if (operation !== 'list' || run.role !== 'task' || !isAbsolute(raw) || !canonical.isDirectory) {
+        throw new UserError('该路径不在本轮可读取的本地文件边界内。', 403);
+      }
+      await this.#ensureFolderGrant(run, canonical.canonicalPath, 'list');
+    }
     return canonical.canonicalPath;
   }
 
@@ -618,7 +655,7 @@ export class LocalFileCapability implements CapabilityAdapter {
     }
     this.guard.assertGrantableRoot(directory.canonicalPath);
     this.guard.assertNotHardBlocked(canonical.canonicalPath);
-    const grantRoot = await this.#ensureFolderGrant(run, canonical.canonicalPath);
+    const grantRoot = await this.#ensureFolderGrant(run, canonical.canonicalPath, 'write');
     return { path: canonical.canonicalPath, scope: 'grant', root: grantRoot, artifactRoot };
   }
 
@@ -643,14 +680,15 @@ export class LocalFileCapability implements CapabilityAdapter {
     return { path: canonical.canonicalPath, scope: 'grant', root: grantRoot, artifactRoot };
   }
 
-  async #ensureFolderGrant(run: CapabilityRun, target: string): Promise<string> {
+  async #ensureFolderGrant(run: CapabilityRun, target: string, operation: 'list' | 'write'): Promise<string> {
     const taskId = this.#requireTaskId(run);
     const roots = await this.#effectiveGrantRoots(taskId);
-    const existing = roots.find(root => target !== root && this.guard.isWithinRoot(target, root));
+    const existing = roots.find(root => (operation === 'list' || target !== root) && this.guard.isWithinRoot(target, root));
     if (existing) return existing;
     const targetInfo = await lstat(target).catch(() => null);
-    const directory = await this.guard.canonicalizeTarget(targetInfo?.isDirectory() ? target : dirname(target));
-    if (!directory.exists || !directory.isDirectory) {
+    const folder = operation === 'list' || targetInfo?.isDirectory() ? target : dirname(target);
+    const directory = await this.guard.canonicalizeTarget(folder);
+    if (!directory.isDirectory || directory.canonicalPath !== folder) {
       throw new UserError('目标目录不存在，无法申请文件夹授权。', 404);
     }
     this.guard.assertGrantableRoot(directory.canonicalPath);
@@ -658,11 +696,11 @@ export class LocalFileCapability implements CapabilityAdapter {
     const handler = this.#approvalHandler;
     if (!handler) throw new UserError('本地文件审批暂不可用。', 503);
     const decision = await handler(run, {
-      actionSummary: `允许后台任务写入 ${labelFor(directory.canonicalPath)}`,
+      actionSummary: `允许后台任务读写 ${labelFor(directory.canonicalPath)}`,
       targetApp: '访达',
-      riskReason: '后台任务需要在你显式授权后才能写入受管产物目录之外的本地文件。',
+      riskReason: '批准后，任务可以读取和修改该目录中的文件。命令仍按各自规则审批。',
       detailLines: [
-        `目标文件：${target.slice(0, 300)}`,
+        ...(operation === 'write' ? [`目标文件：${target.slice(0, 300)}`] : []),
         `授权目录：${directory.canonicalPath.slice(0, 300)}`,
         '仅本次任务：任务结束或 Wick 重启后自动失效。',
         '长期授权：写入设置页的授权列表，可随时撤销。',
@@ -671,6 +709,11 @@ export class LocalFileCapability implements CapabilityAdapter {
     });
     run.signal.throwIfAborted();
     if (!decision.approved) throw new UserError('已拒绝本次文件夹授权，未修改任何文件。', 403);
+    const current = await this.guard.canonicalizeTarget(folder);
+    run.signal.throwIfAborted();
+    if (!run.active() || !current.isDirectory || current.canonicalPath !== folder) {
+      throw new UserError('任务已结束或授权目录已变化，授权未生效。', 409);
+    }
     if (decision.grantScope === 'persistent') await this.#persistFolderGrant(directory.canonicalPath);
     else this.#addTaskGrant(taskId, directory.canonicalPath);
     return directory.canonicalPath;
@@ -767,7 +810,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       return { event: null, data: { entries, truncated } };
     }
     const roots = rawPath
-      ? [await this.#resolveReadPath(run, rawPath)]
+      ? [await this.#resolveReadPath(run, rawPath, 'list')]
       : run.role === 'task'
         ? [await this.#artifactRoot(run, true)]
         : this.#contextEntries(run).map(entry => entry.canonicalPath);
@@ -821,7 +864,7 @@ export class LocalFileCapability implements CapabilityAdapter {
   }
 
   async #read(run: CapabilityRun, request: { path: string; offsetLine?: number; limitLines?: number }): Promise<CapabilityOutcome> {
-    const path = await this.#resolveReadPath(run, request.path);
+    const path = await this.#resolveReadPath(run, request.path, 'read');
     return this.pathLocks.acquire([{ path, mode: 'read' }], async () => {
       const info = await stat(path).catch(() => null);
       if (!info) throw new UserError('本地文件不存在或不可读取。', 404);
@@ -908,7 +951,7 @@ export class LocalFileCapability implements CapabilityAdapter {
       }
     };
     const roots = request.path
-      ? [await this.#resolveReadPath(run, request.path)]
+      ? [await this.#resolveReadPath(run, request.path, 'search')]
       : run.role === 'task'
         ? [await this.#artifactRoot(run, true), ...this.#contextEntries(run).map(entry => entry.canonicalPath)]
         : this.#contextEntries(run).map(entry => entry.canonicalPath);

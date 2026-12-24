@@ -20,6 +20,8 @@ function nextThinkingLevel(levels: ThinkingLevel[], current: ThinkingLevel): Thi
 export function ComposerModelPicker({
   taskId,
   model,
+  onApplied,
+  onManageProviders,
   triggerClassName,
   align = 'start',
   side = 'top',
@@ -27,6 +29,8 @@ export function ComposerModelPicker({
 }: {
   taskId?: string;
   model?: PiModelSelection;
+  onApplied?: (model: PiModelSelection) => void;
+  onManageProviders?: () => void;
   triggerClassName?: string;
   align?: 'start' | 'end';
   side?: 'top' | 'bottom';
@@ -39,17 +43,21 @@ export function ComposerModelPicker({
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  // 任务级切换不会写全局设置，浮层需要自己记住刚选的模型，否则紧接着调思考强度会退回旧值。
-  const [applied, setApplied] = useState<PiModelSelection | null>(null);
+  // 任务级切换不会写全局设置，浮层需要按当前作用域记住刚选的模型，避免切回全局或换任务时串写。
+  const [applied, setApplied] = useState<{ scopeKey: string; selection: PiModelSelection } | null>(null);
   const selectedRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   // 工作台里的浮层不能越过主区边界伸进侧栏；岛窗没有该祖先，退回视口边界。
   const [collisionBoundary, setCollisionBoundary] = useState<HTMLElement | undefined>();
 
+  const scopeKey = `${taskId ?? 'global'}:${model?.provider ?? ''}:${model?.model ?? ''}:${model?.thinkingLevel ?? ''}`;
+  useEffect(() => {
+    setApplied(null);
+  }, [scopeKey]);
   const fallback: PiModelSelection = (model?.provider && model.model ? model : agent?.settings.agent)
     ?? { provider: '', model: '', thinkingLevel: 'medium' };
-  const current: PiModelSelection = applied ?? fallback;
+  const current: PiModelSelection = applied && applied.scopeKey === scopeKey ? applied.selection : fallback;
   const taskRunning = useAppStore(state => (taskId ? state.workspace?.tasks.find(task => task.id === taskId)?.status === 'running' : false));
   const locked = (agent?.configurationLocked === true && agent.backgroundRefresh !== true) || taskRunning;
   const unconfigured = !current.provider || !current.model;
@@ -61,6 +69,9 @@ export function ComposerModelPicker({
       || `${provider.name} ${provider.id} ${item.name} ${item.id}`.toLocaleLowerCase().includes(needle));
     return models.length ? [{ provider, models }] : [];
   });
+  const currentModelName = providers
+    .find(provider => provider.id === current.provider)
+    ?.models.find(item => item.id === current.model)?.name;
   const currentLevels = providers
     .find(provider => provider.id === current.provider)
     ?.models.find(item => item.id === current.model)?.thinkingLevels ?? [];
@@ -101,13 +112,15 @@ export function ComposerModelPicker({
     setBusy(true);
     setError('');
     try {
-      const settings = { ...agent.settings, agent: next };
+      const latestSettings = useAppStore.getState().agentState?.settings ?? agent.settings;
+      const settings = { ...latestSettings, agent: next };
       if (taskId) {
-        setApplied(next);
+        setApplied({ scopeKey, selection: next });
         await getDesktopApi().selectTaskModel({ taskId, ...next });
       } else await getDesktopApi().selectModel(settings);
       await refreshAgent();
       if (taskId) await refreshWorkspace();
+      onApplied?.(next);
     } catch (caught) {
       if (taskId) setApplied(null);
       setError(formatUiError(caught).message);
@@ -118,6 +131,10 @@ export function ComposerModelPicker({
 
   const manageProviders = () => {
     handleOpenChange(false);
+    if (onManageProviders) {
+      onManageProviders();
+      return;
+    }
     void getDesktopApi().openMainWindow({
       view: 'settings',
       settingsSection: 'model-usage',
@@ -144,7 +161,7 @@ export function ComposerModelPicker({
   };
 
   const triggerClass = cn(
-    'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
+    'inline-flex h-7 max-w-[180px] items-center gap-1 rounded-lg border border-transparent bg-[var(--bg-elevated)] px-2 data-[state=open]:bg-[var(--accent-soft)] text-[12px] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-45',
     unconfigured ? 'text-[var(--status-amber)]' : 'text-[var(--text-secondary)]',
     locked && 'opacity-55',
     triggerClassName,
@@ -158,11 +175,12 @@ export function ComposerModelPicker({
           type="button"
           aria-label="选择模型"
           aria-haspopup="dialog"
+          disabled={locked}
           className={triggerClass}
         >
           {unconfigured && <AlertTriangle size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />}
           <span className="min-w-0 truncate">
-            {current.model || '未配置模型'}
+            {currentModelName || current.model || '未配置模型'}
           </span>
           <ArrowDown2 size={12} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
         </button>
@@ -177,7 +195,7 @@ export function ComposerModelPicker({
         className="flex max-h-[min(344px,var(--radix-popover-content-available-height))] w-[min(332px,var(--radix-popover-content-available-width),calc(100vw-32px))] flex-col"
       >
           {totalModels > SEARCH_THRESHOLD && (
-            <div className="mb-1 flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2 transition-shadow focus-within:ring-2 focus-within:ring-[var(--accent-solid)]/20">
+            <div className="mb-1 flex items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2 transition-shadow focus-within:ring-2 focus-within:ring-[var(--focus-ring)]">
               <Search size={12} className="shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
               <input
                 aria-label="搜索模型"
@@ -194,7 +212,7 @@ export function ComposerModelPicker({
               groups.map(({ provider, models }) => (
                 <div key={provider.id} role="group" aria-label={provider.name} className="mb-1 last:mb-0">
                   <p className="sticky top-0 z-10 m-0 truncate bg-[var(--bg-card)] px-2 py-1 text-[12px] font-medium text-[var(--text-muted)]">{provider.name}</p>
-                  <div role="listbox" aria-label={`${provider.name} 的模型`} className="grid gap-0.5">
+                  <div role="listbox" aria-label={`${provider.name} 的模型`} className="grid gap-0.5 [&>button]:scroll-mt-7">
                     {models.map(item => {
                       const selected = current.provider === provider.id && current.model === item.id;
                       return (
@@ -211,8 +229,8 @@ export function ComposerModelPicker({
                             thinkingLevel: nextThinkingLevel(item.thinkingLevels, current.thinkingLevel),
                           })}
                           className={cn(
-                            'flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:opacity-45',
-                            selected && 'bg-[var(--bg-hover)] font-medium',
+                            'flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:opacity-45',
+                            selected && 'bg-[var(--accent-soft)] font-medium text-[var(--accent-text)]',
                           )}
                         >
                           <span className="min-w-0 flex-1 truncate">{item.name}</span>

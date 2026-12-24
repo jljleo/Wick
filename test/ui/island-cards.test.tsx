@@ -97,7 +97,7 @@ describe('IslandApprovalCard', () => {
       updatedAt: at(2),
       pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('方案甲摘要') }],
     });
-    fake.seedTask({
+    const second = fake.seedTask({
       title: '方案乙',
       updatedAt: at(3),
       pending: [{ sessionId: crypto.randomUUID(), agentName: 'Wick', request: null, plan: plan('方案乙摘要') }],
@@ -119,6 +119,11 @@ describe('IslandApprovalCard', () => {
     await userEvent.click(screen.getByRole('button', { name: '下一条待处理' }));
     expect(screen.getByText('2 / 2')).toBeInTheDocument();
     expect(screen.getByText('方案乙')).toBeInTheDocument();
+    const expand = screen.getByRole('button', { name: '在工作台展开' });
+    expect(expand.closest('header')).not.toBeNull();
+    await userEvent.click(expand);
+    expect(fake.recordCalls('openMainWindow').at(-1)).toEqual([{ view: 'workbench', taskId: second.id }]);
+    expect(fake.recordCalls('respondToTaskPlan')).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '暂不采用' }));
     await waitFor(() => expect(fake.recordCalls('respondToTaskPlan').at(-1)).toEqual([
       expect.objectContaining({ accepted: false, revision: 1 }),
@@ -564,6 +569,166 @@ describe('IslandApprovalCard', () => {
 });
 
 describe('IslandDeliveryCard', () => {
+  test('字段提取的简报并排显示原始字段与值，出处在报告里，不展开所有列', async () => {
+    const fake = new FakeWickBridge();
+    const text = '已提取 3 个字段。\n\n| 字段 | 值 | 位置 |\n|---|---|---|\n| 项目名 | 海岸 | 顶部 |\n| 分支 | `fix/login` | 右边 |\n| 上次运行 | 被用户停止 | 底部 |';
+    fake.seedTask({ title: '提取项目面板', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null, text,
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    expect(await screen.findByText('fix/login')).toBeVisible();
+    for (const field of ['项目名', '海岸', '分支', '上次运行', '被用户停止']) expect(screen.getByText(field)).toBeVisible();
+    expect(screen.queryByText('底部')).toBeNull();
+    expect(screen.getByRole('button', { name: '完整报告' })).toBeVisible();
+  });
+
+  test.each([
+    '| 字段 | 内容 | 条件 |\n|---|---|---|\n| 登录 | 成功 | 桌面 |\n| 登录 | 失败 | 手机 |',
+    '| 目标 | 结果 |\n|---|---|\n| A | 一 |\n| B | 二 |\n| C | 三 |\n| D | 四 |',
+    '| 目标 | 结果 |\n|---|---|\n| A | 一 |\n| B | [查看](https://example.org) |',
+    '| 目标 | 结果 |\n|---|---|\n| A | 一 |\n| B | 二 |\n|缺一格|',
+  ])('不完整、有额外约束或不适合并列的表格保留在报告中 · %#', async table => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '完整结果', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5),
+      agentName: 'Wick', senderAgentId: null, senderName: null, runId: null, text: '请阅读完整条件。\n\n' + table,
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    expect(await screen.findByText('请阅读完整条件。')).toBeVisible();
+    expect(screen.queryByRole('figure')).toBeNull();
+  });
+
+  test('简报不混入历史截图，不把其他轮次的结论标成本轮结果', async () => {
+    const fake = new FakeWickBridge();
+    const agentId = crypto.randomUUID();
+    const old = crypto.randomUUID();
+    const task = fake.seedTask({ title: '再次检查', status: 'succeeded', primarySessionId: agentId, action: '新一轮的记录',
+      latestRun: { id: crypto.randomUUID(), agentId, senderAgentId: null, status: 'succeeded',
+        text: '重新检查', result: '新一轮的记录', error: null, startedAt: at(1), finishedAt: at(2) },
+    }, { messages: [{ id: crypto.randomUUID(), sessionId: agentId, role: 'assistant', at: at(0),
+      agentName: 'Wick', senderAgentId: null, senderName: null, runId: old, text: '先前已经修好' }],
+    events: [{ id: 1, agentId, runId: old, at: at(0), kind: 'change', text: '旧截图', exitCode: 0,
+      browserAction: { name: 'observe', outcome: 'completed', summary: '旧截图', screenshot: 'old.png' } }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]).toBeDefined());
+    expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent('新一轮的记录');
+    expect(fake.recordCalls('getTaskScreenshot')).toHaveLength(0);
+  });
+
+  test('任务简报保留结论与限制，执行日志、路径和含命令的表格留在报告里', async () => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '复核登录', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: '暂不可上线。\n`npm test` 失败\n/Users/amy/project/login.ts\n\n| 动作 | 结果 |\n|---|---|\n| git diff | 无变更 |\n\n- 手机端未验证',
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await screen.findByRole('button', { name: '完整报告' });
+    const summary = screen.getByTestId('island-delivery-card');
+    expect(summary).toHaveTextContent(/暂不可上线.*手机端未验证/);
+    expect(summary).not.toHaveTextContent(/npm test|git diff|Users|login.ts/);
+  });
+
+  test.each([
+    '\n- 移动端未验证\n- 真机未验证',
+    '\n移动端未验证。\n\n真机尚未核实。',
+    '\n## 未验证\n\n- 移动端\n- 真机',
+    '\n## 未验证\n\n- 移动端\n\n- 真机\n\n## 已验证\n\n- 电脑端',
+    '\n### 未验证\n- 移动端\n\n- 真机\n\n### 已验证\n- 电脑端',
+    '## 未验证\n\n- 移动端\n\n- 真机\n## 已验证\n- 电脑端',
+    '  ###\t未验证\r\n- 移动端\r\n- 真机\r\n  ### 已验证\r\n- 电脑端',
+  ])('完成简报保留多条核验限制 · %#', async limits => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '修复登录', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: '登录按钮已修复。\n' + limits,
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await screen.findByText('登录按钮已修复。');
+    expect(screen.getByTestId('island-delivery-card')).toHaveTextContent(/移动端.*真机/);
+    expect(screen.getByTestId('island-delivery-card')).toHaveTextContent(/未验证/);
+    expect(screen.getByTestId('island-delivery-card')).not.toHaveTextContent('电脑端');
+    expect(screen.getByRole('button', { name: '完整报告' })).toBeVisible();
+  });
+
+  test.each([
+    '## 结论：暂不可上线\n桌面端已通过。',
+    '# 发布检查\n  ###\t**暂不可上线**\r\n桌面端已通过。',
+    '## 结论\n暂不可上线。\n\n桌面端已通过。',
+    '桌面端已通过。\n## 结论：暂不可上线',
+    '桌面端已通过。\n\n## 结论\n暂不可上线。',
+  ])('简报保留标题中的结论，不把局部通过当作总结果 · %#', async result => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '发布检查', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null, text: result + '\n## 未验证\n- 移动端',
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await screen.findByRole('button', { name: '完整报告' });
+    expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent('暂不可上线');
+    expect(screen.getByTestId('island-delivery-card')).toHaveTextContent(/未验证.*移动端/);
+  });
+
+  test.each(['\n', '\r\n\r\n'])('结论标题只描述局部结果时保留紧随的正文和其他限制 · %#', async separator => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '发布检查', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: ['## 结论：桌面端已通过', '但移动端登录崩溃，暂不可上线。', '## 未验证', '- 平板端'].join(separator),
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await screen.findByRole('button', { name: '完整报告' });
+    expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent(/桌面端已通过.*移动端登录崩溃，暂不可上线/);
+    expect(screen.getByTestId('island-delivery-card')).toHaveTextContent(/未验证.*平板端/);
+  });
+
+  test.each(['## 只测了桌面端\n支付页', '## 结论：只测了桌面端支付页'])('结论后直接接表格，未验证项与摘要同名仍分别保留 · %#', async lead => {
+    const fake = new FakeWickBridge();
+    fake.seedTask({ title: '回归检查', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: lead + '\n\n| 环境 | 结果 |\n|---|---|\n| A | 慢 |\n| B | 快 |\n\n## 未验证\n支付页',
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    expect(await screen.findByRole('figure')).toHaveTextContent(/A.*慢.*B.*快/);
+    expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent(/只测了桌面端\s*支付页$/);
+    expect(screen.getByTestId('island-delivery-card')).toHaveTextContent(/未验证.*支付页/);
+  });
+
+  test('长回答的简报保留标识符与未核实条件，不误把代码中的表格当成对比结果', async () => {
+    const fake = new FakeWickBridge();
+    const task = fake.seedTask({ title: '提取字段', status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: '字段是 `order_id`，文件为 fix_login.ts。\n\n```md\n\n| 条件 | 结果 |\n|---|---|\n| A | 3 |\n| B | 4 |\n\n```\n\n移动端尚未核实。',
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]).toBeDefined());
+    expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent('字段是 order_id，文件为 fix_login.ts。');
+    expect(screen.getByText(/移动端尚未核实/)).toBeVisible();
+    expect(screen.queryByRole('figure')).toBeNull();
+  });
+
+  test('对照简报先给结论，完整保留两种条件和对应值，追问建议留给完整报告', async () => {
+    const fake = new FakeWickBridge();
+    const sessionId = crypto.randomUUID();
+    const task = fake.seedTask({ title: '并发更新', primarySessionId: sessionId, status: 'succeeded' }, { messages: [{
+      id: crypto.randomUUID(), sessionId, role: 'assistant', at: at(5), agentName: 'Wick',
+      senderAgentId: null, senderName: null, runId: null,
+      text: '**B 需要自行提交。**\n\n| 情况 | B 更新行数 |\n| --- | ---: |\n| A 提交 | 0 行 |\n| A 回滚 | 1 行 |\n\n## 条件\n先取得行锁。\n\n### 后续建议\n- 解释回滚条件',
+    }] });
+    await mount(fake, <IslandDeliveryCard />);
+    expect(await screen.findByText('B 需要自行提交。')).toBeVisible();
+    for (const cell of ['A 提交', '0 行', 'A 回滚', '1 行']) expect(screen.getByText(cell)).toBeVisible();
+    expect(screen.queryByText(/解释回滚条件/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '完整报告' }));
+    expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([
+      expect.objectContaining({ action: 'open_preview', taskId: task.id }),
+    ]);
+  });
+
   test('优先展示最新未读工作交付，剥离 Markdown 并加载截图缩略图', async () => {
     const fake = new FakeWickBridge();
     const latestSession = crypto.randomUUID();
@@ -617,6 +782,10 @@ describe('IslandDeliveryCard', () => {
     expect(screen.queryByText('归档交付')).not.toBeInTheDocument();
     expect(screen.getByTestId('island-delivery-summary')).toHaveTextContent('完成 报告 链接');
     expect(await screen.findByRole('img', { name: '交付截图' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '在工作台展开' })).toHaveAttribute('title', '在工作台展开');
+    for (const name of ['将回答放到桌面', '将图片放到桌面', '直接预览', '继续追问']) {
+      expect(screen.getByRole('button', { name }).closest('footer')).not.toBeNull();
+    }
     await waitFor(() => expect(fake.recordCalls('getTaskScreenshot').at(-1)).toEqual([{
       taskId: latest.id,
       sessionId: latestSession,
@@ -667,7 +836,7 @@ describe('IslandDeliveryCard', () => {
     }]));
   });
 
-  test('四个动作与 Esc 使用 surface 契约，并在未读时清理当前任务', async () => {
+  test('预览、追问与明确标为已读只消费当前任务，收起与 Esc 保留未读', async () => {
     const fake = new FakeWickBridge();
     const task = fake.seedTask({ title: '交付动作', status: 'succeeded' });
     fake.companionState.unreadTaskIds = [task.id];
@@ -697,6 +866,12 @@ describe('IslandDeliveryCard', () => {
     markUnread(fake, task.id);
     await userEvent.click(screen.getByRole('button', { name: '收起' }));
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{
+      action: 'collapse',
+    }]));
+    expect(fake.companionState.unreadTaskIds).toContain(task.id);
+
+    await userEvent.click(screen.getByRole('button', { name: '标为已读' }));
+    await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{
       action: 'dismiss_delivery',
       clearUnreadTaskIds: [task.id],
     }]));
@@ -704,9 +879,9 @@ describe('IslandDeliveryCard', () => {
     markUnread(fake, task.id);
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{
-      action: 'dismiss_delivery',
-      clearUnreadTaskIds: [task.id],
+      action: 'collapse',
     }]));
+    expect(fake.companionState.unreadTaskIds).toContain(task.id);
   });
 
   test('非未读交付的动作不携带 clearUnreadTaskIds', async () => {
@@ -722,7 +897,7 @@ describe('IslandDeliveryCard', () => {
     }]));
     await userEvent.keyboard('{Escape}');
     await waitFor(() => expect(fake.recordCalls('setCompanionSurface').at(-1)).toEqual([{
-      action: 'dismiss_delivery',
+      action: 'collapse',
     }]));
   });
 

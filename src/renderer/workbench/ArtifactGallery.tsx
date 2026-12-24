@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'reicon-react';
 import type { TaskDetail } from '../../storage/workspace-contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { Button } from '../components/ui/button.tsx';
+import { MaterialButton } from '../components/MaterialButton.tsx';
 import { getCachedScreenshot, rememberScreenshot } from '../lib/screenshot-cache.ts';
 import { extractEventScreenshots, extractEventFileArtifacts, type EventScreenshot } from '../lib/event-artifacts.ts';
 import { formatUiError } from '../lib/errors.ts';
@@ -78,6 +79,7 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
 
   const navigable = items.filter(item => Boolean(images[item.key]));
   const selectedIndex = selected ? navigable.findIndex(item => item.key === selected) : -1;
+  const selectedImage = navigable[selectedIndex];
   const moveSelection = (delta: number) => {
     if (navigable.length <= 1 || selectedIndex < 0) return;
     const next = navigable[(selectedIndex + delta + navigable.length) % navigable.length];
@@ -124,7 +126,7 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
               key={item.key}
               onClick={() => setSelected(item.key)}
               aria-label="预览截图"
-              className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-control)] transition-transform hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+              className="overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0 shadow-[var(--shadow-control)] transition-transform hover:scale-[1.02] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <img
                 src={images[item.key] ?? ''}
@@ -155,9 +157,15 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
                   key={file.key}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
                 >
-                  <span className="min-w-0 space-y-0.5">
+                  <span className="min-w-0 space-y-0.5 wrap-anywhere">
                     <span className="block text-[14px] font-medium text-[var(--text-primary)]">{label}</span>
-                    <span className="block break-all text-[12px] text-[var(--text-muted)]">{file.path}</span>
+                    {file.path !== label && (
+                      <span className="block text-[12px] text-[var(--text-muted)]">
+                        {file.path.split(/(?<=\/)/).map((part, index) => (
+                          <Fragment key={index}>{part}<wbr /></Fragment>
+                        ))}
+                      </span>
+                    )}
                   </span>
                   <span className="flex shrink-0 flex-wrap items-center gap-2">
                     <Button
@@ -273,7 +281,9 @@ export function ArtifactGallery({ detail, eventIds }: { detail: TaskDetail; even
                 />
               </div>
             )}
-            <div className="mt-4 flex justify-end">
+            <div className="mt-4 flex justify-end gap-2">
+              {selectedImage && <MaterialButton source={{ kind: 'image', taskId: detail.task.id,
+                sessionId: selectedImage.sessionId, eventId: selectedImage.eventId, path: selectedImage.path }} />}
               <DialogClose asChild>
                 <Button type="button" variant="secondary" size="sm">
                   关闭

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { IslandApprovalCard } from '../../src/renderer/companion/IslandApprovalCard.tsx';
 import { PermanentChatView } from '../../src/renderer/workbench/PermanentChatView.tsx';
@@ -85,16 +85,42 @@ test('回答语音按请求和问题回填，其他卡的转写不误发',async(
   expect(answer).not.toHaveBeenCalled();
 });
 
+test('选中单选项后语音从其他回答回填，不拼接选项文案', async () => {
+  const { fake } = mount('input');
+  const answer = vi.spyOn(fake, 'externalSessionsRespondApproval');
+  for (const radio of screen.getAllByRole('radio', { name: /气泡/ })) fireEvent.click(radio);
+  act(() => useAppStore.setState({ voiceDrafts: [{ target: { kind: 'codex_answer', interventionKey: 'key', index: 0 },
+    text: '行内提示', reason: 'review', draftId: 'key' }] }));
+  expect(screen.queryByDisplayValue('气泡 行内提示')).toBeNull();
+  expect(screen.getAllByDisplayValue('行内提示')).toHaveLength(1);
+  const panels = [within(screen.getByTestId('island-approval-card')), within(screen.getByRole('region', { name: '工作简报' }))];
+  const panel = panels.find(item => item.queryByDisplayValue('行内提示'));
+  expect(panel).toBeTruthy();
+  await act(async () => fireEvent.click(panel!.getByRole('button', { name: '提交回答' })));
+  expect(answer).toHaveBeenCalledWith({ interventionKey: 'key', answers: ['行内提示'] });
+});
+
 test('灵动岛切换阻塞问题保留各自回答，首次 Esc 不丢草稿', () => {
-  const {card,state}=mount('input');
+  const {card,state,fake}=mount('input');
+  const select = vi.spyOn(fake, 'setCompanionSurface').mockImplementation(async () => structuredClone(state));
   const island=within(screen.getByTestId('island-approval-card'));
   const box=()=>island.getByRole('textbox',{name:'怎么提示？'});
   fireEvent.change(box(),{target:{value:'输入框下方'}});
-  state.projection.groupedQueue.approvals.push({...card,interventionKey:'second'});
+  const second = {...card,interventionKey:'second'};
+  state.projection.groupedQueue.approvals.push(second);
   act(()=>useAppStore.setState({companionState:structuredClone(state)}));
   fireEvent.click(island.getByRole('button',{name:'下一条待处理'}));
+  expect(select).toHaveBeenLastCalledWith({action:'show_item',kind:'approval',key:'second'});
+  expect(box()).toHaveValue('输入框下方');
+  state.projection.focusCard = second;
+  act(()=>useAppStore.setState({companionState:structuredClone(state)}));
   expect(box()).toHaveValue('');
+  fireEvent.change(box(),{target:{value:'单独提示'}});
   fireEvent.click(island.getByRole('button',{name:'上一条待处理'}));
+  expect(select).toHaveBeenLastCalledWith({action:'show_item',kind:'approval',key:'key'});
+  expect(box()).toHaveValue('单独提示');
+  state.projection.focusCard = card;
+  act(()=>useAppStore.setState({companionState:structuredClone(state)}));
   expect(box()).toHaveValue('输入框下方');
   fireEvent.keyDown(window,{key:'Escape'});
   expect(island.getByText(/再按一次 Esc/)).toBeTruthy();
@@ -116,4 +142,20 @@ test('双窗持续授权先显示范围，返回不提交，确认仅传键与�
   expect(main.getByText('会话释放后失效')).toBeTruthy();
   await act(async () => fireEvent.click(main.getByText('确认本次会话允许')));
   expect(decide).toHaveBeenCalledWith({interventionKey:'key',grant:'session'});
+});
+
+test('Codex 未启用时不请求外部会话列表，启用后随工作区刷新加载', async () => {
+  const fake = new FakeWickBridge();
+  uninstall = fake.installAsWindowGlobal();
+  useAppStore.setState({ workspace: structuredClone(fake.workspace) });
+  const list = vi.spyOn(fake, 'externalSessionsList');
+  render(<PermanentChatView draft={{ text: '', target: null, todo: false }}
+    operation={{ current: null }} setDraft={vi.fn()} unconfigured={false} onOpenSettings={vi.fn()} onSelectTask={vi.fn()} />);
+  await waitFor(() => expect(fake.recordCalls('externalAgentsGetState')).toHaveLength(1));
+  await act(async () => { await Promise.resolve(); });
+  expect(list).not.toHaveBeenCalled();
+
+  await fake.externalAgentsUpdateSettings({ codex: { enabled: true, consentAcceptedAt: new Date().toISOString() } });
+  act(() => useAppStore.setState({ workspace: structuredClone(fake.workspace) }));
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
 });

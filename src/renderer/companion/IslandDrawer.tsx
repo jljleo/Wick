@@ -1,29 +1,36 @@
+import { WickMark } from './WickMark.tsx';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
   type SetStateAction,
 } from 'react';
 import {
   ArrowUp,
   Check,
   ChevronDown,
+  History,
+  ChevronUp,
   Expand,
-  Message,
-  Mic,
+  Layers,
+  Microphone,
   Pause,
+  Plus,
   VolumeHigh,
+  VolumeOff,
   X,
 } from 'reicon-react';
+import type { IslandDrawerTab as DrawerTab } from '../../electron/island-machine.ts';
 import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
-import type { IslandProjection } from '../../electron/island-projector.ts';
-import type { TaskSummary } from '../../storage/workspace-contract.ts';
-import { SegmentedControl } from '../components/ui/segmented-control.tsx';
+import { IslandMaterials } from './IslandMaterials.tsx';
+import { HOME_VALUE, islandScope, type useIslandDrafts } from './use-island-drafts.ts';
+import { MaterialButton } from '../components/MaterialButton.tsx';
+import { IslandGroupedQueue } from './IslandQueue.tsx';
 import {
   Select,
   SelectContent,
@@ -37,15 +44,16 @@ import {
   SelectViewport,
 } from '../components/ui/select.tsx';
 import { ComposerModelPicker } from '../components/ComposerModelPicker.tsx';
+import { SafeMarkdown } from '../components/SafeMarkdown.tsx';
 import { appendVoiceTranscript } from '../components/VoiceInputButton.tsx';
-import { ImageContextBar, isImageFile } from '../components/ImageContextBar.tsx';
-import { FileContextBar } from '../components/FileContextBar.tsx';
+import { ImageContextBar, useDraftImageContext } from '../components/ImageContextBar.tsx';
+import { FileContextErrors } from '../components/FileContextBar.tsx';
 import { BrowserTargetPicker } from '../components/BrowserTargetPicker.tsx';
-import { HomeTaskRefCard, receiptLabel, RetryDispatch } from '../workbench/HomeTaskRefCard.tsx';
+import { HomeTaskRefCard, receiptLabel } from '../workbench/HomeTaskRefCard.tsx';
 import { useImagePasteDrop } from '../hooks/use-image-paste-drop.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { formatUiError } from '../lib/errors.ts';
-import { IslandTaskList } from './IslandTaskList.tsx';
+import { CodexDetails, IslandTaskCard } from './IslandTaskCard.tsx';
 import {
   sameStagedImageIds,
   selectWorkTasks,
@@ -53,43 +61,35 @@ import {
 } from '../store/app-store.ts';
 import { ComposerCharacterCount } from '../components/ai-elements/prompt-input.tsx';
 import { ISLAND_OVERLAY_SELECTOR } from './island-selectors.ts';
+import { taskCards, mobileCheckSource } from './island-tasks.ts';
+import { TaskSides, TaskSearch } from './IslandTaskSwitch.tsx';
 import './island-drawer.css';
 
-const HOME_VALUE = '__home__';
-const NEW_TASK_VALUE = '__new_task__';
 const HANDOFF_TIMEOUT_MS = 10_000;
 const LATE_HANDOFF_LIMIT = 5;
 const BLUR_COLLAPSE_DELAY_MS = 120;
 const PAUSED_INTERVENTION_LIMIT = 4000;
 const MESSAGE_LIMIT = 20000;
-
-type DrawerTab = 'chat' | 'tasks';
-type ChatDestination = typeof HOME_VALUE | typeof NEW_TASK_VALUE | string;
-
 type PendingHandoff = {
   id: string;
   text: string;
   target: BrowserTarget | null;
   imageIds: string[];
   fileContextIds: string[];
-  destination: ChatDestination;
+  destination: string;
   timeout: ReturnType<typeof setTimeout>;
 };
 
 type DrawerError = {
   message: string;
   settings: boolean;
+  owner?: string;
   runningTaskId?: string;
 };
 
-export type DrawerRequestRef = {
-  operationId: string;
-  requestId: string;
-  taskId?: string;
-  text: string;
-  target?: BrowserTarget;
-  stagedImageIds: string[];
-} | null;
+function busyHomeError(runningTaskId: string): DrawerError {
+  return { owner: HOME_VALUE, message: '专属对话正在执行，请稍后再试。', settings: false, runningTaskId };
+}
 
 function sameBrowserTarget(left: BrowserTarget | null, right: BrowserTarget | null): boolean {
   return left === right
@@ -97,127 +97,28 @@ function sameBrowserTarget(left: BrowserTarget | null, right: BrowserTarget | nu
 }
 
 export interface IslandDrawerProps {
-  draft: string;
-  setDraft: Dispatch<SetStateAction<string>>;
-  request: RefObject<DrawerRequestRef>;
+  initialQueue: boolean;
+  drafts: ReturnType<typeof useIslandDrafts>;
+  submitting: boolean;
+  setSubmitting: Dispatch<SetStateAction<boolean>>;
   dropNotice: string | null;
   onClearDropNotice: () => void;
 }
 
-/**
- * Tier-2 pinned queue: approvals, deliveries and offers are three independent groups, so the user
- * can pick any item in any order instead of walking a FIFO single card. It only renders the host
- * projection; no grouping logic is duplicated in the renderer.
- */
-function IslandGroupedQueue({
-  projection,
-  onOpenTask,
-  onOpenDelivery,
-}: {
-  projection: IslandProjection | null;
-  onOpenTask: (taskId: string | null) => void;
-  onOpenDelivery: (taskId: string | null) => void;
-}): JSX.Element | null {
-  const [collapsed, setCollapsed] = useState(false);
-  if (!projection) return null;
-  const { approvals, deliveries, offers } = projection.groupedQueue;
-  const total = approvals.length + deliveries.length + offers.length;
-  if (total === 0) return null;
-
-  return (
-    <section className="island-grouped-queue" data-testid="island-grouped-queue" aria-label="待看队列">
-      <button
-        type="button"
-        className="island-grouped-queue-toggle"
-        aria-expanded={!collapsed}
-        aria-label={`待看队列，${total} 项`}
-        onClick={() => setCollapsed(current => !current)}
-      >
-        <span>待看队列</span>
-        <span className="island-grouped-queue-count">{total}</span>
-        <ChevronDown size={12} strokeWidth={1.8} className={`island-grouped-queue-chevron${collapsed ? ' is-collapsed' : ''}`} aria-hidden="true" />
-      </button>
-      {!collapsed && (
-        <div className="island-grouped-queue-body">
-          {approvals.length > 0 && (
-            <div className="island-grouped-group" role="group" aria-label="审批">
-              <div className="island-grouped-group-head">
-                <span>审批</span>
-                <span className="island-grouped-group-count">{approvals.length}</span>
-              </div>
-              {approvals.map(item => (
-                <button
-                  key={item.interventionKey}
-                  type="button"
-                  className="island-grouped-item"
-                  aria-label={`${item.title}：在工作台打开`}
-                  onClick={() => item.external ? onOpenDelivery(null) : onOpenTask(item.taskId)}
-                >
-                  <span className="island-grouped-item-title">{item.title}</span>
-                  <span className="island-grouped-item-summary">{item.summary}</span>
-                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          )}
-          {deliveries.length > 0 && (
-            <div className="island-grouped-group" role="group" aria-label="交付">
-              <div className="island-grouped-group-head">
-                <span>交付</span>
-                <span className="island-grouped-group-count">{deliveries.length}</span>
-              </div>
-              {deliveries.map(item => (
-                <button
-                  key={item.taskId}
-                  type="button"
-                  className="island-grouped-item"
-                  aria-label={`${item.title}：在工作台打开`}
-                  onClick={() => onOpenDelivery(item.external ? null : item.taskId)}
-                >
-                  <span className="island-grouped-item-title">{item.title}</span>
-                  <span className="island-grouped-item-summary">{item.summary}</span>
-                  {item.mergedOffer && <span className="island-grouped-item-flag">含请缨</span>}
-                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          )}
-          {offers.length > 0 && (
-            <div className="island-grouped-group" role="group" aria-label="请缨">
-              <div className="island-grouped-group-head">
-                <span>请缨</span>
-                <span className="island-grouped-group-count">{offers.length}</span>
-              </div>
-              {offers.map(offer => (
-                <button
-                  key={offer.offerId}
-                  type="button"
-                  className="island-grouped-item"
-                  aria-label={`${offer.title}：在工作台打开`}
-                  onClick={() => onOpenTask(offer.taskId)}
-                >
-                  <span className="island-grouped-item-title">{offer.title}</span>
-                  <span className="island-grouped-item-summary">{offer.reason}</span>
-                  <Expand size={12} strokeWidth={1.7} className="island-grouped-item-open" aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
 export function IslandDrawer({
-  draft,
-  setDraft,
-  request,
+  initialQueue,
+  drafts,
+  submitting,
+  setSubmitting,
   dropNotice,
   onClearDropNotice,
 }: IslandDrawerProps): JSX.Element {
   const sectionRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const latestMessageRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const composerFocus = useRef<HTMLElement | null>(null);
+  const resumeChat = useRef(false);
   const escapeFromLayer = useRef(false);
   const pendingHandoff = useRef<PendingHandoff | null>(null);
   // 超时后才到达的 ACK 仍然有效：留着内容，成功时只在草稿原样未变的情况下精确清理。
@@ -233,19 +134,23 @@ export function IslandDrawer({
   const agent = useAppStore(state => state.agentState);
   const refreshWorkspace = useAppStore(state => state.refreshWorkspace);
   const refreshTask = useAppStore(state => state.refreshTask);
-  const scope = 'companion' as const;
-  const screenContext = useAppStore(state => state.screenContexts[scope]);
-  const submittedImageIds = screenContext?.submitted?.imageIds ?? [];
-  // 已随某次提交发出的图片不再算“可编辑草稿”，否则芯片会一直挂着占位。
-  const stagedImages = (screenContext?.stagedImages ?? []).filter(image => !submittedImageIds.includes(image.id));
-  const stageImageFiles = useAppStore(state => state.stageImageFiles);
+  const { destination, setDestination } = drafts;
+  const { texts, setText, homeTarget, setHomeTarget, requestFor, prefilled } = drafts;
+  const scope = islandScope(destination);
+  const draft = texts[destination] ?? '';
+  const request = requestFor(destination);
+  const browserTarget = destination === HOME_VALUE ? homeTarget : null;
+  const setDraft = useCallback((value: SetStateAction<string>) => setText(destination, value), [destination, setText]);
+  const screenContext = useDraftImageContext(scope);
+  const stagedImages = screenContext?.stagedImages ?? [];
   const fileContext = useAppStore(state => state.fileContexts[scope]);
+  const preparing = Boolean(screenContext?.busy || fileContext?.busy);
   const stagedFileContextIds = (fileContext?.items ?? []).map(item => item.id);
-  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
   const clearFileContextsForScope = useAppStore(state => state.clearFileContextsForScope);
   const clearStagedImagesForScope = useAppStore(state => state.clearStagedImagesForScope);
   const trackImageSubmission = useAppStore(state => state.trackImageSubmission);
-  const offerRefine = useAppStore(state => state.offerRefine);
+  const refineRequest = useAppStore(state => state.offerRefine);
+  const offerRefine = (refineRequest?.taskId ?? HOME_VALUE) === destination ? refineRequest : null;
   const clearOfferRefine = useAppStore(state => state.clearOfferRefine);
   const consumeProactivityOffer = useAppStore(state => state.consumeProactivityOffer);
   const ackDelivery = useAppStore(state => state.ackDelivery);
@@ -259,40 +164,64 @@ export function IslandDrawer({
     .filter(task => task.archivedAt === null)
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const homeTask = workspace?.home ?? homeDetail?.home;
-  const commandTask = companionState?.commandTaskId
-    ? tasks.find(task => task.id === companionState.commandTaskId)
-    : undefined;
-
   const [tab, setTab] = useState<DrawerTab>(companionState?.drawerTab ?? 'chat');
-  const [destination, setDestination] = useState<ChatDestination>(() => commandTask?.id ?? HOME_VALUE);
-  const [browserTarget, setBrowserTarget] = useState<BrowserTarget | null>(null);
+  const [panel, setPanel] = useState<'history' | 'tools' | 'search' | 'report' | 'queue' | null>(initialQueue && tab === 'tasks' ? 'queue' : null);
+  const projection = companionState?.projection;
+  const cards = taskCards(tasks, projection, companionState?.unreadTaskIds);
+  const [order, setOrder] = useState<string[]>([]);
+  const taskView = tab === 'tasks' || (tab === 'chat' && destination !== HOME_VALUE);
+  // Keep the neighbors stable while browsing, then let current work lead the next visit.
+  if (taskView) {
+    const positions = new Map(order.map((key, index) => [key, index]));
+    cards.sort((a, b) => (positions.get(a.id) ?? order.length) - (positions.get(b.id) ?? order.length));
+    if (cards.length !== order.length || cards.some((item, i) => item.id !== order[i])) setOrder(cards.map(item => item.id));
+  } else if (order.length) setOrder([]);
+  const card = taskView ? cards.find(item => item.id === destination) : undefined;
+  const external = card?.kind === 'codex' ? card : null;
+  const source = external?.receipts.at(-1)?.dispatchId ?? external?.delivery?.taskId;
+  const [sent, setSent] = useState<{ source: string; label: string }>();
+  const sendingExternal = useRef(false);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+  const locked = submitting || ['starting', 'listening', 'transcribing'].includes(voiceState?.phase ?? '');
+  const searchOpen = panel === 'search';
+  const queueOpen = panel === 'queue';
+  const reportOpen = panel === 'report' && Boolean(external);
+  const chooseFocus = useRef(false);
+  const pickLocalFiles = useAppStore(state => state.pickLocalFiles);
+  const canCompose = tab !== 'materials' && !searchOpen && !queueOpen && (!taskView || Boolean(card));
+  const showSides = card && !panel && !locked;
+  const queuedItems = projection?.groupedQueue;
+  const pending = queuedItems ? queuedItems.approvals.length + queuedItems.deliveries.length + queuedItems.offers.length : 0;
+  const hasApproval = external && queuedItems?.approvals.some(item => item.external && item.taskId === external.sessionId);
+  const externalBlocked = external && (hasApproval || external.receipts.some(item =>
+    item.checkingEvidence || item.unreachable || ['unknown', 'failed', 'queued'].includes(item.receiptState)));
+  useLayoutEffect(() => {
+    if (tab === 'tasks' && destination === HOME_VALUE && cards[0]) {
+      setDestination(cards[0].id);
+    }
+  }, [tab, destination, cards[0]?.id, setDestination]);
+  const toolsOpen = panel === 'tools';
   const homeRunning = destination === HOME_VALUE && homeTask?.status === 'running';
   const [error, setError] = useState<DrawerError | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const imageDrop = useImagePasteDrop({
-    disabled: submitting,
-    stage: (files, source) => {
-      void (async () => {
-        const images = files.filter(isImageFile);
-        const others = files.filter(file => !isImageFile(file));
-        if (images.length) await stageImageFiles(scope, images, source);
-        if (others.length) await stageFileContextFiles(scope, others);
-      })();
-    },
-  });
+  const sendingHome = useRef(false);
+  const [turns, setTurns] = useState<{ question: string; text: string; taskId: string; messageId: string }[]>([]);
+  const [readingEarlier, setReadingEarlier] = useState(false);
+  const homeTurns = turns.filter(turn => turn.taskId === homeTask?.id);
+  const reply = homeTurns.at(-1);
+  const imageDrop = useImagePasteDrop({ scope, disabled: submitting });
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [voiceDraftReview, setVoiceDraftReview] = useState(false);
   // 自动发送失败必须按错误播报（role=alert），普通“已填入”只是状态提示。
   const [voiceNoticeFailed, setVoiceNoticeFailed] = useState(false);
-  const [windowPickerOpen, setWindowPickerOpen] = useState(false);
   const [browserPickerOpen, setBrowserPickerOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
 
-  const lastCommandTaskId = useRef(companionState?.commandTaskId ?? null);
-  const selectedTask = destination !== HOME_VALUE && destination !== NEW_TASK_VALUE
+  const selectedTask = destination !== HOME_VALUE
     ? tasks.find(task => task.id === destination) ?? null
     : null;
+  const missingTask = destination !== HOME_VALUE && !selectedTask && !external;
   const modelTask = selectedTask ?? homeTask;
   const attachedModel = modelTask?.participants.find(
     participant => participant.sessionId === modelTask.primarySessionId,
@@ -307,20 +236,53 @@ export function IslandDrawer({
   const voicePhase = voiceState?.phase ?? 'idle';
   const voiceListening = voicePhase === 'starting' || voicePhase === 'listening';
   const voiceTranscribing = voicePhase === 'transcribing';
+  const voiceAction = voiceListening ? '停止并识别' : voiceTranscribing ? '正在转写' : '语音输入';
   const voiceSpeaking = voicePhase === 'speaking';
   const voiceTarget: VoiceTarget = selectedTask
     ? { kind: 'task', taskId: selectedTask.id }
-    : destination === NEW_TASK_VALUE ? { kind: 'new_task' } : { kind: 'home' };
-  const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-3);
+    : { kind: 'home' };
+  const homeMessages = (homeDetail?.messages ?? []).filter(message => message.text.trim()).slice(-6);
+  const receiptStart = homeMessages.slice(-2)[0]?.at ?? '';
+  const visibleRefs = (homeDetail?.taskRefs ?? []).filter(item =>
+    item.at >= receiptStart || item.canReassign ||
+    item.tasks.some(task => ['running', 'waiting', 'paused'].includes(task.status)),
+  ).slice(-3);
+  const homeChat = tab === 'chat' && destination === HOME_VALUE;
+  const hasHistory = homeChat && !submitting && (homeMessages.length > 0 || visibleRefs.length > 0);
+  const showHistory = hasHistory && panel === 'history';
+  const messages = showHistory ? homeMessages : homeTurns.flatMap(turn => [
+    { id: 'question-' + turn.messageId, role: 'user', text: turn.question },
+    { id: turn.messageId, role: 'assistant', text: turn.text },
+  ]);
+  const latestMessageId = messages.at(-1)?.id;
+  const emptyChat = homeChat && !showHistory && !reply && !offerRefine;
+  const progress = submitting ? '正在处理…' : homeRunning && !error ? '正在回复…' : null;
+  const longReply = messages.some(message => message.text.length > 100);
+  const handoffs = visibleRefs.flatMap(item => item.tasks);
+  const handoffWarning = [
+    handoffs.some(task => task.outcome === 'failed') && '交办失败',
+    handoffs.some(task => task.outcome !== 'failed' && task.outcome !== 'accepted') && '交办未确认',
+  ].filter(Boolean).join(' · ');
+  const hasContent = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length);
+  const showAttachments = stagedImages.length > 0 || stagedFileContextIds.length > 0 || screenContext?.error;
+  const pendingHomeApproval = companionState?.projection.groupedQueue.approvals.some(
+    item => item.taskId === (homeTask?.id ?? homeTaskId),
+  );
 
-  const stateRef = useRef({
+  const currentState = {
     draft, destination, browserTarget,
-    imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
-  });
-  stateRef.current = {
-    draft, destination, browserTarget,
+    keepOpenOnBlur: preparing || dirty && !voiceListening,
     imageIds: stagedImages.map(image => image.id), fileContextIds: stagedFileContextIds,
   };
+  const stateRef = useRef(currentState);
+  stateRef.current = currentState;
+
+  useLayoutEffect(() => {
+    setPanel(current => current === 'queue' && tab === 'tasks' ? current : null);
+  }, [destination, tab]);
+  useLayoutEffect(() => {
+    if (!pending && queueOpen) setPanel(null);
+  }, [queueOpen, pending]);
 
   useEffect(() => {
     if (companionState?.drawerTab) setTab(companionState.drawerTab);
@@ -328,16 +290,18 @@ export function IslandDrawer({
 
   // `refine` only prefills context + editable text: nothing is sent until the user presses 发送.
   useEffect(() => {
-    if (!offerRefine) return;
+    if (!refineRequest || prefilled.current === refineRequest) return;
+    prefilled.current = refineRequest;
     setTab('chat');
-    setDraft(offerRefine.text);
+    const key = refineRequest.taskId ?? HOME_VALUE;
+    setText(key, value => value && value !== refineRequest.text ? value + '\n' + refineRequest.text : refineRequest.text);
     // A task-bound refine targets that task locally; the host is not told "task viewed", so the
     // still-active Offer is not withdrawn before the user sends.
-    if (offerRefine.taskId) setDestination(offerRefine.taskId);
-    request.current = null;
+    setDestination(key);
+    requestFor(key).current = null;
     setError(null);
     requestAnimationFrame(() => inputRef.current?.focus());
-  }, [offerRefine?.offerId, offerRefine?.taskId, offerRefine?.text, request, setDraft]);
+  }, [refineRequest, prefilled, requestFor, setText]);
 
   const refineDrawerOpened = useRef(false);
   useEffect(() => {
@@ -349,44 +313,48 @@ export function IslandDrawer({
     clearOfferRefine();
   }, [companionState?.drawerOpen, clearOfferRefine]);
 
+  // 主进程的切换指令可能先于工作区快照到达。目标缺失时不能借用上一任务或 Home。
   useEffect(() => {
-    const next = companionState?.commandTaskId ?? null;
-    if (next === lastCommandTaskId.current) return;
-    lastCommandTaskId.current = next;
-    if (!next || !tasks.some(task => task.id === next)) return;
-    // 宿主命令真正切换目标时，失败重试的身份只属于原任务，不能带进新目标。
-    if (stateRef.current.destination !== next) request.current = null;
-    setDestination(next);
-  }, [companionState?.commandTaskId, tasks]);
+    if (missingTask) void refreshWorkspace().catch(() => {});
+  }, [destination, missingTask, refreshWorkspace]);
+
+  useLayoutEffect(() => {
+    setError(previous => previous?.owner === destination ? previous : null);
+    setVoiceDraftReview(false);
+    setVoiceNotice(null);
+  }, [destination]);
 
   useEffect(() => {
-    if (destination === HOME_VALUE || destination === NEW_TASK_VALUE) return;
-    if (!tasks.some(task => task.id === destination)) setDestination(HOME_VALUE);
-  }, [destination, tasks]);
+    if (!homeRunning && error?.runningTaskId) setError(null);
+  }, [homeRunning, error]);
 
+  const restoredVoiceDraft = useRef<string | null>(null);
   useEffect(() => {
     if (!voiceDrafts.length) return;
     // 队头草稿若指向已删除任务就永远消费不掉，必须跳过它，否则后面的转写全被堵在队列里。
-    const index = voiceDrafts.findIndex(({ target: draftTarget }) => draftTarget.kind === 'home'
-      || draftTarget.kind === 'new_task'
-      || (draftTarget.kind === 'task' && tasks.some(task => task.id === draftTarget.taskId)));
-    if (index < 0) return;
-    const nextDraft = voiceDrafts[index]!;
+    const nextDraft = voiceDrafts.find(({ target }) => target.kind === 'home'
+      || (target.kind === 'task' && tasks.some(task => task.id === target.taskId)));
+    if (!nextDraft) return;
     const draftTarget = nextDraft.target;
-    if (draftTarget.kind === 'codex_answer') return;
-    if (draftTarget.kind === 'home') {
-      setDestination(HOME_VALUE);
-    } else if (draftTarget.kind === 'new_task') {
-      setDestination(NEW_TASK_VALUE);
-    } else {
-      if (!tasks.some(task => task.id === draftTarget.taskId)) return;
-      setDestination(draftTarget.taskId);
+    if (draftTarget.kind !== 'home' && draftTarget.kind !== 'task') return;
+    const owner = draftTarget.kind === 'home' ? HOME_VALUE : draftTarget.taskId;
+    if (owner !== destination) {
+      setDestination(owner);
+      return;
+    }
+    // 自动看屏失败时，原图只在宿主内存里。只为原任务的空草稿恢复一次。
+    if (draftTarget.kind === 'task' && nextDraft.reason === 'send_failed' && nextDraft.stagedImageIds?.length) {
+      if (preparing) return;
+      const store = useAppStore.getState();
+      if (restoredVoiceDraft.current !== nextDraft.draftId && !stateRef.current.draft
+        && !stateRef.current.fileContextIds.length && !store.screenContexts[scope]?.stagedImages.length) {
+        restoredVoiceDraft.current = nextDraft.draftId;
+        void store.adoptStagedImages(scope, nextDraft.stagedImageIds);
+        return;
+      }
     }
     setTab('chat');
-    const consumed = consumeVoiceDraft(draft =>
-      draftTarget.kind === 'home' ? draft.target.kind === 'home'
-        : draftTarget.kind === 'new_task' ? draft.target.kind === 'new_task'
-          : draft.target.kind === 'task' && draft.target.taskId === draftTarget.taskId);
+    const consumed = consumeVoiceDraft(draft => draft === nextDraft);
     if (!consumed) return;
     const merged = appendVoiceTranscript(stateRef.current.draft, consumed.text);
     setDraft(merged);
@@ -397,22 +365,22 @@ export function IslandDrawer({
       && stateRef.current.fileContextIds.length === 0
       && !stateRef.current.browserTarget,
     );
-    setBrowserTarget(draftTarget.kind === 'home' ? consumed.browserTarget ?? null : null);
+    if (draftTarget.kind === 'home' && consumed.browserTarget) setHomeTarget(consumed.browserTarget);
     // 自动发送失败后原样重试：沿用失败投递的 requestId，避免同一句话被当成新消息。
     const failedRequestId = consumed.reason === 'send_failed' ? consumed.requestId : undefined;
     const reusableRequestId = failedRequestId
       && merged === consumed.text
+      && stateRef.current.fileContextIds.length === 0
       && sameStagedImageIds(stateRef.current.imageIds, consumed.stagedImageIds ?? [])
       ? failedRequestId
       : null;
     request.current = reusableRequestId
       ? {
-        operationId: crypto.randomUUID(),
         requestId: reusableRequestId,
-        ...(consumed.target.kind === 'task' ? { taskId: consumed.target.taskId } : {}),
         text: consumed.text,
         ...(consumed.browserTarget ? { target: consumed.browserTarget } : {}),
         stagedImageIds: stateRef.current.imageIds,
+        stagedFileContextIds: [],
       }
       : null;
     const needsModelSetup = consumed.reason === 'send_failed'
@@ -421,14 +389,13 @@ export function IslandDrawer({
       message: consumed.error ?? '尚未配置可用模型，请先配置模型后再发送。',
       settings: true,
     } : null);
-    setVoiceDraftReview(needsModelSetup || stateRef.current.draft.length === 0);
     void getDesktopApi().setCompanionDraftDirty({ dirty: !needsModelSetup }).catch(() => {});
     setVoiceNoticeFailed(consumed.reason === 'send_failed');
     setVoiceNotice(needsModelSetup ? null : consumed.reason === 'send_failed'
       ? consumed.error || '语音转写填入失败，请手动输入。'
       : '已填入语音转写，请核对后发送。');
     inputRef.current?.focus();
-  }, [consumeVoiceDraft, setDraft, tasks, voiceDrafts]);
+  }, [consumeVoiceDraft, setDraft, tasks, voiceDrafts, scope, preparing, screenContext]);
 
   const toggleVoice = () => {
     if (voiceListening) {
@@ -436,7 +403,7 @@ export function IslandDrawer({
         setError({ message: formatUiError(caught).message, settings: false }));
       return;
     }
-    if (voiceTranscribing) return;
+    if (voiceTranscribing || preparing) return;
     const imageIds = stagedImages.map(image => image.id);
     void getDesktopApi().startVoiceCapture({
       target: voiceTarget,
@@ -460,12 +427,25 @@ export function IslandDrawer({
     void getDesktopApi().setCompanionSurface({ action: 'collapse' }).catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (sendingHome.current && pendingHomeApproval && tab === 'chat') collapse();
+  }, [pendingHomeApproval, submitting, tab, collapse]);
+
+  useEffect(() => {
+    if (!reply || reply.text.length > 180 || readingEarlier || dirty || panel || submitting || error || !homeChat) return;
+    const timer = setTimeout(() => {
+      if (!document.querySelector(ISLAND_OVERLAY_SELECTOR) && window.getSelection()?.isCollapsed !== false) collapse();
+    }, 12000);
+    return () => clearTimeout(timer);
+  }, [reply, readingEarlier, dirty, panel, submitting, error, homeChat, collapse]);
+
   const scheduleBlurCollapse = useCallback(() => {
     const section = sectionRef.current;
     if (!section) return;
     if (blurTimer.current) clearTimeout(blurTimer.current);
     blurTimer.current = setTimeout(() => {
       blurTimer.current = null;
+      if (stateRef.current.keepOpenOnBlur) return;
       const active = document.activeElement;
       if (pointerInside.current || (active instanceof Node && section.contains(active))) return;
       if (document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
@@ -480,18 +460,28 @@ export function IslandDrawer({
 
   const clearHandedOffContent = useCallback((pending: PendingHandoff) => {
     const current = stateRef.current;
+    const owner = pending.destination;
+    const submittedScope = islandScope(owner);
+    setText(owner, value => value === pending.text ? '' : value);
+    if (owner === HOME_VALUE) setHomeTarget(value => sameBrowserTarget(value, pending.target) ? null : value);
+    clearStagedImagesForScope(submittedScope, pending.imageIds);
+    clearFileContextsForScope(submittedScope, pending.fileContextIds);
+    if (current.destination !== owner) {
+      const previous = requestFor(owner);
+      if (previous.current?.text === pending.text) previous.current = null;
+      return;
+    }
     const exactContent = current.draft === pending.text
       && sameStagedImageIds(current.imageIds, pending.imageIds)
       && sameStagedImageIds(current.fileContextIds, pending.fileContextIds)
       && current.destination === pending.destination
       && sameBrowserTarget(current.browserTarget, pending.target);
-    setDraft(value => value === pending.text ? '' : value);
-    setDestination(value => value === pending.destination ? HOME_VALUE : value);
-    setBrowserTarget(value => sameBrowserTarget(value, pending.target) ? null : value);
-    clearStagedImagesForScope(scope, pending.imageIds);
-    clearFileContextsForScope(scope, pending.fileContextIds);
-    clearOfferRefine();
-    if (exactContent) request.current = null;
+    const refine = useAppStore.getState().offerRefine;
+    if (refine && (refine.taskId ?? HOME_VALUE) === owner) clearOfferRefine();
+    if (exactContent) {
+      setDestination(HOME_VALUE);
+      requestFor(owner).current = null;
+    }
     const remainingImages = stateRef.current.imageIds.filter(id => !pending.imageIds.includes(id));
     const remainingFiles = stateRef.current.fileContextIds.filter(id => !pending.fileContextIds.includes(id));
     const remainingTarget = sameBrowserTarget(current.browserTarget, pending.target) ? null : current.browserTarget;
@@ -501,10 +491,28 @@ export function IslandDrawer({
         || remainingImages.length || remainingFiles.length || remainingTarget,
       ),
     }).catch(() => {});
-  }, [clearFileContextsForScope, clearOfferRefine, clearStagedImagesForScope, request, scope, setDraft]);
+  }, [clearFileContextsForScope, clearOfferRefine, clearStagedImagesForScope, requestFor, setHomeTarget, setText]);
+
+  useLayoutEffect(() => {
+    if (chooseFocus.current && !searchOpen) {
+      chooseFocus.current = false;
+      sectionRef.current?.querySelector<HTMLElement>('.island-task-trigger, .island-select-trigger')?.focus({ preventScroll: true });
+    } else if (!taskView && !searchOpen) inputRef.current?.focus();
+    else if (!searchOpen && !sectionRef.current?.contains(document.activeElement)) sectionRef.current?.focus({ preventScroll: true });
+  }, [tab, destination, searchOpen, missingTask, taskView, reportOpen, queueOpen, toolsOpen]);
+
+  useLayoutEffect(() => {
+    // 发送期间禁用输入框会丢失焦点。只在当前对话仍处于前台且没有新焦点时恢复。
+    const sent = resumeChat.current && homeChat && !submitting;
+    resumeChat.current = homeChat && submitting;
+    if (!sent && (!composerFocus.current || composerFocus.current.isConnected)) return;
+    composerFocus.current = null;
+    if (document.hasFocus() && document.activeElement === document.body && !document.querySelector(ISLAND_OVERLAY_SELECTOR)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [browserTarget, fileContext, screenContext, voiceSpeaking, voiceState?.settings.ttsEnabled, homeChat, submitting]);
 
   useEffect(() => {
-    inputRef.current?.focus();
     const api = getDesktopApi();
     const unsubscribe = api.onCompanionEvent(event => {
       if (event.kind === 'summon') inputRef.current?.focus();
@@ -528,6 +536,22 @@ export function IslandDrawer({
         // would discard a paste that is still in flight.
         const current = stateRef.current;
         const inFlight = pendingHandoff.current;
+        if (current.destination !== late.destination) {
+          if (inFlight?.destination === late.destination) return;
+          const source = islandScope(late.destination);
+          const { screenContexts, fileContexts } = useAppStore.getState();
+          const images = screenContexts[source];
+          const files = fileContexts[source];
+          const edited = images?.busy || files?.busy
+            || images?.stagedImages.some(item => !late.imageIds.includes(item.id))
+            || files?.items.some(item => !late.fileContextIds.includes(item.id));
+          if (!edited) clearHandedOffContent(late);
+          else {
+            if (late.imageIds.length && !images?.busy) clearStagedImagesForScope(source, late.imageIds);
+            if (late.fileContextIds.length && !files?.busy) clearFileContextsForScope(source, late.fileContextIds);
+          }
+          return;
+        }
         const hasNewImages = current.imageIds.some(id => !late.imageIds.includes(id));
         const hasNewFiles = current.fileContextIds.some(id => !late.fileContextIds.includes(id));
         const sameContent = current.draft === late.text && current.destination === late.destination
@@ -543,8 +567,8 @@ export function IslandDrawer({
         const adoptedFileIds = late.fileContextIds.filter(id =>
           current.fileContextIds.includes(id) && !inFlight?.fileContextIds.includes(id));
         if (!adoptedIds.length && !adoptedFileIds.length) return;
-        clearStagedImagesForScope(scope, adoptedIds);
-        clearFileContextsForScope(scope, adoptedFileIds);
+        clearStagedImagesForScope(islandScope(late.destination), adoptedIds);
+        clearFileContextsForScope(islandScope(late.destination), adoptedFileIds);
         const remainingImages = current.imageIds.filter(id => !adoptedIds.includes(id));
         const remainingFiles = current.fileContextIds.filter(id => !adoptedFileIds.includes(id));
         const remainingTarget = sameBrowserTarget(current.browserTarget, late.target) ? null : current.browserTarget;
@@ -563,10 +587,7 @@ export function IslandDrawer({
     clearFileContextsForScope,
     clearHandedOffContent,
     clearStagedImagesForScope,
-    request,
     resetPendingHandoff,
-    scope,
-    setDraft,
   ]);
 
   useEffect(() => {
@@ -578,12 +599,40 @@ export function IslandDrawer({
     return () => window.removeEventListener('keydown', onKeyDownCapture, true);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const input = inputRef.current;
     if (!input) return;
     input.style.height = 'auto';
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
-  }, [draft]);
+  }, [draft, tab, missingTask, canCompose, showHistory, longReply]);
+
+  useLayoutEffect(() => {
+    const content = contentRef.current;
+    const latest = latestMessageRef.current;
+    if (!homeChat || !content || !latest) return;
+    // 长提问只保留末段，给回答开头留出至少一半的阅读区。
+    const previous = latest.previousElementSibling;
+    const question = latest.classList.contains('message-assistant') && previous instanceof HTMLElement
+      && previous.classList.contains('message-user') ? previous : latest;
+    content.scrollTop = Math.max(question.offsetTop - 8, latest.offsetTop - content.clientHeight / 2);
+
+    // 附件或多行输入占用阅读区时，只跟随已经读到底的对话。
+    let pinned = true;
+    const remember = () => {
+      pinned = content.scrollHeight - content.scrollTop - content.clientHeight <= 1;
+      setReadingEarlier(!pinned);
+    };
+    remember();
+    const resize = new ResizeObserver(() => {
+      if (pinned) content.scrollTop = content.scrollHeight;
+    });
+    content.addEventListener('scroll', remember);
+    resize.observe(content);
+    return () => {
+      content.removeEventListener('scroll', remember);
+      resize.disconnect();
+    };
+  }, [homeChat, showHistory, progress, latestMessageId]);
 
   useEffect(() => {
     void getDesktopApi().setCompanionDraftDirty({ dirty })
@@ -606,79 +655,114 @@ export function IslandDrawer({
     void getDesktopApi().setCompanionSurface({ action: 'open_drawer', tab: next, focus: true }).catch(() => {});
   };
 
-  const chooseDestination = (next: ChatDestination) => {
+  const chooseDestination = (next: string) => {
+    if (locked) return;
+    if (next === '__tools__') { setPanel(toolsOpen ? null : 'tools'); return; }
+    if (next === '__materials__') { openTab('materials'); return; }
+    setPanel(null);
     setDestination(next);
-    if (next !== HOME_VALUE) setBrowserTarget(null);
-    request.current = null;
+    setTab('chat');
     setError(null);
     void getDesktopApi().setCompanionSurface({
       action: 'open_drawer',
       tab: 'chat',
-      taskId: next === HOME_VALUE || next === NEW_TASK_VALUE ? null : next,
+      taskId: next === HOME_VALUE ? null : next,
       focus: true,
     }).catch(() => {});
   };
 
-  const taskForDestination = (current: DrawerRequestRef): TaskSummary | null => {
-    if (destination === HOME_VALUE) return homeTask ?? null;
-    if (destination === NEW_TASK_VALUE) return null;
-    if (current?.taskId && current.taskId !== homeTask?.id) {
-      return tasks.find(task => task.id === current.taskId) ?? selectedTask;
-    }
-    return selectedTask;
-  };
-
-  const finishSubmission = async (taskId: string, imageIds: string[], runId?: string) => {
+  const finishSubmission = async (taskId: string, imageIds: string[], runId?: string, answer?: { id: string; text: string }) => {
     const api = getDesktopApi();
     const refine = offerRefine;
     if (imageIds.length > 0 && runId) trackImageSubmission(scope, { taskId, runId, imageIds });
-    clearFileContextsForScope(scope);
-    await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
-    setDraft('');
-    setDestination(HOME_VALUE);
-    setBrowserTarget(null);
+    clearFileContextsForScope(scope, stagedFileContextIds);
+    if (sectionRef.current && destination === stateRef.current.destination) {
+      await api.setCompanionDraftDirty({ dirty: false }).catch(() => {});
+    }
+    setDraft(value => value === draft ? '' : value);
+    if (destination === HOME_VALUE) setHomeTarget(value => sameBrowserTarget(value, browserTarget) ? null : value);
     request.current = null;
     // A refined Offer was consumed by the send: converge it server-side so its card cannot re-pop.
     if (refine) {
       await consumeProactivityOffer(refine.offerId).catch(() => {});
       if (taskId) await ackDelivery(taskId).catch(() => {});
     }
-    clearOfferRefine();
+    if (refine && useAppStore.getState().offerRefine === refine) clearOfferRefine();
     setError(null);
     await Promise.allSettled([refreshWorkspace(), refreshTask(taskId), refreshHome()]);
-    void api.setCompanionSurface({ action: 'collapse' }).catch(() => {});
+    if (!sectionRef.current || stateRef.current.destination !== destination) return;
+    setDestination(HOME_VALUE);
+    if (answer?.text.trim()) {
+      const folderCount = fileContext?.items.filter(item => item.kind === 'directory').length ?? 0;
+      const fileCount = stagedFileContextIds.length - folderCount;
+      const question = draft.trim() || [
+        imageIds.length && `${imageIds.length} 张图片`,
+        fileCount && `${fileCount} 个文件`,
+        folderCount && `${folderCount} 个文件夹`,
+      ].filter(Boolean).join(' · ');
+      const turn = { question, text: answer.text.trim(), taskId, messageId: answer.id };
+      setTurns(previous => [...previous.slice(-2), turn]);
+    } else collapse();
+  };
+
+  const continueCodex = async (verify: boolean) => {
+    if (!external || !source || locked || sendingExternal.current || externalBlocked
+      || (verify && (!mobileCheckSource(external) || sent?.source === source))) return;
+    sendingExternal.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const result = await getDesktopApi().externalSessionsContinue({
+        externalSessionId: external.sessionId, sourceDispatchId: source,
+        ...(verify ? { action: 'verify_mobile' } : { action: 'message', text: draft.trim() }),
+      });
+      if (!verify && result.receiptState !== 'failed') setDraft(previous => previous === draft ? '' : previous);
+      setSent({ source, label: receiptLabel(result) });
+    } catch (caught) {
+      if (sourceRef.current === source) setError({ owner: destination, message: formatUiError(caught).message, settings: false });
+    } finally {
+      sendingExternal.current = false;
+      setSubmitting(false);
+    }
   };
 
   const submit = async () => {
+    if (locked || preparing || !hasContent || !canCompose || missingTask) return;
+    if (external) return continueCodex(false);
+    if (homeRunning) {
+      setError(busyHomeError(homeTask.id));
+      return;
+    }
     const text = draft.trim();
     const imageIds = stagedImages.map(image => image.id);
     const fileContextIds = stagedFileContextIds;
-    if ((!text && !imageIds.length && !fileContextIds.length) || submitting) return;
     if (text.length > draftLimit) {
       setError({ message: `内容不能超过 ${draftLimit} 字。`, settings: false });
       return;
     }
 
     setSubmitting(true);
+    setPanel(null);
     setError(null);
     setVoiceNotice(null);
     const api = getDesktopApi();
-    const existingTaskId = request.current?.taskId;
-    if (request.current && !sameStagedImageIds(request.current.stagedImageIds, imageIds)) request.current = null;
+    if (request.current && (request.current.text.trim() !== text
+      || !sameBrowserTarget(request.current.target ?? null, browserTarget)
+      || !sameStagedImageIds(request.current.stagedImageIds, imageIds)
+      || !sameStagedImageIds(request.current.stagedFileContextIds, fileContextIds))) request.current = null;
     request.current ??= {
-      operationId: crypto.randomUUID(),
       requestId: crypto.randomUUID(),
-      ...(existingTaskId ? { taskId: existingTaskId } : {}),
       text,
       ...(browserTarget ? { target: browserTarget } : {}),
       stagedImageIds: imageIds,
+      stagedFileContextIds: fileContextIds,
     };
     const current = request.current;
-    let taskId = selectedTask?.id;
-    let kind: 'message' | 'intervention' = selectedTask?.status === 'paused' ? 'intervention' : 'message';
+    const kind = selectedTask?.status === 'paused' ? 'intervention' : 'message';
 
     try {
       if (destination === HOME_VALUE) {
+        sendingHome.current = true;
         const detail = await sendHomeMessage({
           text,
           requestId: current.requestId,
@@ -686,24 +770,15 @@ export function IslandDrawer({
           ...(fileContextIds.length ? { stagedFileContextIds: fileContextIds } : {}),
           ...(browserTarget ? { target: browserTarget } : {}),
         });
-        await finishSubmission(detail.home.id, imageIds, detail.runs[0]?.id);
+        const run = detail.runs.find(item => item.requestId === current.requestId);
+        const answer = run && detail.messages.findLast(item => item.runId === run.id && item.role === 'assistant');
+        await finishSubmission(detail.home.id, imageIds, run?.id, answer);
         return;
-      } else if (destination === NEW_TASK_VALUE) {
-        if (!current.taskId) {
-          current.taskId = (await api.createTask({
-            title: text.slice(0, 60) || 'Wick 新任务',
-            operationId: current.operationId,
-          })).id;
-        }
-        taskId = current.taskId;
-        kind = 'message';
       }
-      if (!taskId) throw new Error('未找到可发送的任务。');
+      if (!selectedTask) throw new Error('未找到可发送的任务。');
 
-      const targetTask = taskForDestination(current);
-      if (destination !== HOME_VALUE && targetTask?.status === 'paused') kind = 'intervention';
       const payload = {
-        taskId,
+        taskId: selectedTask.id,
         text,
         requestId: current.requestId,
         ...(imageIds.length ? { stagedImageIds: imageIds } : {}),
@@ -712,17 +787,16 @@ export function IslandDrawer({
       const sent = kind === 'intervention'
         ? await api.interveneTask(payload)
         : await api.sendTaskMessage(payload);
-      await finishSubmission(taskId, imageIds, sent.runId);
+      await finishSubmission(selectedTask.id, imageIds, sent.runId);
     } catch (caught) {
       void api.setCompanionDraftDirty({ dirty: Boolean(draft.length || imageIds.length) }).catch(() => {});
       const failure = formatUiError(caught);
-      if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && taskId) {
+      if ((failure.code === 'INTERNAL_ERROR' || failure.code === null) && selectedTask) {
         try {
-          const destinationTask = taskForDestination(current);
-          const task = destinationTask ?? (await api.getTask({ taskId })).task;
+          const { id: taskId, primarySessionId } = selectedTask;
           const submission = await api.getTaskSubmission({
             taskId,
-            sessionId: task.primarySessionId,
+            sessionId: primarySessionId,
             requestId: current.requestId,
             kind,
             text: current.text,
@@ -738,77 +812,94 @@ export function IslandDrawer({
           }
         } catch { /* Keep the draft when reconciliation is unavailable. */ }
       }
+      if (!sectionRef.current || stateRef.current.destination !== destination) return;
       // 阶段 D 后台任务不限并发，灵动岛发送到 Home 时只有 Home 自身执行/等待才会阻塞本槽；
       // 绝不把无关后台任务错当成 Home 冲突，也不掩盖模型/配置锁定错误。
-      const homeRunning = homeTask?.status === 'running';
-      const homeWaiting = homeTask?.status === 'waiting';
+      const currentHome = useAppStore.getState().workspace?.home ?? homeTask;
+      const busyHome = destination === HOME_VALUE && currentHome?.status === 'running' ? currentHome : undefined;
       const authOrConfigLock = unconfigured
-        || (failure.code === 'WICK_409' && !homeRunning && !homeWaiting && /模型|提供商|配置|登录|认证/.test(failure.message));
-      const busyHome = !authOrConfigLock && failure.code === 'WICK_409' && homeRunning ? homeTask : undefined;
-      setError({
-        message: busyHome ? '专属对话正在执行，请稍后再试。' : failure.message,
+        || (failure.code === 'WICK_409' && !busyHome && currentHome?.status !== 'waiting' && /模型|提供商|配置|登录|认证/.test(failure.message));
+      setError(busyHome && !authOrConfigLock && failure.code === 'WICK_409' ? busyHomeError(busyHome.id) : {
+        owner: destination,
+        message: failure.message,
         settings: authOrConfigLock,
-        runningTaskId: busyHome?.id,
       });
     } finally {
+      sendingHome.current = false;
       setSubmitting(false);
     }
   };
 
+  const switchTask = (id: string) => {
+    if (locked) return;
+    if (id === HOME_VALUE) return chooseDestination(id);
+    chooseFocus.current = true;
+    setPanel(null);
+    setDestination(id);
+  };
+
+  const closePanel = () => {
+    chooseFocus.current = !toolsOpen;
+    if (toolsOpen) inputRef.current?.focus({ preventScroll: true });
+    setPanel(null);
+  };
+
   const onSectionKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (escapeFromLayer.current || modelPickerOpen || windowPickerOpen || browserPickerOpen || previewOpen
-      || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
-    event.preventDefault();
-    collapse();
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+    if (searchOpen && event.key === 'Escape') {
+      event.preventDefault();
+      closePanel();
+      return;
+    }
+    if (modelPickerOpen || browserPickerOpen || previewOpen || document.querySelector(ISLAND_OVERLAY_SELECTOR)) return;
+    if (event.key === 'Escape') {
+      if (escapeFromLayer.current) return;
+      event.preventDefault();
+      if (reportOpen || queueOpen || toolsOpen) closePanel();
+      else collapse();
+    } else if (showSides && cards.length > 1 && !event.altKey && !event.metaKey && !event.ctrlKey
+        && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable]'))
+        && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+      switchTask(cards[(cards.indexOf(card) + step + cards.length) % cards.length]!.id);
+    }
   };
 
   const openHandoff = () => {
-    if (pendingHandoff.current) return;
-    const isNewTask = destination === NEW_TASK_VALUE;
-    const hasHandoff = Boolean(draft.trim() || stagedImages.length || stagedFileContextIds.length || browserTarget);
-    // 新任务意图即使没有文字也必须交给工作台，否则会退回当前任务或 Home。
-    if (!isNewTask && !hasHandoff) {
-      void getDesktopApi().openMainWindow({
-        view: 'workbench',
-        ...(selectedTask ? { taskId: selectedTask.id } : {}),
-      }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
-      return;
-    }
-    const handoffId = hasHandoff ? crypto.randomUUID() : null;
-    if (handoffId) {
-      const timeout = setTimeout(() => {
-        const expired = pendingHandoff.current;
-        if (!expired || expired.id !== handoffId) return;
-        resetPendingHandoff();
-        // 超时只代表等待结束，工作台可能稍后才真正应用；记住内容以便迟到 ACK 精确清理。
-        lateHandoffs.current.set(handoffId, expired);
-        while (lateHandoffs.current.size > LATE_HANDOFF_LIMIT) {
-          const oldest = lateHandoffs.current.keys().next().value;
-          if (oldest === undefined) break;
-          lateHandoffs.current.delete(oldest);
-        }
-        setError({ message: '交接未完成，草稿已保留，请重试。', settings: false });
-      }, HANDOFF_TIMEOUT_MS);
-      pendingHandoff.current = {
-        id: handoffId,
-        text: draft,
-        target: browserTarget,
-        imageIds: stagedImages.map(image => image.id),
-        fileContextIds: stagedFileContextIds,
-        destination,
-        timeout,
-      };
-    }
+    if (pendingHandoff.current || preparing) return;
+    if (!hasContent && !browserTarget) return openInWorkbench(selectedTask?.id);
+    const handoffId = crypto.randomUUID();
+    const timeout = setTimeout(() => {
+      const expired = pendingHandoff.current;
+      if (!expired || expired.id !== handoffId) return;
+      resetPendingHandoff();
+      // 超时只代表等待结束，工作台可能稍后才真正应用；记住内容以便迟到 ACK 精确清理。
+      lateHandoffs.current.set(handoffId, expired);
+      while (lateHandoffs.current.size > LATE_HANDOFF_LIMIT) {
+        const oldest = lateHandoffs.current.keys().next().value;
+        if (oldest === undefined) break;
+        lateHandoffs.current.delete(oldest);
+      }
+      setError({ message: '交接未完成，草稿已保留，请重试。', settings: false });
+    }, HANDOFF_TIMEOUT_MS);
+    pendingHandoff.current = {
+      id: handoffId,
+      text: draft,
+      target: browserTarget,
+      imageIds: stagedImages.map(image => image.id),
+      fileContextIds: stagedFileContextIds,
+      destination,
+      timeout,
+    };
     void getDesktopApi().openMainWindow({
       view: 'workbench',
-      ...(!isNewTask && selectedTask ? { taskId: selectedTask.id } : {}),
+      ...(selectedTask ? { taskId: selectedTask.id } : {}),
       handoff: {
         text: draft,
         taskId: selectedTask?.id ?? null,
-        ...(isNewTask ? { newTask: true } : {}),
         ...(browserTarget ? { target: browserTarget } : {}),
-        ...(handoffId ? { handoffId } : {}),
+        handoffId,
         ...(stagedImages.length ? { stagedImageIds: stagedImages.map(image => image.id) } : {}),
         ...(stagedFileContextIds.length ? { stagedFileContextIds } : {}),
       },
@@ -849,19 +940,32 @@ export function IslandDrawer({
     }).catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
   };
 
-  const askTask = (taskId: string) => {
-    chooseDestination(taskId);
-    setTab('chat');
-    requestAnimationFrame(() => inputRef.current?.focus());
-  };
-
-  const receipts = companionState?.projection.externalReceipts ?? [];
-  const taskCountLabel = `任务 ${tasks.length + new Set(receipts.map(item => item.externalSessionId)).size}`;
+  const chatComposer = canCompose && !taskView;
+  const expandButton = (
+    <button type="button" className="island-slot-button island-expand-button"
+      aria-label="在工作台展开" title="在工作台展开"
+      disabled={preparing}
+      onClick={!canCompose || external ? () => openInWorkbench() : openHandoff}>
+      <Expand size={16} strokeWidth={1.7} aria-hidden="true" />
+    </button>
+  );
+  const microphone = (
+    <button type="button" className="island-slot-button island-drawer-mic"
+      aria-label={voiceAction} title={voiceAction} aria-pressed={voiceListening}
+      disabled={voiceTranscribing || submitting || (preparing && !voiceListening)} onClick={toggleVoice}>
+      {voiceListening
+        ? <Pause size={18} strokeWidth={1.8} aria-hidden="true" />
+        : <Microphone size={20} strokeWidth={1.8} aria-hidden="true" />}
+    </button>
+  );
+  const speechEnabled = voiceSpeaking || Boolean(voiceState?.settings.ttsEnabled);
 
   return (
     <section
       ref={sectionRef}
       className="island-drawer"
+      data-view={taskView ? 'tasks' : tab}
+      data-panel={panel ?? undefined}
       aria-label="Wick 灵动岛抽屉"
       tabIndex={-1}
       onKeyDown={onSectionKeyDown}
@@ -876,20 +980,80 @@ export function IslandDrawer({
       onPointerLeave={() => {
         pointerInside.current = false;
       }}
-      onPaste={tab === 'chat' ? imageDrop.onPaste : undefined}
-      onDragOver={tab === 'chat' ? imageDrop.onDragOver : undefined}
-      onDrop={tab === 'chat' ? imageDrop.onDrop : undefined}
+      onPaste={canCompose && !external && !missingTask ? imageDrop.onPaste : undefined}
+      onDragOver={canCompose && !external && !missingTask ? imageDrop.onDragOver : undefined}
+      onDrop={canCompose && !external && !missingTask ? imageDrop.onDrop : undefined}
     >
+      {searchOpen ? <TaskSearch cards={cards} current={destination} onOptions={selectedTask ? () => setPanel('tools') : undefined} onChoose={switchTask} onClose={closePanel} /> : <>
       <header className="island-drawer-header">
-        <SegmentedControl
-          label="灵动岛视图"
-          value={tab}
-          options={[
-            { value: 'chat', label: '对话' },
-            { value: 'tasks', label: taskCountLabel },
-          ]}
-          onChange={next => openTab(next as DrawerTab)}
-        />
+        {(taskView && !missingTask) || tab === 'materials' ? (
+          <button type="button" className="island-home-link" aria-label="对话" title="返回 Wick 对话" disabled={locked}
+            onClick={() => chooseDestination(HOME_VALUE)}><WickMark /> Wick</button>
+        ) : <>
+          {!emptyChat && <WickMark mood={homeRunning ? 'thinking' : 'idle'} reduceMotion={companionState?.reduceMotion} />}
+          <Select
+            disabled={locked}
+            value={missingTask ? '' : destination}
+            onValueChange={value => chooseDestination(value)}
+          >
+            <SelectTrigger unstyled className="island-select-trigger" aria-label="发送目标"
+              title={selectedTask ? `追问：${selectedTask.title}` : destination === HOME_VALUE ? 'Home 专属对话' : '选择发送目标'}>
+              <SelectValue placeholder="请选择发送目标">{destination === HOME_VALUE ? 'Wick' : undefined}</SelectValue>
+              <SelectIcon className="island-select-chevron">
+                <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
+              </SelectIcon>
+            </SelectTrigger>
+            <SelectPortal>
+              <SelectContent unstyled className="island-select-content" position="popper" sideOffset={4}>
+                <SelectViewport className="island-select-viewport">
+                  <SelectItem unstyled className="island-select-item" value={HOME_VALUE}>
+                    <SelectItemIndicator className="island-select-check">
+                      <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+                    </SelectItemIndicator>
+                    <SelectItemText>Home 专属对话</SelectItemText>
+                  </SelectItem>
+                  <SelectItem unstyled className="island-select-item" value="__tools__">
+                    <SelectItemText>对话选项</SelectItemText>
+                  </SelectItem>
+                  <SelectItem unstyled className="island-select-item" value="__materials__">
+                    <SelectItemText>资料</SelectItemText>
+                  </SelectItem>
+                  {cards.filter(card => card.kind === 'task').map(task => (
+                    <SelectItem unstyled className="island-select-item" key={task.id} value={task.id}>
+                      <SelectItemIndicator className="island-select-check">
+                        <Check size={12} strokeWidth={1.8} aria-hidden="true" />
+                      </SelectItemIndicator>
+                      <SelectItemText>{`追问：${task.title}`}</SelectItemText>
+                    </SelectItem>
+                  ))}
+                </SelectViewport>
+              </SelectContent>
+            </SelectPortal>
+          </Select>
+        </>}
+        {!taskView && tab === 'chat' && hasHistory && (
+          <button type="button" className="island-history-button island-slot-button"
+            aria-label="最近对话" title={showHistory ? '收起最近对话' : '最近对话与交办'}
+            aria-describedby={handoffWarning ? 'island-handoff-warning' : undefined}
+            aria-expanded={showHistory} onClick={() => setPanel(showHistory ? null : 'history')}>
+            <History size={15} aria-hidden="true" />
+            {handoffWarning && <span id="island-handoff-warning">{handoffWarning}</span>}
+          </button>
+        )}
+        <div className="island-header-actions">
+          {taskView && pending > 0 && <button type="button" className="island-text-button island-pending"
+            aria-expanded={queueOpen} onClick={() => setPanel(queueOpen ? null : 'queue')}>
+            {!queuedItems?.approvals.length ? '待看' : queuedItems.approvals.length === pending ? '待确认' : '待处理'} {pending}
+          </button>}
+          {!taskView && <button type="button" className="island-slot-button island-tasks-button" aria-label={'任务 ' + cards.length}
+            title="查看任务" disabled={locked} onClick={() => openTab('tasks')}>
+            <Layers size={17} strokeWidth={1.6} aria-hidden="true" />{cards.length || null}
+          </button>}
+          {!chatComposer && !missingTask && expandButton}
+          <button type="button" className="island-slot-button" aria-label="收起" title="收起" onClick={collapse}>
+            <ChevronUp size={16} aria-hidden="true" />
+          </button>
+        </div>
       </header>
 
       {dropNotice && (
@@ -901,9 +1065,38 @@ export function IslandDrawer({
         </div>
       )}
 
-      <div className="island-drawer-content">
-        {tab === 'chat' ? (
+      <div className="island-drawer-content" ref={contentRef}>
+        {tab === 'materials' ? <IslandMaterials /> : queueOpen ? (
+            <IslandGroupedQueue
+              projection={companionState?.projection ?? null}
+              onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
+              onOpenDelivery={taskId => {
+                if (!taskId) {
+                  void getDesktopApi().openMainWindow({ view: 'workbench', resetTask: true })
+                    .catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
+                  return;
+                }
+                void ackDelivery(taskId).catch(() => {});
+                openInWorkbench(taskId);
+              }}
+            />
+        ) : (
           <>
+            {reportOpen && external ? <>
+              <button className="island-text-button island-back" type="button" onClick={closePanel}>返回摘要</button>
+              <CodexDetails card={external} />
+            </> : card ? (
+              <IslandTaskCard card={card} disabled={locked} onSearch={() => setPanel('search')}
+                onDetails={() => card.kind === 'task' ? openPreview(card.id) : setPanel('report')}
+                onVerify={!externalBlocked && sent?.source !== source ? () => void continueCodex(true) : undefined}
+                onIntervene={pauseOrCancel} />
+            ) : taskView && !missingTask ? (
+              <div className="island-task-empty"><strong>还没有工作任务</strong>
+                <button type="button" className="island-text-button" onClick={() => chooseDestination(HOME_VALUE)}>问问 Wick</button>
+              </div>
+            ) : null}
+            {external && sent && sent.source === source && <span role="status" className="island-empty-copy">{sent.label}</span>}
+
             {offerRefine && (
               <div className="island-offer-refine-bar" data-testid="island-offer-refine-bar" role="group" aria-label="主动提醒引用">
                 <div className="island-offer-refine-copy">
@@ -925,114 +1118,42 @@ export function IslandDrawer({
                 </button>
               </div>
             )}
-            <div className="island-chat-target">
-              <span className="island-context-label">目标</span>
-              <Select
-                disabled={submitting}
-                value={destination}
-                onValueChange={value => chooseDestination(value)}
-              >
-                <SelectTrigger unstyled className="island-select-trigger island-target-trigger" aria-label="发送目标">
-                  <SelectValue />
-                  <SelectIcon className="island-select-chevron">
-                    <ChevronDown size={13} strokeWidth={1.6} aria-hidden="true" />
-                  </SelectIcon>
-                </SelectTrigger>
-                <SelectPortal>
-                  <SelectContent unstyled className="island-select-content" position="popper" sideOffset={4}>
-                    <SelectViewport className="island-select-viewport">
-                      <SelectItem unstyled className="island-select-item" value={HOME_VALUE}>
-                        <SelectItemIndicator className="island-select-check">
-                          <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                        </SelectItemIndicator>
-                        <SelectItemText>Home 专属对话</SelectItemText>
-                      </SelectItem>
-                      <SelectItem unstyled className="island-select-item" value={NEW_TASK_VALUE}>
-                        <SelectItemIndicator className="island-select-check">
-                          <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                        </SelectItemIndicator>
-                        <SelectItemText>新建独立任务</SelectItemText>
-                      </SelectItem>
-                      {tasks.map(task => (
-                        <SelectItem unstyled className="island-select-item" key={task.id} value={task.id}>
-                          <SelectItemIndicator className="island-select-check">
-                            <Check size={12} strokeWidth={1.8} aria-hidden="true" />
-                          </SelectItemIndicator>
-                          <SelectItemText>{`追问：${task.title}`}</SelectItemText>
-                        </SelectItem>
-                      ))}
-                    </SelectViewport>
-                  </SelectContent>
-                </SelectPortal>
-              </Select>
-            </div>
-
-            <div
-              className={`island-home-preview${destination !== HOME_VALUE || homeMessages.length === 0 ? ' is-empty' : ''}`}
-              aria-label="Home 最近消息"
-            >
-              {destination === HOME_VALUE ? (
-                homeMessages.length ? (
-                  homeMessages.map(message => (
-                    <div className="island-home-message" key={message.id}>
-                      <span className="island-home-speaker">{message.role === 'user' ? '你' : 'Wick'}</span>
-                      <span className="island-home-text">{message.text}</span>
-                    </div>
-                  ))
-                ) : (
-                  <p className="island-empty-copy">
-                    {homeTask ? '专属对话还没有消息，直接输入即可继续。' : '直接与 Wick 对话，发送首条消息时自动开启专属对话。'}
-                  </p>
-                )
-              ) : null}
-              {destination === HOME_VALUE && (homeDetail?.taskRefs ?? []).slice(-3).map(item => (
-                <HomeTaskRefCard
-                  key={item.dispatchId}
-                  item={item}
-                  onOpenTask={taskId => openInWorkbench(taskId)}
-                  onPauseTask={taskId => void getDesktopApi().pauseTask({ taskId }).then(() => refreshHome()).catch(() => {})}
-                  onCancelTask={taskId => void getDesktopApi().cancelTask({ taskId }).then(() => refreshHome()).catch(() => {})}
-                  onReassignTask={dispatchId => void reassignContinuedTask(dispatchId).then(() => refreshHome()).catch(() => {})}
-                />
-              ))}
-              {destination === NEW_TASK_VALUE ? (
-                <p className="island-empty-copy">这条消息会作为新的独立任务发送，不进入 Home。</p>
-              ) : destination === HOME_VALUE ? null : (
-                <p className="island-empty-copy">正在追问「{selectedTask?.title ?? '任务'}」。暂停中的任务会通过介入继续执行。</p>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <IslandGroupedQueue
-              projection={companionState?.projection ?? null}
-              onOpenTask={taskId => openInWorkbench(taskId ?? undefined)}
-              onOpenDelivery={taskId => {
-                if (!taskId) {
-                  void getDesktopApi().openMainWindow({ view: 'workbench', resetTask: true })
-                    .catch(caught => setError({ message: formatUiError(caught).message, settings: false }));
-                  return;
-                }
-                void ackDelivery(taskId).catch(() => {});
-                openInWorkbench(taskId);
-              }}
-            />
-            {receipts.map(item => (
-              <article className="island-task-card" key={item.dispatchId}>
-                <strong className="break-all">{item.executor} · {item.projectPath}</strong>
-                <p className="whitespace-pre-wrap break-all">{item.userRawText}</p>
-                <span>{item.receiptState === 'failed' ? '投递失败' : receiptLabel(item)}</span>
-                {(item.receiptState === 'unknown' || item.receiptState === 'failed') &&
-                  <RetryDispatch key={item.dispatchId+String(item.withContext)} {...item} />}
-              </article>
-            ))}
-            {(!receipts.length || tasks.length > 0) && <IslandTaskList
-              tasks={tasks}
-              onIntervene={pauseOrCancel}
-              onAsk={askTask}
-              onPreview={openPreview}
-              onOpenWorkbench={openInWorkbench}
-            />}
+            {emptyChat && <div className="island-home-empty">
+              <WickMark mood={progress ? 'thinking' : 'idle'} reduceMotion={companionState?.reduceMotion} />
+              {progress && <span className="island-empty-copy" role="status">{progress}</span>}
+            </div>}
+            {homeChat && !emptyChat && (progress || reply || showHistory) && (
+              <div className="island-home-preview" aria-label="Home 最近消息"
+                data-reading={showHistory || longReply || homeTurns.length > 1 || undefined}>
+                {messages.map(message => (
+                  <div className={`island-home-message wick-chat-line message-${message.role}`} key={message.id}
+                    ref={!progress && message.id === latestMessageId ? latestMessageRef : undefined}
+                    role={!showHistory && message.id === reply?.messageId ? 'status' : undefined}
+                    data-long={message.text.length > 100 || undefined}>
+                    <span className="sr-only">{message.role === 'user' ? '你' : message.role === 'assistant' ? 'Wick' : '系统'}</span>
+                    {message.role === 'assistant'
+                      ? <SafeMarkdown className="wick-chat-text" content={message.text} />
+                      : <span className="wick-chat-text">{message.text}</span>}
+                    {homeTask && message.role === 'assistant' && <MaterialButton compact
+                      source={{ kind: 'message', taskId: homeTask.id, messageId: message.id }} />}
+                  </div>
+                ))}
+                {progress && <div ref={latestMessageRef} role="status" className="island-empty-copy">{progress}</div>}
+                {showHistory && visibleRefs.map(item => (
+                  <HomeTaskRefCard
+                    key={item.dispatchId}
+                    item={item}
+                    onOpenTask={taskId => openInWorkbench(taskId)}
+                    onPauseTask={taskId => void getDesktopApi().pauseTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                    onCancelTask={taskId => void getDesktopApi().cancelTask({ taskId }).then(() => refreshHome()).catch(() => {})}
+                    onReassignTask={dispatchId => void reassignContinuedTask(dispatchId).then(() => refreshHome()).catch(() => {})}
+                  />
+                ))}
+              </div>
+            )}
+            {selectedTask?.status === 'paused' && (
+              <p className="island-empty-copy">发送后将继续执行「{selectedTask.title}」</p>
+            )}
           </>
         )}
       </div>
@@ -1074,141 +1195,113 @@ export function IslandDrawer({
         </div>
       )}
 
-      {tab === 'tasks' ? (
-        <footer className="island-tasks-footer">
-          <button type="button" className="island-text-button" onClick={() => openTab('chat')}>
-            <Message size={12} strokeWidth={1.7} aria-hidden="true" />
-            <span>回到对话派单</span>
-          </button>
-          <button type="button" className="island-text-button" onClick={() => openInWorkbench()}>
-            <Expand size={12} strokeWidth={1.7} aria-hidden="true" />
-            <span>在工作台展开</span>
+      {showSides && <TaskSides cards={cards} current={destination} onChoose={switchTask} disabled={locked} />}
+      {tab === 'materials' || queueOpen ? null : missingTask ? (
+        <footer className="island-tasks-footer" role="status">
+          <span>暂时找不到这项任务，请重新选择目标。</span>
+          <button className="island-text-button" type="button" onClick={() => void refreshWorkspace().catch(() => {})}>
+            刷新
           </button>
         </footer>
-      ) : (
-        <footer className="island-composer-footer">
-          <button
-            type="button"
-            className="island-slot-button"
-            aria-label={voiceListening ? '停止并识别' : voiceTranscribing ? '正在转写' : '语音输入'}
-            title={voiceListening ? '停止并识别' : voiceTranscribing ? '正在转写…' : '语音输入'}
-            aria-pressed={voiceListening}
-            disabled={voiceTranscribing}
-            onClick={toggleVoice}
-          >
-            {voiceListening
-              ? <Pause size={15} strokeWidth={1.8} aria-hidden="true" />
-              : <Mic size={15} strokeWidth={1.7} aria-hidden="true" />}
-          </button>
-
-          <div className="island-composer">
-            <div className="island-context-panel">
-              {destination === HOME_VALUE && (
-                <BrowserTargetPicker
-                  value={browserTarget}
-                  disabled={submitting}
-                  onOpenChange={setBrowserPickerOpen}
-                  onChange={target => {
-                    setBrowserTarget(target);
-                    request.current = null;
-                  }}
-                />
-              )}
+      ) : !canCompose ? null : (
+        <footer className="island-composer-footer" onFocus={event => { composerFocus.current = event.target; }}>
+          {chatComposer && microphone}
+          <div className="island-composer-row">
+            {showAttachments && (
               <ImageContextBar
                 scope={scope}
                 compact
                 disabled={submitting}
-                onWindowPickerOpenChange={setWindowPickerOpen}
+                chipsOnly
                 onPreviewOpenChange={setPreviewOpen}
               />
-              <FileContextBar
-                scope={scope}
-                compact
+            )}
+            {!external && <button type="button" className="island-slot-button" aria-label="添加文件"
+              title="添加文件" disabled={locked || preparing} onClick={() => {
+                if (!showHistory) setPanel(null);
+                inputRef.current?.focus({ preventScroll: true });
+                void pickLocalFiles(scope, 'file', selectedTask?.id);
+              }}><Plus size={19} strokeWidth={1.7} aria-hidden="true" /></button>}
+            <div className="island-composer">
+              <textarea
+                ref={inputRef}
+                data-testid="companion-command-input"
+                aria-label={card ? `继续追问：${card.title}` : '告诉 Wick 你想做什么'}
                 disabled={submitting}
+                placeholder={external ? '补充给 Codex…' : card ? '继续追问…' : '问问 Wick…'}
+                maxLength={draftLimit}
+                rows={1}
+                value={draft}
+                onChange={event => {
+                  const value = event.target.value;
+                  setVoiceDraftReview(false);
+                  setDraft(value);
+                  request.current = null;
+                  if (error) setError(null);
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    if (!event.repeat) void submit();
+                  }
+                }}
               />
             </div>
-
-            <textarea
-              ref={inputRef}
-              data-testid="companion-command-input"
-              aria-label={selectedTask ? `继续追问：${selectedTask.title}` : '告诉 Wick 你想做什么'}
-              disabled={submitting}
-              placeholder={selectedTask ? `继续追问「${selectedTask.title}」…` : '告诉 Wick 你想做什么…'}
-              maxLength={draftLimit}
-              rows={1}
-              value={draft}
-              onChange={event => {
-                const value = event.target.value;
-                setVoiceDraftReview(false);
-                setDraft(value);
-                if (request.current?.taskId) {
-                  request.current = {
-                    ...request.current,
-                    requestId: crypto.randomUUID(),
-                    text: value,
-                  };
-                } else {
-                  request.current = null;
-                }
-                if (error) setError(null);
-              }}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  void submit();
-                }
-              }}
-            />
-
-            <div className="island-composer-toolbar">
-              <div className="island-composer-actions">
-                <ComposerCharacterCount length={draft.length} limit={draftLimit} />
-                <ComposerModelPicker
-                  taskId={modelTask?.id}
-                  model={activeModel}
-                  triggerClassName="max-w-[152px]"
-                  align="end"
-                  side="top"
-                  onOpenChange={setModelPickerOpen}
-                />
-                <button
-                  type="button"
-                  className="island-slot-button island-slot-button-sm"
-                  aria-label={voiceSpeaking ? '停止播报' : '语音播报'}
-                  title={voiceSpeaking ? '停止播报' : '语音播报'}
-                  aria-pressed={voiceSpeaking || Boolean(voiceState?.settings.ttsEnabled)}
-                  onClick={toggleSpeech}
-                >
-                  <VolumeHigh size={13} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className={unconfigured
-                    ? 'island-send-button is-secondary'
-                    : 'island-send-button'}
-                  aria-label="发送"
-                  title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
-                  disabled={submitting || homeRunning
-                    || (!draft.trim() && !stagedImages.length && !stagedFileContextIds.length)}
-                  onClick={() => void submit()}
-                >
-                  <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+            <ComposerCharacterCount length={draft.length} limit={draftLimit} />
+            {!external && (chatComposer || toolsOpen || voiceSpeaking) && (
+              <button
+                type="button"
+                className="island-slot-button"
+                aria-label={voiceSpeaking ? '停止播报' : '语音播报'}
+                title={voiceSpeaking ? '停止播报' : '语音播报'}
+                aria-pressed={speechEnabled}
+                onClick={toggleSpeech}
+              >
+                {speechEnabled ? <VolumeHigh size={18} aria-hidden="true" /> : <VolumeOff size={18} aria-hidden="true" />}
+              </button>
+            )}
+            {taskView && !external && microphone}
+            {(chatComposer || external || hasContent) && <button
+              type="button"
+              className={unconfigured
+                ? 'island-send-button is-secondary'
+                : 'island-send-button'}
+              aria-label="发送"
+              title={submitting ? '发送中' : homeRunning ? '专属对话正在回复' : '发送（Enter）'}
+              disabled={locked || preparing || homeRunning || !hasContent || Boolean(externalBlocked)}
+              onClick={() => void submit()}
+            >
+              <ArrowUp size={17} strokeWidth={2} aria-hidden="true" />
+            </button>}
           </div>
-
-          <button
-            type="button"
-            className="island-slot-button island-expand-button"
-            aria-label="在工作台展开"
-            title="在工作台展开"
-            onClick={openHandoff}
-          >
-            <Expand size={15} strokeWidth={1.7} aria-hidden="true" />
-          </button>
+          {chatComposer && expandButton}
+          <div className="island-context-panel">
+            {destination === HOME_VALUE && (toolsOpen || browserTarget) && (
+              <BrowserTargetPicker
+                value={browserTarget}
+                disabled={submitting}
+                onOpenChange={setBrowserPickerOpen}
+                onChange={target => {
+                  setHomeTarget(target);
+                  request.current = null;
+                }}
+              />
+            )}
+            <FileContextErrors scope={scope} />
+            {toolsOpen && (
+              <ComposerModelPicker
+                taskId={modelTask?.id}
+                model={activeModel}
+                triggerClassName="max-w-[152px]"
+                align="end"
+                side="bottom"
+                onOpenChange={setModelPickerOpen}
+              />
+            )}
+          </div>
         </footer>
       )}
+      </>}
     </section>
   );
 }

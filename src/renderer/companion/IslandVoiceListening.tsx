@@ -1,13 +1,15 @@
+import { WickMark } from './WickMark.tsx';
 import { useEffect, useState } from 'react';
-import { ArrowUp, X } from 'reicon-react';
+import { ArrowUp, Stop, X } from 'reicon-react';
 import type { IslandDisplayForm } from '../../electron/island-machine.ts';
 import type { VoiceErrorAction, VoicePhase } from '../../voice/voice-contract.ts';
+import { useCopyFeedback } from '../hooks/use-copy-feedback.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { useAppStore } from '../store/app-store.ts';
 
 const BAR_WEIGHTS = [0.35, 0.62, 1, 0.7, 0.42];
 const TITLES: Record<VoicePhase, string> = {
-  idle: '语音待命',
+  idle: '聆听中…',
   starting: '聆听中…',
   listening: '聆听中…',
   transcribing: '正在转写…',
@@ -28,6 +30,8 @@ export interface IslandVoiceListeningProps {
 
 export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListeningProps) {
   const voiceState = useAppStore(state => state.voiceState);
+  const dictation = voiceState?.dictation;
+  const clipboard = useCopyFeedback();
   // 系统级 reduce-motion 与应用设置同等对待，否则关掉动画偏好仍在跑电平条。
   const [systemReduced, setSystemReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   useEffect(() => {
@@ -40,11 +44,11 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
   const level = Math.max(0, Math.min(1, voiceState?.audioLevel ?? 0));
   const error = phase === 'error' ? voiceState?.error ?? null : null;
   const staticBars = reduceMotion || systemReduced || phase === 'transcribing' || phase === 'error';
-  // Keep one stable text slot across microphone preparation and listening. Removing
-  // the hint on the phase boundary makes the whole wing reflow for one frame.
+  // Keep one stable text slot across prepare, microphone startup, and listening so
+  // the wing never jumps from one copy layout to another.
   const meta = phase === 'listening'
     ? voiceState?.partialTranscript || '说完即可松开'
-    : phase === 'starting' ? '说完即可松开' : '';
+    : phase === 'starting' || phase === 'idle' ? '说完即可松开' : '';
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -73,6 +77,25 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
     else void getDesktopApi().stopVoiceCapture().catch(() => {});
   };
 
+  if (error && dictation?.uninsertedText) {
+    const text = dictation.uninsertedText;
+    const copy = async () => {
+      if (await clipboard.copy(text) && useAppStore.getState().voiceState?.dictation?.uninsertedText === text) {
+        void getDesktopApi().cancelVoiceCapture().catch(() => {});
+      }
+    };
+    return (
+      <div className="island-dictation-result">
+        <strong>听写 · {dictation.appName}</strong>
+        <span role="alert">{clipboard.failed ? '复制失败，请选中文字手动复制' : error.message}</span>
+        <p>{text}</p>
+        <div className="island-card-actions">
+          <button type="button" className="island-button" onClick={() => void getDesktopApi().cancelVoiceCapture().catch(() => {})}>关闭</button>
+          <button type="button" className="island-button is-primary" onClick={() => void copy()}>复制听写内容</button>
+        </div>
+      </div>
+    );
+  }
   if (error) {
     return (
       <div className="island-voice-error-row" aria-label="语音聆听" aria-live="polite">
@@ -101,7 +124,7 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
   return (
     <div className="island-wings-grid" aria-label={phase === 'speaking' ? '语音播报中' : phase === 'replying' ? '正在准备回复' : '聆听中'} aria-live="polite">
       <div className="island-reserved-left">
-        <span className="island-voice-dot" aria-hidden="true" />
+        <WickMark mood={phase === 'speaking' ? 'speaking' : phase === 'replying' || phase === 'transcribing' ? 'thinking' : 'listening'} level={level} reduceMotion={reduceMotion || systemReduced} />
         <span className="island-voice-meter" data-testid="island-voice-meter" aria-hidden="true">
           {BAR_WEIGHTS.map((weight, index) => (
             <i
@@ -111,13 +134,13 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
           ))}
         </span>
         <span className="island-wing-copy">
-          <span className="island-wing-title">{TITLES[phase]}</span>
+          <span className="island-wing-title">{dictation ? '听写 · ' + dictation.appName : TITLES[phase]}</span>
           {meta ? (
             <span
               className="island-wing-meta island-voice-transcript"
               title={meta}
             >
-              {meta}
+              {dictation && !voiceState?.partialTranscript ? '松开填入，不会发送' : meta}
             </span>
           ) : null}
         </span>
@@ -132,7 +155,7 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
         hidden={form === 'pill'}
       />
       <div className="island-reserved-right">
-        <button
+        {!dictation && <button
           type="button"
           className="island-voice-action"
           aria-label={phase === 'speaking' || phase === 'replying' ? '停止播报' : '停止并识别'}
@@ -141,13 +164,15 @@ export function IslandVoiceListening({ form, reduceMotion }: IslandVoiceListenin
           disabled={phase !== 'listening' && phase !== 'replying' && phase !== 'speaking'}
           onClick={interrupt}
         >
-          <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
+          {phase === 'speaking' || phase === 'replying'
+            ? <Stop size={12} strokeWidth={2} aria-hidden="true" />
+            : <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />}
+        </button>}
         <button
           type="button"
           className="island-voice-action"
-          aria-label="取消语音"
-          title="取消语音"
+          aria-label={dictation ? '取消听写' : '取消语音'}
+          title={dictation ? '取消听写' : '取消语音'}
           onClick={() => void getDesktopApi().cancelVoiceCapture().catch(() => {})}
         >
           <X size={13} strokeWidth={1.8} aria-hidden="true" />

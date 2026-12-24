@@ -40,7 +40,7 @@ export function PopoverMenuItem({
     <button
       type={type}
       className={cn(
-        'flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60 disabled:pointer-events-none disabled:opacity-45',
+        'flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-[12px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:pointer-events-none disabled:opacity-45',
         tone === 'danger'
           ? 'text-[var(--status-red)] hover:bg-[var(--danger-soft)]'
           : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]',

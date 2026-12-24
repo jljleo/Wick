@@ -1,4 +1,4 @@
-html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root) {
+html:not([data-theme]) body, html[data-window="companion"] body {
   background: transparent;
   overflow: hidden;
 }
@@ -7,44 +7,10 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
   width: 100%;
   height: 100%;
   background: transparent;
-  color: var(--text-primary, #F2F5F3);
+  color: var(--text-primary);
   font-family: 'Geist Variable', "PingFang SC", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.45;
-}
-
-.walla-buddy-svg {
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.22));
-}
-
-.buddy-eye-lid {
-  /* view-box 原点会让眨眼沿画布中心缩放，眼睛看起来会平移；必须以自身盒为原点。 */
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: buddy-blink 5.2s infinite;
-}
-
-.mood-running .buddy-energy,
-.mood-waiting .buddy-energy {
-  animation: buddy-pulse 1.1s ease-in-out infinite alternate;
-}
-
-.mood-failed .walla-buddy-svg,
-.walla-buddy-svg.mood-failed {
-  filter: drop-shadow(0 4px 10px var(--danger-border));
-}
-
-@keyframes buddy-blink {
-  0%, 92%, 100% { transform: scaleY(1); }
-  95% { transform: scaleY(0.12); }
-}
-
-@keyframes buddy-pulse {
-  from { opacity: 0.45; }
-  to { opacity: 1; }
 }
 
 .companion-root .artifact-gallery { margin-top: 20px; }
@@ -52,7 +18,7 @@ html:has(.companion-root), body:has(.companion-root), #root:has(.companion-root)
 .companion-root .artifact-grid { display: flex; flex-wrap: wrap; gap: 8px; }
 .companion-root .artifact-grid button { padding: 0; border: 0; border-radius: 8px; background: transparent; }
 .companion-root .artifact-grid img { display: block; width: 130px; height: 85px; object-fit: cover; border-radius: 8px; }
-html:has(.companion-root) .workbench-overlay {
+html[data-window="companion"] .workbench-overlay {
   position: fixed;
   inset: 0;
   z-index: 85;
@@ -60,18 +26,7 @@ html:has(.companion-root) .workbench-overlay {
   backdrop-filter: none;
 }
 /* The island keeps its hardware-dark palette in both app themes, including nested media previews. */
-html:has(.companion-root) .artifact-dialog {
-  --bg-app: #0E0E11;
-  --bg-card: #161918;
-  --bg-elevated: #202523;
-  --bg-hover: #292F2C;
-  --border-subtle: #323935;
-  --border-strong: #434D48;
-  --text-primary: #F2F5F3;
-  --text-secondary: #ACB7B1;
-  --text-muted: #9BA6A1;
-  --shadow-control: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12);
+html[data-window="companion"] .artifact-dialog {
   top: max(12px, var(--island-safe-top, 12px));
   left: 50%;
   translate: -50% 0;
@@ -80,9 +35,9 @@ html:has(.companion-root) .artifact-dialog {
   padding: 14px 16px;
   border-radius: 16px;
 }
-html:has(.companion-root) .artifact-dialog h2 { margin-top: 0; }
-html:has(.companion-root) .artifact-dialog p { color: var(--text-secondary); }
-html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%; max-height: 54vh; min-height: 160px; margin: auto; object-fit: contain; }
+html[data-window="companion"] .artifact-dialog h2 { margin-top: 0; }
+html[data-window="companion"] .artifact-dialog p { color: var(--text-secondary); }
+html[data-window="companion"] .artifact-dialog img { display: block; max-width: 100%; max-height: 54vh; min-height: 160px; margin: auto; object-fit: contain; }
 .companion-card {
   display: flex;
   flex-direction: column;
@@ -90,10 +45,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 100%;
   height: 100%;
   padding: 11px 13px;
-  border: 1px solid var(--border-strong, #434D48);
+  border: 1px solid var(--border-strong);
   border-radius: 12px;
-  background: var(--bg-card, #202523);
-  color: var(--text-primary, #F2F5F3);
+  background: var(--bg-card);
+  color: var(--text-primary);
   box-shadow: var(--shadow-card);
   overflow: hidden;
   font-size: 14px;
@@ -122,14 +77,14 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .companion-btn-secondary {
-  background: var(--bg-elevated, #232328);
-  border-color: var(--border-strong, #434D48);
-  color: var(--text-primary, #F2F5F3);
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }
 
 .companion-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover, #292F2C);
-  border-color: var(--accent-solid, #78D5B4);
+  background: var(--bg-hover);
+  border-color: var(--accent-solid);
 }
 
 .companion-btn:disabled {
@@ -138,35 +93,12 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .companion-card button:focus-visible {
-  outline: 2px solid var(--accent-text, #91DEC1);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
-}
-
-[data-reduce-motion="true"] .buddy-eye-lid,
-[data-reduce-motion="true"] .buddy-energy,
-[data-reduce-motion="true"] .island-idle-trigger {
-  animation: none !important;
-  transition: none !important;
-  transform: none !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .buddy-eye-lid,
-  .buddy-energy,
-  .island-idle-trigger {
-    animation: none !important;
-    transition: none !important;
-    transform: none !important;
-  }
 }
 
 /* v2 Dynamic Island shell (sealed to hardware-dark obsidian tokens via app.css .island-root). */
 .island-root {
-  --bg-app: #0E0E11;
-  --bg-card: #161918;
-  --bg-elevated: #202523;
-  --text-primary: #F2F5F3;
-  --text-secondary: #ACB7B1;
   position: relative;
   display: flex;
   align-items: flex-start;
@@ -182,8 +114,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  background: #070709;
-  color: #F2F5F3;
+  background: var(--bg-app);
+  color: var(--text-primary);
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.34);
   transform-origin: top center;
@@ -194,8 +126,199 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
     min-height 220ms cubic-bezier(0.16, 1, 0.3, 1),
     border-radius 200ms cubic-bezier(0.16, 1, 0.3, 1),
     padding 180ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 150ms ease,
     transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.island-shell.island-surface-permission_setup {
+  width: min(344px, calc(100vw - 24px));
+}
+
+.island-form-notch.island-surface-permission_setup {
+  border-radius: 0 0 24px 24px;
+}
+
+.island-form-pill.island-surface-permission_setup {
+  border-radius: 20px;
+  padding: 0;
+}
+
+.island-permission-setup {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 24px 16px;
+  background: transparent;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.island-form-pill.island-surface-permission_setup .island-permission-setup {
+  padding-top: 16px;
+}
+
+.island-permission-progress {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.island-permission-progress i {
+  width: 26px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: background-color 180ms ease, width 180ms ease;
+}
+
+.island-permission-progress i.current {
+  width: 32px;
+  background: var(--accent-solid);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent-text) 45%, transparent);
+}
+
+.island-permission-progress i.done {
+  background: var(--status-green);
+}
+
+.island-permission-done-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(121, 213, 175, 0.16);
+  border: 1px solid rgba(121, 213, 175, 0.45);
+  color: var(--status-green);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 10px;
+}
+
+.island-permission-setup h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.island-permission-setup p {
+  margin: 6px 0 0;
+  max-width: 296px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.island-permission-primary {
+  margin-top: 16px;
+  min-width: 152px;
+  min-height: 36px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  color: var(--accent-foreground);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 6px 16px color-mix(in srgb, var(--accent-text) 24%, transparent);
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.island-permission-primary:hover {
+  background: var(--accent-hover);
+}
+
+.island-permission-primary:active {
+  transform: translateY(1px);
+}
+
+.island-permission-primary.is-waiting {
+  background: var(--bg-elevated);
+  color: var(--accent-text);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 35%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.island-permission-primary.is-waiting:hover {
+  background: var(--bg-hover);
+}
+
+.island-permission-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--accent-text) 28%, transparent);
+  border-top-color: var(--accent-text);
+  animation: island-permission-spin 0.8s linear infinite;
+}
+
+@keyframes island-permission-spin {
+  to { transform: rotate(360deg); }
+}
+
+.island-permission-footer {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.island-permission-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.island-permission-later {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.island-permission-later:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.island-permission-primary:focus-visible,
+.island-permission-later:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+[data-reduce-motion="true"] .island-shell.island-surface-permission_setup,
+[data-reduce-motion="true"] .island-permission-progress i,
+[data-reduce-motion="true"] .island-permission-primary,
+[data-reduce-motion="true"] .island-permission-later,
+[data-reduce-motion="true"] .island-permission-spinner {
+  animation: none !important;
+  transition: none !important;
+  transform: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island-shell.island-surface-permission_setup,
+  .island-permission-progress i,
+  .island-permission-primary,
+  .island-permission-later,
+  .island-permission-spinner {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
 }
 
 .island-shell.island-surface-idle {
@@ -205,7 +328,6 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
     min-height 180ms cubic-bezier(0.2, 0.9, 0.3, 1),
     border-radius 170ms cubic-bezier(0.2, 0.9, 0.3, 1),
     padding 150ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    opacity 140ms ease,
     transform 180ms cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
@@ -225,26 +347,23 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   top: 0;
   width: 12px;
   height: 12px;
-  color: #070709;
-  opacity: 0;
+  color: var(--bg-app);
   pointer-events: none;
-  transition: opacity 180ms ease;
 }
 
 .island-ear-left { left: -11px; }
 .island-ear-right { right: -11px; transform: scaleX(-1); }
-.island-form-notch.has-ears .island-ear { opacity: 1; }
 
 .island-form-notch.island-surface-idle {
-  width: var(--island-notch-width);
-  min-height: var(--island-notch-height);
+  width: calc(var(--island-notch-width) + 88px);
+  min-height: var(--island-safe-top);
   padding: 0;
   border-color: transparent;
   box-shadow: none;
 }
 
 .island-form-pill.island-surface-idle {
-  width: 122px;
+  width: 88px;
   min-height: 24px;
   padding: 0 10px;
   border-radius: 999px;
@@ -257,19 +376,18 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   gap: 6px;
   width: 100%;
   height: 100%;
-  color: #ACB7B1;
+  min-height: 24px;
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
 }
 
-.island-idle-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #91DEC1;
-  box-shadow: 0 0 8px rgba(145, 222, 193, 0.75);
-  flex-shrink: 0;
+.island-form-notch .island-idle-pill {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  justify-items: center;
+  column-gap: var(--island-notch-width);
 }
 
 .island-idle-trigger {
@@ -286,7 +404,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-idle-trigger:focus-visible {
-  outline: 2px solid #91DEC1;
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -309,13 +427,33 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-surface-input {
-  width: min(528px, calc(100vw - 24px));
-  min-height: 176px;
-  padding: 8px 12px 12px;
+  width: min(500px, calc(100vw - 28px));
+  padding: 8px clamp(16px, 3vw, 24px) 22px;
+}
+.island-surface-input:has(.island-drawer[data-view="chat"]) {
+  width: min(620px, calc(100vw - 28px));
+}
+.island-surface-input:has(.island-drawer[data-view="tasks"]) {
+  width: min(clamp(366px, 58vw, 500px), calc(100vw - 28px));
+}
+.island-surface-input:has(.island-drawer[data-panel="report"], .island-drawer[data-panel="queue"]) {
+  width: min(712px, calc(100vw - 28px));
+}
+.island-surface-input.island-form-notch.has-ears { border-radius: 0 0 28px 28px; }
+.island-surface-input .island-drawer-header { min-height: 36px; }
+.island-surface-input .island-drawer-header .wick-mark { width: 26px; height: 22px; }
+
+.island-surface-input:has(.island-home-preview[data-reading]) {
+  width: min(648px, calc(100vw - 24px));
+}
+
+.island-surface-input:has(.island-home-message[data-long], .island-home-message :is(table, pre)) {
+  width: min(740px, calc(100vw - 24px));
 }
 
 .island-surface-approval,
-.island-surface-delivery {
+.island-surface-delivery,
+.island-surface-offer {
   width: min(468px, calc(100vw - 24px));
   min-height: 108px;
   padding: 10px 14px 12px;
@@ -325,7 +463,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: min(420px, calc(100vw - 24px));
   min-height: 92px;
   padding: 8px 14px 14px;
-  border-color: rgba(145, 222, 193, 0.45);
+  border-color: color-mix(in srgb, var(--accent-text) 45%, transparent);
 }
 
 .island-surface-live_tasks,
@@ -348,6 +486,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-form-pill.island-surface-voice_listening.is-voice-error {
   width: min(460px, calc(100vw - 24px));
   padding: 6px 12px;
+}
+
+.island-form-notch.island-surface-voice_listening:has(.island-wings-grid) {
+  width: min(calc(var(--island-notch-width) + 320px), calc(100vw - 24px));
 }
 
 .island-form-notch.island-surface-voice_listening.is-voice-error {
@@ -374,7 +516,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   gap: 8px;
   min-width: 0;
   width: 100%;
-  color: #F5BE52;
+  color: var(--status-amber);
   font-size: 12px;
 }
 
@@ -383,7 +525,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #F5BE52;
+  background: var(--status-amber);
 }
 
 .island-voice-auth-message {
@@ -415,12 +557,16 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-surface-desktop_control {
-  border-color: rgba(145, 222, 193, 0.45);
-  box-shadow: 0 0 0 1px rgba(145, 222, 193, 0.18), 0 18px 46px rgba(0, 0, 0, 0.62);
+  border-color: color-mix(in srgb, var(--accent-text) 45%, transparent);
+  box-shadow: 0 0 0 1px var(--accent-soft), 0 18px 46px rgba(0, 0, 0, 0.62);
+}
+
+.island-form-notch.island-surface-desktop_control {
+  width: min(calc(var(--island-notch-width) + 360px), calc(100vw - 24px));
 }
 
 .island-surface-voice_listening {
-  border-color: rgba(145, 222, 193, 0.32);
+  border-color: color-mix(in srgb, var(--accent-text) 32%, transparent);
 }
 
 /* Voice feedback changes quickly. Finish the shell transition before the next
@@ -431,14 +577,9 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
     min-height 130ms cubic-bezier(0.2, 0.9, 0.3, 1),
     border-radius 130ms cubic-bezier(0.2, 0.9, 0.3, 1),
     padding 120ms cubic-bezier(0.2, 0.9, 0.3, 1),
-    opacity 120ms ease,
     transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1);
-  will-change: width, min-height, border-radius, padding, opacity, transform;
-  contain: layout paint;
-}
-
-.island-shell.island-surface-voice_listening .island-ear {
-  transition: opacity 150ms ease;
+  will-change: width, min-height, border-radius, padding, transform;
+  contain: layout;
 }
 
 .island-shell.island-surface-voice_listening .island-wings-grid {
@@ -501,7 +642,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 0;
   border-radius: 12px;
   background: transparent;
-  color: #F2F5F3;
+  color: var(--text-primary);
   text-align: left;
   cursor: pointer;
 }
@@ -511,7 +652,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-wing:focus-visible {
-  outline: 2px solid #91DEC1;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -542,12 +683,12 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-wing-title {
-  color: #F2F5F3;
+  color: var(--text-primary);
   font-weight: 500;
 }
 
 .island-wing-meta {
-  color: #ACB7B1;
+  color: var(--text-secondary);
 }
 
 /* Interim speech is a record for the user, not a label. Keep the full text available in a
@@ -558,7 +699,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   overflow-wrap: anywhere;
   white-space: normal;
   scrollbar-width: thin;
-  scrollbar-color: rgba(172, 183, 177, 0.45) transparent;
+  scrollbar-color: rgba(174, 191, 215, 0.45) transparent;
   transition: none;
 }
 
@@ -568,7 +709,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   padding: 2px 7px;
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: 999px;
-  color: #ACB7B1;
+  color: var(--text-secondary);
   background: rgba(255, 255, 255, 0.06);
   font-size: 12px;
   white-space: nowrap;
@@ -579,8 +720,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   height: 8px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: #3CC587;
-  box-shadow: 0 0 10px rgba(60, 197, 135, 0.72);
+  background: var(--status-green);
+  box-shadow: 0 0 10px rgba(121, 213, 175, 0.72);
   animation: island-pulse 1.4s ease-in-out infinite;
 }
 
@@ -589,8 +730,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   height: 6px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: #91DEC1;
-  box-shadow: 0 0 8px rgba(145, 222, 193, 0.8);
+  background: var(--accent-text);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent-text) 80%, transparent);
 }
 
 .island-reserved-left,
@@ -612,34 +753,35 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 100%;
 }
 
-.island-hover-action {
+.island-hover-ask {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   flex: 1;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #F2F5F3;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.island-hover-action:hover {
-  background: rgba(255, 255, 255, 0.15);
+.island-hover-ask:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
-.island-hover-action:focus-visible {
-  outline: 2px solid #91DEC1;
+.island-hover-actions button:focus-visible {
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
-.island-hover-voice {
-  flex: 0 0 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
+.island-hover-actions .island-hover-tasks {
+  width: 44px;
+  font-size: 12px;
 }
 
 .island-voice-dot {
@@ -647,8 +789,8 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   height: 8px;
   flex-shrink: 0;
   border-radius: 999px;
-  background: #91DEC1;
-  box-shadow: 0 0 10px rgba(145, 222, 193, 0.7);
+  background: var(--accent-text);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--accent-text) 70%, transparent);
 }
 
 .island-voice-meter {
@@ -662,7 +804,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 .island-voice-meter i {
   width: 2px;
   border-radius: 999px;
-  background: #91DEC1;
+  background: var(--accent-text);
   transition: none;
 }
 
@@ -677,7 +819,7 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
-  color: #F2F5F3;
+  color: var(--text-primary);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
@@ -693,34 +835,34 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
 }
 
 .island-voice-action:focus-visible {
-  outline: 2px solid #91DEC1;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
 .island-voice-guide {
   flex-shrink: 0;
   padding: 3px 9px;
-  border: 1px solid rgba(145, 222, 193, 0.28);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 28%, transparent);
   border-radius: 999px;
-  background: rgba(145, 222, 193, 0.14);
-  color: #91DEC1;
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .island-voice-guide:hover {
-  background: rgba(145, 222, 193, 0.22);
-  border-color: rgba(145, 222, 193, 0.42);
+  background: color-mix(in srgb, var(--accent-text) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent-text) 42%, transparent);
 }
 
 .island-voice-guide:focus-visible {
-  outline: 2px solid #91DEC1;
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
 .island-voice-error {
-  color: #91DEC1;
+  color: var(--accent-text);
 }
 
 .island-drop-zone {
@@ -732,14 +874,14 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   width: 100%;
   min-height: 64px;
   padding: 8px;
-  border: 1px dashed rgba(145, 222, 193, 0.45);
+  border: 1px dashed color-mix(in srgb, var(--accent-text) 45%, transparent);
   border-radius: 12px;
-  background: rgba(120, 213, 180, 0.08);
-  color: #F2F5F3;
+  background: var(--accent-soft);
+  color: var(--text-primary);
 }
 
 .island-drop-title { font-size: 14px; font-weight: 600; }
-.island-drop-hint { color: #ACB7B1; font-size: 12px; }
+.island-drop-hint { color: var(--text-secondary); font-size: 12px; }
 
 .island-drop-notice {
   display: flex;
@@ -748,10 +890,10 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   gap: 8px;
   margin-bottom: 8px;
   padding: 6px 8px;
-  border: 1px solid rgba(145, 222, 193, 0.32);
+  border: 1px solid color-mix(in srgb, var(--accent-text) 32%, transparent);
   border-radius: 8px;
-  background: rgba(120, 213, 180, 0.14);
-  color: #91DEC1;
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -766,43 +908,52 @@ html:has(.companion-root) .artifact-dialog img { display: block; max-width: 100%
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #91DEC1;
+  color: var(--accent-text);
   flex-shrink: 0;
   cursor: pointer;
 }
 
 .island-notice-close:hover {
-  background: rgba(145, 222, 193, 0.16);
+  background: var(--accent-soft);
 }
 
 .island-quicklook-body {
   display: flex;
   flex-direction: column;
   width: 100%;
-  height: min(460px, calc(100vh - var(--island-safe-top) - 24px));
+  max-height: calc(100vh - var(--island-safe-top) - 36px);
   /* 预览体内部有输入框，裁切会把最后一行压掉 8px。 */
   overflow: visible;
   border: 0;
   border-radius: 10px;
-  background: #161918;
+  background: var(--bg-card);
 }
 
 /* 岛窗里的弹窗不能铺满整块透明窗口：遮罩透明，内容贴顶并让出安全区。 */
-html:has(.companion-root) :where(.fixed.inset-0)[data-state="open"] {
+html[data-window="companion"] :where(.fixed.inset-0)[data-state="open"] {
   background: transparent;
   backdrop-filter: none;
 }
 
 /* 只处理应用对话框；Radix 的 popover 也是 role=dialog，绝不能改写它的定位。 */
-html:has(.companion-root) [data-dialog-content="true"] {
+html[data-window="companion"] [data-dialog-content="true"] {
   top: max(12px, var(--island-safe-top, 12px));
   max-height: calc(100vh - var(--island-safe-top, 0px) - 24px);
 }
 
 .island-surface-input:has(.island-quicklook-body) {
-  width: min(680px, calc(100vw - 24px));
+  width: min(604px, calc(100vw - 24px));
   min-height: 0;
 }
+
+.island-surface-input:has(.island-quicklook :is(.quick-look[data-reading], table, pre, .artifact-gallery)) {
+  width: min(840px, calc(100vw - 24px));
+}
+
+.island-quicklook-body:has(.quick-look[data-reading], table, pre, .artifact-gallery) {
+  height: min(696px, calc(100vh - var(--island-safe-top) - 36px));
+}
+.island-quicklook .quick-look-body { flex-basis: auto; }
 
 .island-bootstrap {
   width: min(420px, calc(100vw - 24px));
@@ -815,7 +966,7 @@ html:has(.companion-root) [data-dialog-content="true"] {
   min-height: 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: #161918;
+  background: var(--bg-card);
 }
 
 @keyframes island-pulse {
@@ -843,4 +994,109 @@ html:has(.companion-root) [data-dialog-content="true"] {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.island-shell .wick-mark { width: 32px; height: 26px; }
+.island-idle-pill .wick-mark { width: 24px; height: 20px; }
+.island-form-pill.island-surface-live_tasks { width: min(304px, calc(100vw - 24px)); padding: 2px 8px; }
+.island-form-pill.island-surface-live_tasks .island-wings-grid { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+.island-form-pill.island-surface-live_tasks .island-wing-right { box-shadow: -1px 0 var(--border-strong); border-radius: 0 14px 14px 0; }
+.island-form-notch.island-surface-live_tasks {
+  min-height: var(--island-safe-top);
+  padding: 0 10px;
+}
+.island-surface-live_tasks .island-wings-grid { min-height: 0; }
+.island-surface-live_tasks .wick-mark { width: 26px; height: 22px; }
+.island-surface-live_tasks .island-pulse-dot { width: 6px; height: 6px; }
+.island-surface-live_tasks .island-wing { gap: 5px; }
+.island-form-notch.island-surface-live_tasks .island-wing { min-height: 30px; }
+.island-surface-live_tasks .island-wing-title { font-weight: 550; }
+.island-form-pill:is(.island-surface-input, .island-surface-drop_zone) { border-radius: 22px; }
+
+.island-shell[data-card] {
+  border-radius: 20px;
+  border: none;
+  width: min(452px, calc(100vw - 36px));
+  margin-top: 12px;
+  padding: 16px;
+  box-shadow: 0 12px 36px -12px rgba(6, 13, 25, 0.38), 0 0 0 1px var(--border-subtle);
+}
+.island-shell[data-card]:is(.island-surface-delivery, .island-surface-offer) {
+  width: min(536px, calc(100vw - 36px));
+}
+.island-shell[data-card]:is(.island-surface-approval, :has(.island-result-pair, .island-brief-actions)) {
+  width: min(604px, calc(100vw - 36px));
+}
+.island-shell[data-card].has-ears { margin-top: 0; border-radius: 0 0 20px 20px; }
+.island-shell[data-card] .island-card { padding: 2px; gap: 14px; }
+.island-card-heading > .wick-mark { width: 27px; height: 24px; }
+.island-shell[data-card] .island-card-status { background: transparent; border: none; color: var(--text-muted); }
+.island-shell[data-card] .island-card-summary { font-size: 16px; font-weight: 550; line-height: 1.5; }
+.island-shell[data-card] .island-button { min-height: 32px; border-radius: 10px; }
+.island-shell[data-card] .island-card-title { text-wrap: balance; }
+.island-root .island-quiet-count { top: 50%; right: 4px; transform: translate(72%, -50%); }
+.island-form-notch .island-idle-pill ~ .island-quiet-count { right: 0; transform: translate(100%, -50%); }
+
+.island-shell.is-short-reply {
+  width: min(386px, calc(100vw - 32px));
+  padding: 8px 12px;
+}
+.island-form-pill.is-short-reply {
+  border-radius: 20px;
+}
+.island-short-reply {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 3px;
+  color: var(--text-primary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font-size: 14px;
+}
+.island-short-reply span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.island-root[data-reduce-motion="true"] .wick-mark g { animation: none; }
+
+
+/* Mount controls at their usable width. Tweening the container makes fields reflow under the pointer. */
+.island-shell:is(.island-surface-input, [data-card], .is-short-reply) {
+  transition-property: box-shadow, border-color;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .island-root[data-reduce-motion="false"] .island-shell:is(.island-surface-input, [data-card], .is-short-reply) {
+    animation: wick-unfold 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+@keyframes wick-unfold {
+  from { transform: translateY(-5px) scale(0.985); }
+  to { transform: translateY(0) scale(1); }
+}
+
+.island-shell:has(.island-dictation-result) { border-radius: 20px; }
+.island-dictation-result {
+  display: grid;
+  gap: 10px;
+  padding: 8px 4px;
+  min-width: 0;
+}
+.island-dictation-result span { color: var(--text-secondary); font-size: 12px; }
+.island-dictation-result p {
+  background: var(--bg-card);
+  user-select: text;
+  border-radius: var(--radius-control);
+  padding: 10px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  white-space: pre-wrap;
 }

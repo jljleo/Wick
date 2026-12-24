@@ -26,7 +26,7 @@ import type {
   VoiceTriggerMode,
 } from '../voice/voice-contract.ts';
 import type { DesktopPermissions } from '../desktop/desktop-contract.ts';
-import type { PickLocalFilesInput, StageFileContextInput, StagedFileContextResult } from '../local/local-contract.ts';
+import type { PickLocalFilesInput, PickLocalFilesResult, StageFileContextInput, StagedFileContextResult } from '../local/local-contract.ts';
 import type {
   AddFolderGrantInput, LocalCapabilitiesState, RestoreFileBackupInput, RestoreFileBackupResult,
   RevealLocalPathInput, RevokeFolderGrantInput,
@@ -44,6 +44,22 @@ import type {
 } from '../core/proactivity-contract.ts';
 import type { ProactivitySettings, ProactivitySettingsPatch } from '../core/proactivity-settings.ts';
 import type { McpSnapshot, McpTestResult, McpUpsertInput } from '../mcp/mcp-contract.ts';
+
+export type PermissionSetupStep = {
+  kind: 'accessibility' | 'screenRecording' | 'microphone' | 'model';
+  title: string;
+  description: string;
+  actionLabel: string;
+  hotkeyLabel?: string;
+  restartRequired?: boolean;
+};
+export type PermissionSetupSnapshot = {
+  steps: PermissionSetupStep[];
+  totalSteps: number;
+  completedCount: number;
+  waitingKind?: PermissionSetupStep['kind'];
+  completedFlash?: boolean;
+};
 
 export type {
   VoiceErrorAction, VoiceHotkey, VoiceLanguageHint, VoiceModelId, VoiceModelRuntimeState,
@@ -116,6 +132,9 @@ export interface WickApi {
   respondToTaskPlan(input: { taskId: string; sessionId: string; planId: string; revision: number; accepted: boolean }): Promise<void>;
   respondToTaskApproval(input: { taskId: string; sessionId: string; approvalId: string; approved: boolean;
     grantScope?: 'task' | 'persistent' }): Promise<void>;
+  openMaterial(input: import('./material-contract.ts').MaterialSource): Promise<void>;
+  listMaterials(input: { query?: string }): Promise<import('./material-contract.ts').MaterialEntry[]>;
+  materialPanel(input: import('./material-contract.ts').MaterialAction): Promise<import('./material-contract.ts').MaterialResult>;
   getTaskScreenshot(input: { taskId: string; sessionId: string; eventId: number; path: string }): Promise<string>;
   getUsage(input?: UsageFilter): Promise<UsageSummary>;
   reportRendererEvent(input: { event: RendererDiagnosticEvent; errorName?: string }): Promise<void>;
@@ -157,6 +176,7 @@ export interface WickApi {
   setScreenSettings(input: ScreenSettingsPatch): Promise<ScreenSettings>;
   getScreenPermission(): Promise<ScreenPermissionStatus>;
   openScreenPermissionSettings(): Promise<void>;
+  relaunchApp(): Promise<void>;
   listScreenWindows(): Promise<ScreenWindowSource[]>;
   captureScreen(input: CaptureScreenInput): Promise<StagedImageView>;
   stageImageAttachment(input: StageImageAttachmentInput): Promise<StagedImageView>;
@@ -165,7 +185,7 @@ export interface WickApi {
   stageFileContext(input: StageFileContextInput): Promise<StagedFileContextResult>;
   adoptFileContext(input: AdoptFileContextInput): Promise<StagedFileContextView[]>;
   discardFileContext(input: { id: string }): Promise<void>;
-  pickLocalFiles(input: PickLocalFilesInput): Promise<StagedFileContextResult>;
+  pickLocalFiles(input: PickLocalFilesInput): Promise<PickLocalFilesResult>;
   getLocalCapabilitiesState(): Promise<LocalCapabilitiesStateView>;
   addFolderGrant(input: AddFolderGrantInput): Promise<LocalCapabilitiesState>;
   revokeFolderGrant(input: RevokeFolderGrantInput): Promise<LocalCapabilitiesState>;

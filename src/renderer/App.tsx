@@ -15,6 +15,7 @@ import {
 import { SegmentedTabsList, SegmentedTabsTrigger, Tabs } from './components/ui/tabs.tsx';
 import { AppTooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { CompanionRoot } from './companion/CompanionRoot.tsx';
+import { WickMark } from './companion/WickMark.tsx';
 import { getDesktopApi } from './lib/bridge.ts';
 import { cn } from './lib/cn.ts';
 import { resolveWindowRole } from './lib/window-role.ts';
@@ -142,14 +143,14 @@ function AppContent() {
   }, [role, voiceState?.phase]);
 
   useEffect(() => {
-    if (role === 'companion' || voiceState?.phase !== 'error') return;
+    if (role === 'companion' || voiceState?.phase !== 'error' || voiceState.dictation?.uninsertedText) return;
     const dismissVoiceErrorOnPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest('[data-voice-trigger="true"]')) return;
       void getDesktopApi().cancelVoiceCapture().catch(() => {});
     };
     window.addEventListener('pointerdown', dismissVoiceErrorOnPointerDown, true);
     return () => window.removeEventListener('pointerdown', dismissVoiceErrorOnPointerDown, true);
-  }, [role, voiceState?.phase]);
+  }, [role, voiceState?.phase, voiceState?.dictation?.uninsertedText]);
 
   useEffect(() => {
     if (role === 'companion') return;
@@ -242,9 +243,7 @@ function AppContent() {
         >
           <nav aria-label="主导航" className="flex items-center gap-8">
             <h1 className="app-brand m-0 flex items-center gap-2 text-[16px] font-semibold tracking-tight text-[var(--text-primary)]">
-              <svg viewBox="0 0 24 24" className="h-6 w-6 text-[var(--accent-text)]" aria-hidden="true">
-                <path d="M3 6.5 7 18l5-9 4 9 5-14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <span className="h-6 w-7"><WickMark /></span>
               <span>Wick</span>
             </h1>
             <Tabs value={view} onValueChange={value => {

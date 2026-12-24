@@ -30,6 +30,7 @@ test('顶栏仅保留主题与侧栏切换，不再展示浏览器状态或默�
   render(<App />);
 
   await screen.findByTestId('nav-workbench');
+  expect(screen.getByRole('heading', { name: 'Wick' }).querySelector('.wick-mark')).toHaveAttribute('aria-hidden', 'true');
   expect(screen.queryByRole('button', { name: /默认模型/ })).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '唤出投喂口' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: '切换浅色主题' })).toBeInTheDocument();
@@ -79,28 +80,30 @@ test('首次加载任一快照失败后点击重试会重跑完整初始化恢�
   expect(screen.queryByText('初始化失败')).not.toBeInTheDocument();
 });
 
-test('切换顶层工作台与设置视图时保留未保存的模型设置草稿', async () => {
+test('切换顶层工作台与设置视图时保留自动保存的模型限制', async () => {
   const fake = new FakeWickBridge();
   uninstall = fake.installAsWindowGlobal();
   window.history.replaceState({}, '', '/?window=main');
   render(<App />);
 
   await userEvent.click(await screen.findByTestId('nav-settings'));
-  await userEvent.click(await screen.findByRole('button', { name: /高级参数/ }));
-  const timeoutInput = await screen.findByLabelText('超时（分钟）');
+  await userEvent.click(await screen.findByText('运行限制（高级）'));
+  const timeoutInput = await screen.findByLabelText('单轮超时（分钟）');
   await userEvent.clear(timeoutInput);
   await userEvent.type(timeoutInput, '9');
-  expect(await screen.findByText('有未保存更改')).toBeInTheDocument();
+  fireEvent.blur(timeoutInput);
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ timeoutMinutes: 9 }));
 
   await userEvent.click(screen.getByTestId('nav-workbench'));
-  await screen.findByTestId('create-task');
+  expect(await screen.findByLabelText('Wick 消息')).toBeVisible();
+  expect(screen.queryByRole('button', { name: /新建任务/ })).toBeNull();
   await userEvent.click(screen.getByTestId('nav-settings'));
 
-  expect(await screen.findByText('有未保存更改')).toBeInTheDocument();
-  expect(screen.getByLabelText('超时（分钟）')).toHaveValue('9');
+  expect(screen.queryByText('有未保存更改')).not.toBeInTheDocument();
+  expect(screen.getByLabelText('单轮超时（分钟）')).toHaveValue('9');
 });
 
-test('workbench 导航按显式意图选择或保留任务，resetTask 回到新对话', async () => {
+test('workbench 导航按显式意图选择或保留任务，resetTask 回到专属对话', async () => {
   const fake = new FakeWickBridge();
   fake.seedTask({ title: '第一个任务' });
   const second = fake.seedTask({ title: '第二个任务' });
@@ -117,7 +120,8 @@ test('workbench 导航按显式意图选择或保留任务，resetTask 回到新
   await waitFor(() => expect(screen.getByLabelText('任务标题')).toHaveValue('第二个任务'));
 
   act(() => fake.emitCompanionEvent({ kind: 'navigate', view: 'workbench', resetTask: true }));
-  await waitFor(() => expect(screen.getByTestId('create-task')).toBeInTheDocument());
+  expect(await screen.findByLabelText('Wick 消息')).toBeVisible();
+  expect(screen.queryByRole('button', { name: /新建任务/ })).toBeNull();
   expect(screen.queryByLabelText('任务标题')).not.toBeInTheDocument();
 });
 
@@ -171,4 +175,33 @@ test('主窗点击非语音按钮区域时立即收起语音错误，不影响�
   });
   fireEvent.pointerDown(screen.getByRole('heading', { name: 'Wick' }));
   expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(1);
+});
+
+test('工作台冻结红线：系统权限未授权时主窗口不渲染权限提醒横幅或卡片', async () => {
+  const fake = new FakeWickBridge();
+  fake.desktopPermissions = { accessibility: 'denied', screenRecording: 'denied' };
+  uninstall = fake.installAsWindowGlobal();
+  window.history.replaceState({}, '', '/?window=main');
+  render(<App />);
+
+  await screen.findByTestId('nav-workbench');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText(/开启辅助功能/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/开启录屏权限/)).not.toBeInTheDocument();
+});
+
+test('工作台普通点击保留未复制的听写，不能重新开麦覆盖', async () => {
+  const fake = new FakeWickBridge();
+  uninstall = fake.installAsWindowGlobal();
+  window.history.replaceState({}, '', '/?window=main');
+  render(<App />);
+  const mic = await screen.findByRole('button', { name: '语音输入' });
+  await act(async () => {
+    (fake as unknown as { patchVoiceState(next: Partial<import('../../src/voice/voice-contract.ts').VoiceStateSnapshot>): void })
+      .patchVoiceState({ phase: 'error', error: { code: 'dictation_unconfirmed', message: '未回填' },
+        dictation: { appName: '文稿', uninsertedText: '尚未回填' } });
+  });
+  expect(mic).toBeDisabled();
+  fireEvent.pointerDown(screen.getByRole('heading', { name: 'Wick' }));
+  expect(fake.recordCalls('cancelVoiceCapture')).toHaveLength(0);
 });

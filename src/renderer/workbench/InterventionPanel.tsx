@@ -362,15 +362,16 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
           )}
 
           {item.approval && (
-            <div className="intervention-card space-y-2.5 rounded-xl border border-[var(--status-red)]/30 bg-[var(--bg-card)] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="intervention-card space-y-2 rounded-xl border border-[var(--status-red)]/30 bg-[var(--bg-card)] p-3 wrap-anywhere">
+              <div className={cn('flex flex-wrap items-center justify-between gap-2',
+                showGrantScope && 'sticky -top-3 bg-[var(--bg-card)] py-1')}>
                 <strong className="text-[14px] font-semibold text-[var(--text-primary)]">{item.approval.actionSummary}</strong>
                 <Badge variant="accent">需要批准</Badge>
               </div>
               {item.approval.detailLines?.length ? (
-                <ul className="m-0 flex list-none flex-col gap-0.5 p-0" aria-label="审批详情">
+                <ul className={cn('m-0 flex list-none gap-y-0.5 p-0', showGrantScope ? 'flex-wrap gap-x-4' : 'flex-col')} aria-label="审批详情">
                   {item.approval.detailLines.map((line, lineIndex) => (
-                    <li key={`${lineIndex}-${line}`} className="font-mono text-[12px] leading-relaxed break-words text-[var(--text-primary)]">
+                    <li key={`${lineIndex}-${line}`} className="font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
                       {line}
                     </li>
                   ))}
@@ -386,35 +387,35 @@ export function InterventionPanel({ task }: { task: TaskSummary }) {
                   {item.approval.sandboxWarning}
                 </p>
               )}
-              {showGrantScope && (
-                <div className="flex flex-wrap items-center gap-2" role="group" aria-label="授权范围">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={busy || pendingBlocked}
-                    aria-pressed={chosenScope === 'task'}
-                    className={cn(chosenScope === 'task' &&
-                      'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
-                    onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'task' }))}
-                  >
-                    仅本次任务
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={busy || pendingBlocked}
-                    aria-pressed={chosenScope === 'persistent'}
-                    className={cn(chosenScope === 'persistent' &&
-                      'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
-                    onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'persistent' }))}
-                  >
-                    长期授权
-                  </Button>
-                </div>
-              )}
-              <div className="flex flex-wrap gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {showGrantScope && (
+                  <div className="mr-auto flex flex-wrap items-center gap-2" role="group" aria-label="授权范围">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy || pendingBlocked}
+                      aria-pressed={chosenScope === 'task'}
+                      className={cn(chosenScope === 'task' &&
+                        'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
+                      onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'task' }))}
+                    >
+                      仅本次任务
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      disabled={busy || pendingBlocked}
+                      aria-pressed={chosenScope === 'persistent'}
+                      className={cn(chosenScope === 'persistent' &&
+                        'border-[var(--accent-solid)] bg-[var(--accent-soft)] text-[var(--accent-text)]')}
+                      onClick={() => setApprovalScopes(current => ({ ...current, [key]: 'persistent' }))}
+                    >
+                      长期授权
+                    </Button>
+                  </div>
+                )}
                 <Button
                   type="button"
                   variant={!pendingBlocked && index === 0 ? 'primary' : 'secondary'}
@@ -504,7 +505,11 @@ export function ExternalIntervention({ card, island = false, draft, saveDraft }:
     const draft = consume(d => d.target.kind === 'codex_answer' && d.target.interventionKey === card.interventionKey);
     if (draft?.target.kind !== 'codex_answer') return;
     const index = draft.target.index;
-    setAnswers(previous => previous.map((text, i) => i === index ? appendVoiceTranscript(text, draft.text) : text));
+    setAnswers(previous => previous.map((text, i) => {
+      if (i !== index) return text;
+      const base = card.questions?.[index]?.options?.some(o => o.label === text) ? '' : text;
+      return appendVoiceTranscript(base, draft.text);
+    }));
   }, [drafts, consume, card.questions, card.interventionKey]);
 
   function answer(index: number, value: string) {
@@ -538,7 +543,8 @@ export function ExternalIntervention({ card, island = false, draft, saveDraft }:
           <legend className="break-words font-medium">{q.question}</legend>
           {q.options?.map(option => (
             <label key={option.label} className="flex items-start gap-2 py-1">
-              <input type="radio" name={card.interventionKey+'-'+index} className="mt-1"
+              <input type="radio" name={card.interventionKey+'-'+index}
+                className={cn('mt-1', !island && 'scheme-dark [[data-theme=light]_&]:scheme-light accent-[var(--accent-text)]')}
                 checked={answers[index] === option.label} onChange={() => answer(index, option.label)} />
               <span className="min-w-0 break-words">{option.label}
                 {option.description && <span className="block text-[12px] opacity-80">{option.description}</span>}

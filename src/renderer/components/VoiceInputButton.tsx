@@ -1,4 +1,4 @@
-import { Mic, Stop, VolumeHigh } from 'reicon-react';
+import { Soundwave, Stop, VolumeHigh } from 'reicon-react';
 import type { BrowserTarget, VoiceTarget } from '../../electron/contract.ts';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { useAppStore } from '../store/app-store.ts';
@@ -27,11 +27,14 @@ export function VoiceInputButton({
   className,
 }: VoiceInputButtonProps) {
   const voiceState = useAppStore(state => state.voiceState);
+  const showLabel = target.kind !== 'codex_answer';
   const phase = voiceState?.phase ?? 'idle';
   const speaking = phase === 'speaking';
   const transcribing = phase === 'transcribing';
   const listening = phase === 'starting' || phase === 'listening';
-  const label = speaking ? '停止播报' : transcribing ? '正在转写' : listening ? '停止并识别' : '语音输入';
+  const label = voiceState?.dictation
+    ? (voiceState.dictation.uninsertedText ? '请先在灵动岛复制或关闭上次听写' : '正在听写')
+    : speaking ? '停止播报' : transcribing ? '正在转写' : listening ? '停止并识别' : '语音输入';
 
   const report = (error: unknown) => useAppStore.getState().reportError('voice', error);
 
@@ -56,14 +59,14 @@ export function VoiceInputButton({
   return (
     <Button
       type="button"
-      variant={speaking || listening ? 'secondary' : 'ghost'}
-      size="icon-sm"
+      variant={speaking || listening || showLabel ? 'secondary' : 'ghost'}
+      size={showLabel ? 'sm' : 'icon-sm'}
       className={className}
       data-voice-trigger="true"
       aria-label={label}
       title={label}
       aria-pressed={speaking || listening}
-      disabled={disabled || transcribing}
+      disabled={disabled || transcribing || Boolean(voiceState?.dictation)}
       onClick={activate}
     >
       {speaking ? (
@@ -73,8 +76,9 @@ export function VoiceInputButton({
       ) : listening ? (
         <Stop size={12} aria-hidden="true" />
       ) : (
-        <Mic size={14} aria-hidden="true" />
+        <Soundwave size={16} aria-hidden="true" />
       )}
+      {showLabel && <span className="truncate">{voiceState?.dictation?.uninsertedText ? '待处理听写' : label}</span>}
     </Button>
   );
 }

@@ -6,6 +6,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkUiGuardrails } from '../scripts/check-ui-guardrails.mjs';
 
+const frozenTheme = `
+:root {
+  --bg-app: #101216; --accent-solid: #E7EDF7; --text-muted: #A7B0BF; --focus-ring: #91BCFF;
+  --icon-slate: #ADB7C7; --icon-blue: #95B6E8;
+  --danger-solid: #B82E3F; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0);
+  --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none;
+}
+[data-theme="light"] {
+  --bg-app: #F9FAFC; --accent-solid: #1C2431; --text-muted: #515D70; --focus-ring: #3366B0;
+}
+`;
+
 test('灵动岛详情与急停片使用可读性主题令牌', () => {
   const css = readFileSync('src/renderer/companion/island-cards.css', 'utf8');
   assert.match(css, /\.island-card-detail\s*\{[^}]*color: var\(--text-muted\)/);
@@ -54,6 +66,43 @@ test('设置导航图标令牌 --icon-slate / --icon-blue 在深浅双主题侧�
   }
 });
 
+test('深浅主题正文、状态和焦点在常用表面保持可读，主操作与焦点分色', () => {
+  const css = readFileSync('src/renderer/styles/app.css', 'utf8');
+  for (const [theme, block] of [
+    ['dark', css.match(/:root,[\s\S]*?\{([\s\S]*?)\}/)?.[1]],
+    ['light', css.match(/\[data-theme="light"\]\s*\{([\s\S]*?)\}/)?.[1]],
+  ]) {
+    const token = name => {
+      const color = block?.match(new RegExp(`--${name}:\\s*(#[0-9A-Fa-f]{6})`))?.[1];
+      assert.ok(color, `${theme} missing --${name}`);
+      return color;
+    };
+    assert.notEqual(token('accent-solid'), token('focus-ring'));
+    for (const surface of ['bg-app', 'bg-sidebar', 'bg-card', 'bg-elevated', 'bg-hover']) {
+      for (const ink of ['text-primary', 'text-secondary', 'text-muted', 'accent-text', 'status-green', 'status-amber', 'status-red', 'focus-ring']) {
+        const ratio = contrastRatio(token(ink), token(surface));
+        assert.ok(ratio >= (ink === 'focus-ring' ? 3 : 4.5), `${theme} ${ink} on ${surface}: ${ratio.toFixed(2)}:1`);
+      }
+    }
+    for (const fill of ['accent-solid', 'accent-hover', 'danger-solid', 'danger-hover']) {
+      const foreground = fill.startsWith('accent') ? 'accent-foreground' : 'danger-foreground';
+      assert.ok(contrastRatio(token(foreground), token(fill)) >= 4.5, `${theme} ${foreground} on ${fill}`);
+    }
+  }
+});
+
+test('UI 护栏不能把其他用途的冷蓝误认为焦点令牌', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wick-theme-'));
+  try {
+    await mkdir(join(root, 'src/renderer/styles'), { recursive: true });
+    await writeFile(join(root, 'src/renderer/styles/app.css'), frozenTheme.replace('--focus-ring:', '--other:'));
+    const result = await checkUiGuardrails(root);
+    assert.match(result.errors.join('\n'), /missing frozen theme token --focus-ring: #91BCFF/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('当前仓库通过 UI 护栏与可移植性检查', async () => {
   const result = await checkUiGuardrails(process.cwd());
   assert.deepEqual(result, { ok: true, errors: [] });
@@ -69,7 +118,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #141416; --light: #FBFBF9; --accent: #E08A1A; --accent-l: #176950; font-size: 13px; }\n',
+      ':root { --bg: #141416; --light: #F9FAFC; --accent: #E08A1A; --accent-l: #1C2431; font-size: 13px; }\n',
     );
     await writeFile(join(root, 'src/electron/main.ts'), 'const bg = "#141416";\n');
     await writeFile(join(root, 'src/electron/host-app.ts'), 'const accent = "#E08A1A";\n');
@@ -86,7 +135,7 @@ test('UI 护栏脚本拦截色值漂移、非 4px 栅格、未命名 group、缺
 
     const result = await checkUiGuardrails(root);
     assert.equal(result.ok, false);
-    assert.match(result.errors.join('\n'), /missing frozen DESIGN\.md token #161918/);
+    assert.match(result.errors.join('\n'), /missing frozen theme token --bg-app: #101216/);
     assert.match(result.errors.join('\n'), /app\.css contains drifted theme color/);
     assert.match(result.errors.join('\n'), /main\.ts contains drifted theme color/);
     assert.match(result.errors.join('\n'), /host-app\.ts contains drifted theme color/);
@@ -111,7 +160,7 @@ test('UI 护栏脚本放行共享契约 import type 并拦截 Renderer 越界导
     await mkdir(join(root, 'src/renderer/workbench'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      frozenTheme,
     );
     await writeFile(
       join(root, 'src/renderer/lib-ok.ts'),
@@ -626,7 +675,7 @@ test('Wave 3：Renderer 不得运行时导入 web 能力并不得硬编码 Brows
     await mkdir(join(root, 'src/pi'), { recursive: true });
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      frozenTheme,
     );
     await writeFile(join(root, 'src/renderer/workbench/bad.ts'), "import { WebFetchCapability } from '../../web/web-fetch-capability.ts';\nexport const x = WebFetchCapability;\n");
     await writeFile(join(root, 'src/renderer/workbench/bad-prompt.ts'), "export const prompt = 'You are Browser Agent.';\n");
@@ -854,13 +903,14 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     await mkdir(join(root, 'src/renderer/settings'), { recursive: true });
     await mkdir(join(root, 'src/renderer/styles'), { recursive: true });
     await mkdir(join(root, 'docs/agents'), { recursive: true });
+    await mkdir(join(root, '.agents/playbooks'), { recursive: true });
     await mkdir(join(root, '.agents/skills/demo'), { recursive: true });
     await mkdir(join(root, '.cursor/skills'), { recursive: true });
     await mkdir(join(root, '.pi/skills'), { recursive: true });
 
     await writeFile(
       join(root, 'src/renderer/styles/app.css'),
-      ':root { --bg: #161918; --light: #FBFBF9; --accent: #78D5B4; --accent-l: #176950; --muted-d: #9BA6A1; --muted-l: #59655F; --icon-slate: #8A9BB0; --icon-blue: #5B93D6; --danger-solid: #A32938; --danger-soft: rgba(1,1,1,0); --danger-border: rgba(1,1,1,0); --shadow-control: none; --shadow-card: none; --shadow-composer: none; --shadow-popover: none; }\n',
+      frozenTheme,
     );
     await writeFile(
       join(root, 'src/core/bad-core.ts'),
@@ -884,6 +934,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
       'export const Icon = () => <span className="text-[#8A9BB0] border-[#5B93D6]" />;\n',
     );
     await writeFile(join(root, 'docs/agents/domain.md'), 'See [missing](./missing.md).\n');
+    await writeFile(join(root, '.agents/playbooks/wick.md'), 'See [verify](../skills/verify/SKILL.md) in /Users/alice/Wick.\n');
     await writeFile(join(root, '.agents/skills/demo/SKILL.md'), 'See [missing-feature](./features/none.md).\n');
     await symlink('../../.agents/skills/nonexistent', join(root, '.cursor/skills/broken-link'));
     await symlink('../../.agents/skills/nonexistent', join(root, '.pi/skills/broken-link'));
@@ -898,6 +949,8 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
     assert.doesNotMatch(joined, /safe-power-comment\.ts/);
     assert.match(joined, /bad-icon\.tsx contains hardcoded dark-only icon hex/);
     assert.match(joined, /docs\/agents\/domain\.md has broken local markdown link "\.\/missing\.md"/);
+    assert.match(joined, /\.agents\/playbooks\/wick\.md has broken local markdown link "\.\.\/skills\/verify\/SKILL\.md"/);
+    assert.match(joined, /\.agents\/playbooks\/wick\.md contains a machine-specific absolute home path/);
     assert.match(joined, /\.agents\/skills\/demo\/SKILL\.md has broken local markdown link "\.\/features\/none\.md"/);
     assert.match(joined, /\.cursor\/skills\/broken-link is a broken skill symlink/);
     assert.match(joined, /\.pi\/skills\/broken-link is a broken skill symlink/);
@@ -909,6 +962,7 @@ test('Bucket-2 阶段 A 与指针护栏：拦截 src/core/ 依赖 Electron/Rende
       'export const Icon = () => <span className="text-[var(--icon-slate)]" />;\n',
     );
     await writeFile(join(root, 'docs/agents/domain.md'), '# Domain\n');
+    await writeFile(join(root, '.agents/playbooks/wick.md'), 'See [demo](../skills/demo/SKILL.md).\n');
     await writeFile(join(root, '.agents/skills/demo/SKILL.md'), '# Demo\n');
     await rm(join(root, '.cursor/skills/broken-link'));
     await rm(join(root, '.pi/skills/broken-link'));

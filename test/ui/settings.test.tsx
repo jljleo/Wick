@@ -18,37 +18,77 @@ function provider(fake: FakeWickBridge) {
   fake.agentState.catalog = [{ id: 'fixture', name: '测试供应商', configured: true, authTypes: ['api_key', 'oauth'], models: [{ id: 'model', name: '测试模型', thinkingLevels: ['medium', 'high'], supportsImage: true }] }];
   fake.agentState.settings.agent = { provider: 'fixture', model: 'model', thinkingLevel: 'medium' };
 }
-test('模型范围验证、锁定与保存', async () => {
+test('模型范围验证、自动保存与锁定', async () => {
   const fake = new FakeWickBridge(); provider(fake); await mount(fake, 'model-usage');
-  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
-  fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '0' } });
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '31' } });
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('超时（分钟）'), { target: { value: '1' } });
+  await userEvent.click(screen.getByText('运行限制（高级）'));
+  fireEvent.change(screen.getByLabelText('单轮超时（分钟）'), { target: { value: '0' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('超时须为 1–30 分钟');
+  fireEvent.change(screen.getByLabelText('单轮超时（分钟）'), { target: { value: '31' } });
+  expect(screen.getByRole('alert')).toHaveTextContent('超时须为 1–30 分钟');
+  fireEvent.change(screen.getByLabelText('单轮超时（分钟）'), { target: { value: '1' } });
   fireEvent.change(screen.getByLabelText('最大轮次'), { target: { value: '41' } });
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('最大轮次须为 2–40');
   fireEvent.change(screen.getByLabelText('最大轮次'), { target: { value: '1' } });
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('最大轮次须为 2–40');
   fireEvent.change(screen.getByLabelText('最大轮次'), { target: { value: '40' } });
-  await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
+  fireEvent.blur(screen.getByLabelText('最大轮次'));
   await waitFor(() => expect(fake.recordCalls('selectModel')[0]?.[0]).toMatchObject({ version: 3, timeoutMinutes: 1, maxTurns: 40 }));
+  // 未修改值时失焦不重复写盘。
+  fireEvent.blur(screen.getByLabelText('最大轮次'));
+  expect(fake.recordCalls('selectModel')).toHaveLength(1);
   // 任务执行不再锁住全局模型配置，只有真正的配置/认证互斥才锁定。
   act(() => { fake.agentState.locked = true; fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
-  await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: '选择模型' })).toBeEnabled());
   act(() => {
     fake.agentState.configurationLocked = true;
     fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
   });
-  await waitFor(() => expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: '选择模型' })).toBeDisabled());
+  expect(screen.getByLabelText('单轮超时（分钟）')).toBeDisabled();
+  expect(screen.getByLabelText('最大轮次')).toBeDisabled();
   expect(screen.getByText(/无法修改模型设置/)).toBeInTheDocument();
+});
+
+test('模型配置先呈现当前模型，再进入供应商连接与添加流程', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  fake.agentState.catalog.push(
+    { id: 'other-1', name: '另一个供应商', configured: false, authTypes: ['api_key'], models: [] },
+  );
+  await mount(fake, 'model-usage');
+
+  const currentModel = screen.getByRole('heading', { name: '当前默认模型' });
+  const providers = screen.getByRole('heading', { name: '供应商连接' });
+  expect(currentModel.compareDocumentPosition(providers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByTestId('model-current-summary')).toHaveTextContent('测试供应商');
+  expect(screen.getByTestId('model-current-summary')).toHaveTextContent('测试模型');
+  expect(screen.queryByText('另一个供应商')).not.toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+  expect(screen.getByRole('dialog', { name: '模型选择' })).toBeInTheDocument();
+  expect(screen.getByText('思考强度')).toBeInTheDocument();
+  expect(screen.queryByText('思考力度')).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+
+  await userEvent.click(screen.getByRole('button', { name: '添加供应商' }));
+  expect(screen.getByRole('region', { name: '添加供应商' })).toBeInTheDocument();
+  expect(screen.getByText('另一个供应商')).toBeInTheDocument();
+});
+
+test('已保存模型从目录消失时明确显示不可用', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  fake.agentState.settings.agent.model = 'removed-model';
+  await mount(fake, 'model-usage');
+
+  expect(screen.getByTestId('model-selection-status')).toHaveTextContent('模型不可用');
+  expect(screen.getByTestId('model-current-summary')).toHaveTextContent('请选择模型');
 });
 test('从原任务进入模型设置时仅把当前选择应用到该任务', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   const taskId = crypto.randomUUID();
   useAppStore.setState({ activeNavigation: { view: 'settings', settingsSection: 'model-usage', taskId } });
   await mount(fake, 'model-usage', taskId);
-  await userEvent.click(screen.getByRole('button', { name: '保存模型设置' }));
+  await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '测试模型' }));
   await waitFor(() => expect(fake.recordCalls('selectTaskModel')[0]?.[0]).toMatchObject({
     taskId,
     provider: 'fixture',
@@ -77,10 +117,41 @@ test('S09-5：任务级模型设置回显目标任务模型并提供切回全局
     }],
   });
   await mount(fake, 'model-usage', task.id);
-  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('任务专用模型');
+  expect(screen.getByRole('button', { name: '选择模型' })).toHaveTextContent('任务专用模型');
   expect(screen.getByText(/仅作用于该任务/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: '改用全局默认' }));
-  expect(screen.getByRole('combobox', { name: '模型' })).toHaveTextContent('测试模型');
+  await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toEqual({
+    taskId: task.id,
+    ...fake.agentState.settings.agent,
+  }));
+  expect(screen.getByRole('button', { name: '选择模型' })).toHaveTextContent('测试模型');
+});
+
+test('任务级选完模型后切回全局设置调思考强度，不会把任务模型写进全局默认', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  fake.agentState.catalog[0]!.models.push({ id: 'other', name: '任务专用模型', thinkingLevels: ['low', 'medium', 'high'], supportsImage: false });
+  const task = fake.seedTask({ title: '不串写全局任务' });
+  uninstall = fake.installAsWindowGlobal();
+  render(<App />);
+  await screen.findByText('不串写全局任务');
+  act(() => {
+    fake.emitCompanionEvent({ kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id });
+  });
+  await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '任务专用模型' }));
+  await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({
+    taskId: task.id,
+    model: 'other',
+  }));
+
+  await userEvent.click(screen.getByTestId('nav-workbench'));
+  await userEvent.click(screen.getByTestId('nav-settings'));
+  expect(screen.getByRole('button', { name: '选择模型' })).toHaveTextContent('测试模型');
+  await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('button', { name: '高' }));
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({
+    agent: { provider: 'fixture', model: 'model', thinkingLevel: 'high' },
+  }));
 });
 
 test('App 在首次设置导航消费后仍保留原任务模型来源', async () => {
@@ -94,7 +165,8 @@ test('App 在首次设置导航消费后仍保留原任务模型来源', async (
       kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id,
     });
   });
-  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '测试模型' }));
   await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
 });
 
@@ -107,18 +179,21 @@ test('任务级模型设置目标不会泄漏到后续全局设置入口', async
   act(() => {
     fake.emitCompanionEvent({ kind: 'navigate', view: 'settings', settingsSection: 'model-usage', taskId: task.id });
   });
-  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '测试模型' }));
   await waitFor(() => expect(fake.recordCalls('selectTaskModel').at(-1)?.[0]).toMatchObject({ taskId: task.id }));
 
   await userEvent.click(screen.getByTestId('nav-workbench'));
   await userEvent.click(screen.getByTestId('nav-settings'));
-  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '测试模型' }));
   await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(1));
   expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
 
   await userEvent.click(screen.getByTestId('nav-workbench'));
   await userEvent.click(screen.getByTestId('nav-settings'));
-  await userEvent.click(await screen.findByRole('button', { name: '保存模型设置' }));
+  await userEvent.click(await screen.findByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('option', { name: '测试模型' }));
   await waitFor(() => expect(fake.recordCalls('selectModel')).toHaveLength(2));
   expect(fake.recordCalls('selectModel').at(-1)?.[0]).not.toHaveProperty('taskId');
   expect(fake.recordCalls('selectTaskModel')).toHaveLength(1);
@@ -129,6 +204,7 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
   fake.usage.byTask.push({ taskId: crypto.randomUUID(), title: '旧任务', available: false, totals: fake.usage.totals });
   await mount(fake, 'model-usage');
   expect(await screen.findByText('已删除')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '管理连接' }));
   await userEvent.click(screen.getByRole('button', { name: 'OAuth 连接' }));
   await userEvent.click(await screen.findByRole('button', { name: '打开授权页面' }));
   expect(fake.recordCalls('openProviderAuth')[0]).toEqual(['fixture']);
@@ -144,6 +220,7 @@ test('OAuth 链接、提示、回复和断开，以及已删除任务用量', as
 test('S09-2：认证步骤切换会清空明文回复，文本提示允许空提交', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: '管理连接' }));
   await userEvent.click(screen.getByRole('button', { name: 'OAuth 连接' }));
   act(() => {
     fake.agentState.auth = { state: 'running', message: '连接中', url: null, code: null, prompt: { type: 'secret', message: '输入密钥', options: [] } };
@@ -225,6 +302,10 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
   const fake = new FakeWickBridge(); const requestId = crypto.randomUUID(); fake.seedPendingPairing({ requestId, browserId: 'browser', browserName: '浏览器', code: '0123' });
   fake.browserTree.browsers = [{ browserId: 'browser', browserName: '浏览器', connectedAt: 1, tabs: [{ tabId: 7, windowId: 1, title: '现有网页', url: 'https://example.org', active: true, pinned: false, debuggerAttached: false }] }];
   await mount(fake, 'browser'); expect(screen.getByText('0123')).toBeInTheDocument();
+  const installDetails = screen.getByText('查看安装步骤').closest('details') as HTMLDetailsElement;
+  expect(installDetails.open).toBe(false);
+  await userEvent.click(screen.getByText('查看安装步骤'));
+  expect(installDetails.open).toBe(true);
   await userEvent.click(screen.getByRole('button', { name: '允许配对' }));
   await waitFor(() => expect(fake.recordCalls('respondBrowserPairing')[0]).toEqual([{ requestId, approved: true }]));
   await userEvent.click(screen.getByRole('button', { name: '打开扩展目录' }));
@@ -258,9 +339,10 @@ test('浏览器配对与撤销、扩展目录及打开网页，不显示令牌',
 });
 test('通用设置同步主题与减弱动态效果', async () => {
   const fake = new FakeWickBridge(); await mount(fake, 'general');
-  await userEvent.click(screen.getByRole('button', { name: '温润浅色' }));
+  await userEvent.click(screen.getByRole('button', { name: '跟随系统' }));
+  await userEvent.click(screen.getByRole('button', { name: '浅色' }));
   await userEvent.click(screen.getByLabelText('减弱动态效果'));
-  expect(fake.recordCalls('setAppPreferences')).toEqual([[{ theme: 'light' }], [{ reduceMotion: true }]]);
+  expect(fake.recordCalls('setAppPreferences')).toEqual([[{ theme: 'system' }], [{ theme: 'light' }], [{ reduceMotion: true }]]);
 });
 test('切换设置分组时内容区回到顶部，不继承上一组滚动位置', async () => {
   const fake = new FakeWickBridge(); provider(fake); await mount(fake, 'model-usage');
@@ -278,9 +360,9 @@ test('切换设置分组时内容区回到顶部，不继承上一组滚动位�
 test('配置锁、用量过滤和认证取消可见', async () => {
   const fake = new FakeWickBridge(); provider(fake); const task = fake.seedTask({ title: '筛选任务' });
   fake.agentState.configurationLocked = true; await mount(fake, 'model-usage');
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '选择模型' })).toBeDisabled();
   act(() => { fake.agentState.configurationLocked = false; fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' }); });
-  await waitFor(() => expect(screen.getByRole('button', { name: 'OAuth 连接' })).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole('button', { name: '管理连接' })).toBeEnabled());
   await userEvent.click(screen.getByLabelText('任务'));
   await userEvent.click(await screen.findByRole('option', { name: '筛选任务' }));
   fireEvent.change(screen.getByLabelText('起始日期'), { target: { value: '2026-01-02' } });
@@ -289,19 +371,22 @@ test('配置锁、用量过滤和认证取消可见', async () => {
   fireEvent.change(screen.getByLabelText('结束日期'), { target: { value: '2026-01-03' } });
   await userEvent.click(screen.getByRole('button', { name: '筛选' }));
   await waitFor(() => expect(fake.recordCalls('getUsage').at(-1)?.[0]).toMatchObject({ taskId: task.id, from: expect.any(String), to: expect.any(String) }));
+  await userEvent.click(screen.getByRole('button', { name: '管理连接' }));
   await userEvent.click(screen.getByRole('button', { name: 'OAuth 连接' }));
   await userEvent.click(await screen.findByRole('button', { name: '取消认证' }));
   expect(fake.recordCalls('cancelProviderAuth')).toHaveLength(1);
   await userEvent.click(await screen.findByRole('button', { name: '完成' }));
   expect(fake.recordCalls('dismissProviderAuth')).toHaveLength(1);
 });
-test('默认供应商优先显示已配置并限制六行', async () => {
+test('供应商连接区只显示已连接项，添加流程再显示未连接目录', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   for (let i = 0; i < 8; i++) fake.agentState.catalog.push({ id: `p-${i}`, name: `供应商 ${i}`, configured: i === 7, authTypes: [], models: [] });
   await mount(fake, 'model-usage');
   const rows = [...document.querySelectorAll('.provider-card strong')].map(item => item.textContent);
-  expect(rows).toEqual(['测试供应商', '供应商 7', '供应商 0', '供应商 1', '供应商 2', '供应商 3']);
-  expect(screen.getByRole('button', { name: '展开全部 9 个供应商' })).toBeInTheDocument();
+  expect(rows).toEqual(['测试供应商', '供应商 7']);
+  await userEvent.click(screen.getByRole('button', { name: '添加供应商' }));
+  expect(screen.getByRole('button', { name: '显示全部 7 个供应商' })).toBeInTheDocument();
+  expect(screen.getByText('供应商 0')).toBeInTheDocument();
 });
 
 test('已配置供应商超过六个时仍全部可见', async () => {
@@ -317,8 +402,9 @@ test('供应商目录默认折叠并按名称和 id 搜索', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   for (let i = 0; i < 8; i++) fake.agentState.catalog.push({ id: `provider-${i}`, name: `供应商 ${i}`, configured: false, authTypes: [], models: [] });
   await mount(fake, 'model-usage');
-  expect(screen.getByRole('button', { name: '展开全部 9 个供应商' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '添加供应商' })).toBeInTheDocument();
   expect(screen.queryByText('供应商 7')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '添加供应商' }));
   await userEvent.type(screen.getByLabelText('搜索供应商'), 'provider-7');
   expect(screen.getByText('供应商 7')).toBeInTheDocument();
   expect(screen.queryByText('供应商 0')).not.toBeInTheDocument();
@@ -335,20 +421,24 @@ test('本地文件设置页替换占位，命令技能与 MCP 展示真实控件
   await userEvent.click(screen.getByRole('button', { name: '命令、技能与 MCP' }));
   expect(screen.getByRole('heading', { name: '命令、技能与 MCP' })).toBeInTheDocument();
   expect(screen.queryByText('即将推出')).not.toBeInTheDocument();
-  for (const group of ['受控命令', '技能', 'MCP Server']) {
+  for (const group of ['命令权限', '技能', 'MCP Server']) {
     expect(screen.getByRole('heading', { name: group })).toBeInTheDocument();
   }
   // 命令总开关 + 内置 4 项技能启停开关。
   expect(screen.getAllByRole('checkbox')).toHaveLength(5);
   expect(screen.getByRole('checkbox', { name: '受控命令总开关' })).toBeChecked();
   expect(screen.getByText('Seatbelt 已启用')).toBeInTheDocument();
-  expect(screen.getByText(/Tier 1 · 只读免批/)).toBeInTheDocument();
+  const safetyDetails = screen.getByText('查看命令安全边界').closest('details') as HTMLDetailsElement;
+  expect(safetyDetails.open).toBe(false);
+  await userEvent.click(screen.getByText('查看命令安全边界'));
+  expect(safetyDetails.open).toBe(true);
+  expect(screen.getByText('安全读取')).toBeInTheDocument();
   for (const name of ['刷新技能', '打开技能目录', '添加外部目录']) {
     expect(screen.getByRole('button', { name })).toBeInTheDocument();
   }
   // Ticket 06 起 MCP 区块拥有真实控件；默认无配置时不渲染任何服务启停开关。
   expect(screen.getByText(/尚未配置 MCP Server/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '导入' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '导入配置' })).toBeInTheDocument();
   expect(screen.queryAllByRole('switch')).toHaveLength(0);
 });
 
@@ -367,25 +457,45 @@ test('设置导航九项全部为真实页面且不再渲染「即将推出」�
   }
 });
 
+test('每个设置页都有首屏说明，长页提供本页能力导航', async () => {
+  const fake = new FakeWickBridge();
+  await mount(fake, 'model-usage');
+  const labels = [
+    '模型与用量', '通用', '灵动岛与快捷键', '日常浏览器',
+    '看屏与桌面操控', '语音交互', '本地文件与授权', '开发工具', '命令、技能与 MCP',
+  ];
+  for (const label of labels) {
+    await userEvent.click(screen.getByRole('button', { name: label }));
+    expect(screen.getByTestId('settings-page-description')).toBeInTheDocument();
+  }
+  expect(screen.getByRole('navigation', { name: '命令、技能与 MCP 页面导航' })).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '命令权限' })).toHaveAttribute('href', '#settings-commands');
+  expect(screen.getByRole('link', { name: '技能' })).toHaveAttribute('href', '#settings-skills');
+  expect(screen.getByRole('link', { name: 'MCP Server' })).toHaveAttribute('href', '#settings-mcp');
+});
+
 test('后台目录刷新时不锁定模型设置表单', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   fake.agentState.configurationLocked = true;
   fake.agentState.backgroundRefresh = true;
   await mount(fake, 'model-usage');
   expect(await screen.findByText('正在后台更新模型目录…')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '选择模型' })).toBeEnabled();
 });
 
-test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持测试连接与目录打开', async () => {
+test('数字输入清零不触发 NaN，自动保存后跨标签保留且支持测试连接与目录打开', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
-  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
-  const timeoutInput = screen.getByLabelText('超时（分钟）');
+  await userEvent.click(screen.getByText('运行限制（高级）'));
+  const timeoutInput = screen.getByLabelText('单轮超时（分钟）');
   fireEvent.change(timeoutInput, { target: { value: '' } });
   expect(timeoutInput).toHaveValue('');
-  expect(screen.getByRole('button', { name: '保存模型设置' })).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('超时须为 1–30 分钟');
   fireEvent.change(timeoutInput, { target: { value: '12' } });
   expect(screen.getByText('有未保存更改')).toBeInTheDocument();
+  fireEvent.blur(timeoutInput);
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ timeoutMinutes: 12 }));
+  expect(screen.queryByText('有未保存更改')).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', { name: '测试连接' }));
   expect(await screen.findByText(/连接正常/)).toBeInTheDocument();
@@ -396,9 +506,9 @@ test('数字输入清零不触发 NaN，未保存更改跨标签保留且支持�
   expect(fake.recordCalls('revealAppDirectory')).toEqual([[{ kind: 'data' }], [{ kind: 'logs' }]]);
 
   await userEvent.click(screen.getByRole('button', { name: '模型与用量' }));
-  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
-  expect(screen.getByLabelText('超时（分钟）')).toHaveValue('12');
-  expect(screen.getByText('有未保存更改')).toBeInTheDocument();
+  await userEvent.click(screen.getByText('运行限制（高级）'));
+  expect(screen.getByLabelText('单轮超时（分钟）')).toHaveValue('12');
+  expect(screen.queryByText('有未保存更改')).not.toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', { name: '近 7 天' }));
   await waitFor(() => expect(fake.recordCalls('getUsage').at(-1)?.[0]).toMatchObject({ timeZone: expect.any(String), from: expect.any(String), to: expect.any(String) }));
@@ -434,15 +544,90 @@ test('桥接运行中不显示重新启动按钮', async () => {
   expect(screen.queryByRole('button', { name: '重新启动桥接' })).not.toBeInTheDocument();
 });
 
+test('修改有效运行限制后立刻点击断开连接不会吞掉点击，连续编辑两个字段也不丢保存', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  let resolveFirst!: () => void;
+  const origSelect = fake.selectModel.bind(fake);
+  let calls = 0;
+  fake.selectModel = (settings => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise<typeof fake.agentState>(resolve => {
+        resolveFirst = () => { void origSelect(settings).then(resolve); };
+      });
+    }
+    return origSelect(settings);
+  }) as typeof fake.selectModel;
+
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByText('运行限制（高级）'));
+  const timeout = screen.getByLabelText('单轮超时（分钟）');
+  const turns = screen.getByLabelText('最大轮次');
+  await userEvent.clear(timeout);
+  await userEvent.type(timeout, '12');
+  // 点击第二个输入框会触发第一个输入框 onBlur（save #1 进入 in-flight）。
+  await userEvent.clear(turns);
+  await userEvent.type(turns, '28');
+  fireEvent.blur(turns);
+  resolveFirst();
+  await waitFor(() => expect(fake.recordCalls('selectModel').at(-1)?.[0]).toMatchObject({ timeoutMinutes: 12, maxTurns: 28 }));
+
+  await userEvent.clear(turns);
+  await userEvent.type(turns, '30');
+  await userEvent.click(screen.getByRole('button', { name: '断开连接' }));
+  await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
+});
+
+test('非法运行限制跨设置分组切换后仍保持展开，并可放弃未保存修改', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByText('运行限制（高级）'));
+  fireEvent.change(screen.getByLabelText('单轮超时（分钟）'), { target: { value: '0' } });
+  await userEvent.click(screen.getByRole('button', { name: '通用' }));
+  await userEvent.click(screen.getByRole('button', { name: '模型与用量' }));
+  expect(screen.getByLabelText('单轮超时（分钟）')).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: '恢复已保存值' }));
+  expect(screen.getByLabelText('单轮超时（分钟）')).toHaveValue(String(fake.agentState.settings.timeoutMinutes));
+});
+
+test('搜索未连接供应商不影响已连接列表，收起添加流程会清空搜索词；无供应商时前往配置可直接展开添加区', async () => {
+  const fake = new FakeWickBridge(); provider(fake);
+  fake.agentState.catalog.push(
+    { id: 'deepseek', name: 'DeepSeek', configured: false, authTypes: ['api_key'], models: [] },
+  );
+  await mount(fake, 'model-usage');
+  await userEvent.click(screen.getByRole('button', { name: '添加供应商' }));
+  await userEvent.type(screen.getByLabelText('搜索供应商'), 'deepseek');
+  // 已连接供应商不应被搜索过滤隐藏。
+  expect(screen.getByText('测试供应商')).toBeInTheDocument();
+  expect(screen.getByText('DeepSeek')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '收起添加流程' }));
+  expect(screen.getByText('测试供应商')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '添加供应商' }));
+  expect(screen.getByLabelText('搜索供应商')).toHaveValue('');
+
+  // 未连接任何供应商时，在模型浮层点「前往配置供应商」直接展开本页添加区而非空转。
+  act(() => {
+    fake.agentState.catalog[0]!.configured = false;
+    fake.agentState.settings.agent = { provider: '', model: '', thinkingLevel: 'medium' };
+    fake.emitCompanionEvent({ kind: 'sync', scope: 'agent' });
+  });
+  await userEvent.click(screen.getByRole('button', { name: '收起添加流程' }));
+  await userEvent.click(screen.getByRole('button', { name: '选择模型' }));
+  await userEvent.click(screen.getByRole('button', { name: '前往配置供应商' }));
+  expect(screen.getByRole('region', { name: '添加供应商' })).toBeInTheDocument();
+  expect(fake.recordCalls('openMainWindow')).toHaveLength(0);
+});
+
 test('S09-5：断开供应商后即使草稿已改动也回到已保存快照', async () => {
   const fake = new FakeWickBridge(); provider(fake);
   await mount(fake, 'model-usage');
-  await userEvent.click(screen.getByRole('button', { name: /高级参数/ }));
+  await userEvent.click(screen.getByText('运行限制（高级）'));
   const savedMaxTurns = String(fake.agentState.settings.maxTurns);
   const turns = screen.getByLabelText('最大轮次') as HTMLInputElement;
   await userEvent.clear(turns);
-  await userEvent.type(turns, '30');
-  expect(turns).toHaveValue('30');
+  await userEvent.type(turns, '1');
+  expect(turns).toHaveValue('1');
   await userEvent.click(screen.getByRole('button', { name: '断开连接' }));
   await waitFor(() => expect(fake.recordCalls('disconnectProvider')[0]).toEqual(['fixture']));
   // 目录里的默认模型可能随断开一起消失，草稿必须退回已保存值而不是继续悬空。
@@ -490,4 +675,26 @@ test('D1：后台 Task 处于 waiting 占用供应商时禁用断开连接', asy
   });
   await mount(fakeWaiting, 'model-usage');
   expect(await screen.findByRole('button', { name: '断开连接' })).toBeDisabled();
+});
+
+test('语音设置权限状态展示辅助功能（含 Custom 修饰键与顶部刷新联动）', async () => {
+  const fake = new FakeWickBridge();
+  fake.desktopPermissions = { accessibility: 'denied', screenRecording: 'granted' };
+  fake.voiceState.settings = {
+    ...fake.voiceState.settings,
+    voiceHotkey: 'Custom',
+    recordedVoiceHotkey: { accelerator: 'Control', label: '左 Control', keyCode: 59, modifier: 'control' },
+  };
+  await mount(fake, 'voice');
+
+  expect(await screen.findByText('辅助功能')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: '开启辅助功能' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '开启辅助功能' }));
+  expect(fake.recordCalls('openAccessibilitySettings')).toHaveLength(1);
+
+  const callsBeforeRefresh = fake.recordCalls('getDesktopPermissions').length;
+  fake.desktopPermissions = { accessibility: 'granted', screenRecording: 'granted' };
+  await userEvent.click(screen.getByRole('button', { name: '刷新状态' }));
+  await waitFor(() => expect(fake.recordCalls('getDesktopPermissions').length).toBeGreaterThan(callsBeforeRefresh));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '开启辅助功能' })).not.toBeInTheDocument());
 });

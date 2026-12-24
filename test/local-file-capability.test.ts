@@ -228,6 +228,43 @@ test('LocalFileCapability 暂存只读 Context：超过 20 项 400，硬禁与�
   }
 });
 
+test('选择图片只保留图片暂存，链接、处理失败和途中替换的文件不留下只读引用', async () => {
+  const f = await localFixture();
+  try {
+    const paths = ['a.png', 'b.JPG', 'c.jpeg', 'd.gif', 'e.webp', 'fail.png', 'linked.png', 'changed.png']
+      .map(name => join(f.workspace, name));
+    for (const path of paths) await writeFile(path, 'fixture');
+    const linked = paths[6]!;
+    const changed = paths[7]!;
+    await rm(linked);
+    const targetPath = join(f.workspace, 'target.png');
+    await writeFile(targetPath, 'not selected');
+    await symlink(targetPath, linked);
+    const canonicalize = f.guard.canonicalizeTarget.bind(f.guard);
+    f.guard.canonicalizeTarget = async raw => {
+      const target = await canonicalize(raw);
+      if (raw === changed) {
+        await rm(changed);
+        await symlink(paths[0]!, changed);
+      }
+      return target;
+    };
+    const received: string[] = [];
+    const result = await f.capability.pick({ scope: 'workbench', mode: 'file' }, async () => paths, async (label, bytes) => {
+      received.push(label);
+      if (label === 'fail.png') throw new UserError('图片暂存失败。');
+      return { id: crypto.randomUUID(), label, source: 'picker', mimeType: 'image/png',
+        byteLength: bytes.length, previewDataUrl: 'data:image/png;base64,AA==' };
+    });
+    assert.deepEqual(received, ['a.png', 'b.JPG', 'c.jpeg', 'd.gif', 'e.webp', 'fail.png']);
+    assert.equal(result.images?.length, 5);
+    assert.deepEqual(result.rejected.map(item => item.path), paths.slice(5));
+    assert.deepEqual(f.capability.listStaged(), []);
+  } finally {
+    await f.close();
+  }
+});
+
 test('Home 只能只读读取本轮显式附带 Context，越界读取与任何写入都返回 403', async () => {
   const f = await localFixture();
   try {

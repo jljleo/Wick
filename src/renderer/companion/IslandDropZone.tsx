@@ -1,26 +1,34 @@
 import { useState, type JSX } from 'react';
-import { imageFilesFromDataTransfer, isImageFile } from '../components/ImageContextBar.tsx';
+import { splitTransfer } from '../hooks/use-image-paste-drop.ts';
 import { useAppStore } from '../store/app-store.ts';
+import { islandScope } from './use-island-drafts.ts';
 
 export interface IslandDropZoneProps {
+  destination: string;
   onDropNotice: (notice: string | null) => void;
   onOpenDrawer: () => void;
 }
 
-export function IslandDropZone({ onDropNotice, onOpenDrawer }: IslandDropZoneProps): JSX.Element {
-  const stageImageFiles = useAppStore(state => state.stageImageFiles);
-  const stageFileContextFiles = useAppStore(state => state.stageFileContextFiles);
+export function IslandDropZone({ destination, onDropNotice, onOpenDrawer }: IslandDropZoneProps): JSX.Element {
+  const stage = useAppStore(state => state.stageTransfer);
   const [busy, setBusy] = useState(false);
 
   const drop = async (dataTransfer: DataTransfer) => {
     if (busy) return;
+    if (destination.startsWith('codex:')) {
+      onDropNotice('Codex 追问只支持文字，附件没有发送。');
+      onOpenDrawer();
+      return;
+    }
     setBusy(true);
     try {
-      const files = await imageFilesFromDataTransfer(dataTransfer);
-      const images = files.filter(isImageFile);
-      const others = files.filter(file => !isImageFile(file));
-      if (images.length) await stageImageFiles('companion', images, 'drop');
-      const stagedFiles = others.length ? await stageFileContextFiles('companion', others) : false;
+      const batch = await stage(islandScope(destination), 'drop', splitTransfer(dataTransfer));
+      if (!batch) {
+        onDropNotice(null);
+        onOpenDrawer();
+        return;
+      }
+      const { images, others, stagedFiles } = batch;
       if (others.length) {
         // 只列前 3 个，但被省略时总数必须报全部文件。
         const names = others.slice(0, 3).map(file => file.name).join('、')

@@ -17,7 +17,7 @@ export function Progress({ value, max = 1, ariaLabel = '进度', active = false,
       ? 'bg-[var(--status-red)]'
       : tone === 'muted'
         ? 'bg-[var(--text-muted)]/45'
-        : 'bg-[var(--accent-solid)]';
+        : 'bg-[var(--accent-text)]';
 
   return (
     <div

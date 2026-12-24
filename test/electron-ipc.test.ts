@@ -3,14 +3,16 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink, truncate } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { applyHelperStatusToVoice, createHostApp } from '../src/electron/host-app.ts';
 import type { VoiceStateSnapshot } from '../src/voice/voice-contract.ts';
 import type { HostAgentRuntime, HostMenu, HostOs, HostTray, HostWindow } from '../src/electron/host-app.ts';
-import type { AgentOpen } from '../src/core/agent-contract.ts';
+import type { CompanionWindowState } from '../src/electron/window-topology.ts';
+import { MAX_IMAGE_BYTES, type AgentOpen } from '../src/core/agent-contract.ts';
+import type { PickLocalFilesResult, StagedFileContextResult } from '../src/local/local-contract.ts';
 import type { TurnInput } from './agent-fixture.ts';
 import { TASK_AGENT_TOOL_IDS } from '../src/storage/workspace-contract.ts';
 import type { TaskDetail, TaskSummary, UsageSummary, WorkspaceSnapshot } from '../src/storage/workspace-contract.ts';
@@ -67,6 +69,8 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   const app = new EventEmitter();
   const harness = {
     app,
+    pickedPaths: [] as string[],
+    modelImages: [] as TurnInput['images'][],
     handlers,
     windows: [] as MockWindow[],
     errors: [] as string[],
@@ -142,7 +146,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
         throw new Error('main load failed');
       }
       this.webContents.mainFrame.url = url;
-      if (harness.windows.length === 2) harness.ready = true;
+      if (harness.windows.length === 1) harness.ready = true;
       if (harness.windows.length > 2 && harness.loadMainGate) await harness.loadMainGate;
     }
     getBounds() { return { ...this.bounds }; }
@@ -320,6 +324,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
           onExit(null);
         },
         run: async (request: TurnInput) => {
+          harness.modelImages.push(request.images);
           request.onEvent({ kind: 'status', text: 'isolated transport', exitCode: null });
           const usage = {
             entryId: `sdk-entry-${input.agentId}`, timestamp: '2026-11-02T00:00:00.000Z',
@@ -371,6 +376,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
   const hostOs: HostOs = {
     platform: process.platform,
     ...hostOsPrimitives,
+    showOpenDialog: async () => harness.pickedPaths,
     app: electron.app as unknown as HostOs['app'],
     protocol: electron.protocol as unknown as HostOs['protocol'],
     createWindow: options => new MockWindow(options) as unknown as HostWindow,
@@ -417,20 +423,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(harness.paths.userData, undefined);
     const window = harness.windows[0];
     assert.ok(window);
-    const mainWindow = harness.windows[1]; assert.ok(mainWindow);
-    assert.equal(harness.windows.length, 2);
+    assert.equal(harness.windows.length, 1, '启动应用只应拉起灵动岛，不得弹出工作台');
     assert.equal(window.webContents.mainFrame.url, 'wick://app/index.html?window=companion');
-    assert.equal(mainWindow.webContents.mainFrame.url, 'wick://app/index.html?window=main');
     assert.equal(window.options.transparent, true);
     assert.equal(window.options.frame, false);
     assert.equal(window.options.hasShadow, false);
     assert.equal(window.options.resizable, false);
     if (process.platform === 'darwin') assert.equal(window.options.type, 'panel');
-    assert.equal(mainWindow.options.width, 1220);
-    assert.equal(mainWindow.options.height, 780);
-    assert.equal(mainWindow.options.minWidth, 960);
-    assert.equal(mainWindow.options.minHeight, 640);
-    assert.deepEqual(window.options.webPreferences, mainWindow.options.webPreferences);
     const preferences = window.options.webPreferences as { additionalArguments: string[]; nodeIntegration: boolean; contextIsolation: boolean; sandbox: boolean; webSecurity: boolean };
     assert.match(preferences.additionalArguments[0] ?? '', /^--wick-csp-nonce=.+/);
     assert.equal(preferences.nodeIntegration, false);
@@ -440,12 +439,37 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.inactiveCount, 1);
     assert.equal(window.showCount, 0);
     assert.equal(window.focusCount, 0);
-    assert.equal(mainWindow.isVisible(), true);
-    // S05-11：冷启动不得抢焦点，只能用 showInactive 显示工作台。
-    assert.equal(mainWindow.showCount, 0);
-    assert.equal(mainWindow.inactiveCount, 1);
-    assert.equal(mainWindow.focusCount, 0);
     assert.deepEqual(harness.refreshes, [{ force: false }], '窗口打开后应后台执行常规自动检查');
+    // Dock 激活与二次启动只唤出灵动岛，不得打开工作台。
+    harness.app.emit('activate');
+    harness.app.emit('second-instance');
+    assert.equal(harness.windows.length, 1, 'Dock 激活与二次启动不得创建工作台');
+    assert.equal(window.showCount, 2);
+    assert.equal(window.focusCount, 2);
+    window.showCount = 0;
+    window.focusCount = 0;
+    const trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
+    const call = async (channel: string, input?: unknown, event: unknown = trusted) => {
+      const handler = handlers.get(channel);
+      assert.ok(handler, channel);
+      return handler(event, input);
+    };
+    const collapseAfterActivate = await call('window:companion-surface', { action: 'collapse' });
+    assert.equal(collapseAfterActivate.ok, true);
+    // 工作台只能由灵动岛按需打开。
+    const openedMain = await call('window:main-open', { view: 'workbench' });
+    assert.equal(openedMain.ok, true);
+    await until(() => harness.windows.length === 2);
+    const mainWindow = harness.windows[1]; assert.ok(mainWindow);
+    assert.equal(mainWindow.webContents.mainFrame.url, 'wick://app/index.html?window=main');
+    assert.equal(mainWindow.options.width, 1220);
+    assert.equal(mainWindow.options.height, 780);
+    assert.equal(mainWindow.options.minWidth, 960);
+    assert.equal(mainWindow.options.minHeight, 640);
+    assert.deepEqual(window.options.webPreferences, mainWindow.options.webPreferences);
+    assert.equal(mainWindow.isVisible(), true);
+    assert.equal(mainWindow.showCount, 1);
+    assert.equal(mainWindow.focusCount, 1);
     const beforeAsyncAgent = harness.pushed.length;
     harness.agentChanged?.();
     for (const target of [window, mainWindow]) assert.ok(harness.pushed.slice(beforeAsyncAgent).some(item => item.window === target && JSON.stringify(item.payload) === JSON.stringify({ kind: 'sync', scope: 'agent' })));
@@ -456,13 +480,6 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     for (const obsolete of ['projects:list', 'project:add', 'definitions:save', 'tasks:join']) {
       assert.equal(handlers.has(obsolete), false, obsolete);
     }
-
-    const trusted = { sender: window.webContents, senderFrame: window.webContents.mainFrame };
-    const call = async (channel: string, input?: unknown, event: unknown = trusted) => {
-      const handler = handlers.get(channel);
-      assert.ok(handler, channel);
-      return handler(event, input);
-    };
     const value = async (channel: string, input?: unknown) => {
       const result = await call(channel, input);
       assert.ok(result.ok, JSON.stringify(result));
@@ -616,6 +633,55 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     await settled(screenTask.id);
     assert.equal((await detail(screenTask.id)).events
       .some(event => event.screenAttachments?.some(item => item.label === '非视觉模型保留图片.png')), true);
+
+    const picker = { scope: 'task', taskId: screenTask.id, mode: 'file' };
+    const pick = () => value('local:pick-files', picker) as Promise<PickLocalFilesResult>;
+    assert.deepEqual(await pick(), { items: [], rejected: [] });
+    await rejected('local:pick-files', { ...picker, paths: [imageFile] }, 'INVALID_INPUT');
+    const inline = { label: 'test.png', dataBase64: onePixelPng.toString('base64') };
+    await rejected('screen:stage-image', { ...inline, source: 'picker' }, 'INVALID_INPUT');
+    await rejected('screen:stage-image', { ...inline, source: 'paste', path: imageFile }, 'INVALID_INPUT');
+    const direct = await value('local:stage-file-context', {
+      scope: 'task', taskId: screenTask.id, paths: [imageFile],
+    }) as StagedFileContextResult;
+    assert.equal(direct.items[0]?.label, 'drop-image.png');
+    await value('local:discard-file-context', { id: direct.items[0]!.id });
+    const note = join(root, 'readme.txt');
+    const invalid = join(root, 'invalid.JPEG');
+    const blocked = join(root, '.env.png');
+    const big = join(root, 'large.webp');
+    const folder = join(root, 'folder.gif');
+    await writeFile(note, 'notes');
+    await writeFile(invalid, 'not an image');
+    await writeFile(blocked, onePixelPng);
+    await writeFile(big, onePixelPng);
+    await truncate(big, MAX_IMAGE_BYTES + 1);
+    await mkdir(folder);
+    harness.pickedPaths = Array(21).fill(imageFile);
+    await rejected('local:pick-files', picker);
+    const turns = harness.modelImages.length;
+    harness.pickedPaths = [note, imageFile, imageFile, invalid, blocked, big, folder];
+    const picked = await pick();
+    assert.deepEqual(picked.items.map(item => item.label), ['readme.txt', 'folder.gif']);
+    assert.equal(picked.items[1]?.kind, 'directory');
+    assert.equal(picked.rejected.length, 4);
+    for (const [path, reason] of [[imageFile, /已经附带/], [invalid, /图片内容/], [blocked, /凭据/], [big, /32 MiB/]] as const) {
+      assert.match(picked.rejected.find(item => item.path === path)?.reason ?? '', reason);
+    }
+    assert.equal(picked.images?.length, 1);
+    const image = picked.images[0]!;
+    assert.equal(image.source, 'picker');
+    assert.match(image.previewDataUrl, /^data:image\//);
+    assert.equal(harness.modelImages.length, turns);
+    const pickedRun = await value('tasks:send', {
+      taskId: screenTask.id, text: '看图', requestId: randomUUID(),
+      stagedImageIds: [image.id], stagedFileContextIds: picked.items.map(item => item.id),
+    }) as { runId: string };
+    await settled(screenTask.id);
+    assert.deepEqual(harness.modelImages[turns], [{ data: inline.dataBase64, mimeType: 'image/png' }]);
+    assert.ok((await detail(screenTask.id)).events.some(event => event.runId === pickedRun.runId
+      && event.screenAttachments?.some(item => item.source === 'picker' && item.ephemeral && item.path === null)));
+    harness.pickedPaths = [];
     await value('tasks:delete', { taskId: screenTask.id });
 
     const beforeCreate = harness.pushed.length;
@@ -1137,9 +1203,9 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.visible, true);
     assert.equal(initialCompanion.hotkey, 'Alt+Space');
     assert.equal(initialCompanion.hotkeyConflict, false);
-    assert.deepEqual(initialCompanion.bounds, { x: 360, y: 0, width: 720, height: 560 });
+    assert.deepEqual(initialCompanion.bounds, { x: 240, y: 25, width: 960, height: 800 });
     assert.deepEqual(initialCompanion.displayGeometry, {
-      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 720, canvasHeight: 560,
+      form: 'pill', displayId: 1, notchWidth: 0, notchHeight: 0, safeAreaTop: 0, canvasWidth: 960, canvasHeight: 800,
     });
     assert.deepEqual(window.bounds, initialCompanion.bounds);
     assert.equal(window.boundsWrites, 1);
@@ -1148,6 +1214,10 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.alwaysOnTop, true);
     assert.ok(window.alwaysOnTopLevels.includes('status'), '伴侣窗必须以 status 层级悬浮');
     assert.equal(window.options.hiddenInMissionControl, true);
+    assert.equal(window.options.title, '', '伴侣浮层窗标题应置空，避免在 macOS Dock 窗口列表中与工作台重复');
+    const titleEvent = { prevented: false, preventDefault() { this.prevented = true; } };
+    window.emit('page-title-updated', titleEvent);
+    assert.equal(titleEvent.prevented, true, '伴侣浮层窗应拦截 page-title-updated 避免被 index.html 标题覆盖');
     assert.equal(window.focusCount, 0);
 
     const boundsWritesBeforeSurfaces = window.boundsWrites;
@@ -1277,7 +1347,7 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(harness.trays[0]?.tooltip, 'Wick 桌面助手');
     const tray = harness.trays[0]; assert.ok(tray);
     assert.deepEqual(tray.menu.map(item => item.label ?? item.type),
-      ['唤出灵动岛', '打开工作台', '专注/投屏隐身', '偏好设置', 'separator', '退出 Wick']);
+      ['唤出灵动岛', '回应方式', '专注/投屏隐身', 'separator', '退出 Wick']);
     const stealth = await value('window:companion-stealth', { stealth: true }) as typeof initialCompanion;
     assert.equal(stealth.stealth, true);
     assert.equal(stealth.surface, 'stealth');
@@ -1333,14 +1403,13 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     assert.equal(window.destroyed, false);
     const focusBeforeMain = window.focusCount;
     await value('window:main-open', { view: 'settings', settingsSection: 'browser' });
-    // 冷启动走 showInactive，所以这里计数从 1 开始（S05-11）。
-    assert.equal(mainWindow.showCount, 1);
-    assert.equal(mainWindow.focusCount, 1);
+    assert.equal(mainWindow.showCount, 2);
+    assert.equal(mainWindow.focusCount, 2);
     assert.equal(window.focusCount, focusBeforeMain);
     assert.ok(harness.pushed.some(item => JSON.stringify(item.payload) === JSON.stringify({ kind: 'navigate', view: 'settings', settingsSection: 'browser' })));
     harness.app.emit('activate');
-    assert.equal(mainWindow.showCount, 2);
-    assert.equal(window.focusCount, focusBeforeMain);
+    assert.equal(mainWindow.showCount, 2, 'Dock 激活不得重新拉起工作台');
+    assert.equal(window.focusCount, focusBeforeMain + 1);
     await value('window:companion-surface', { action: 'open_drawer', tab: 'chat' });
     mainWindow.emit('focus');
     const coexisting = await value('window:companion-state') as typeof initialCompanion;
@@ -1380,10 +1449,6 @@ test('production Browser Agent IPC：无项目任务主链、任务管理和安�
     const summonedFromTray = await value('window:companion-state') as typeof initialCompanion;
     assert.equal(summonedFromTray.drawerOpen, true);
     assert.equal(summonedFromTray.surface, 'input');
-    tray.menu.find(item => item.label === '打开工作台')?.click?.();
-    assert.equal((harness.pushed.at(-1)?.payload as { view: string }).view, 'workbench');
-    tray.menu.find(item => item.label === '偏好设置')?.click?.();
-    assert.equal((harness.pushed.at(-1)?.payload as { view: string }).view, 'settings');
     const savedWindowState = JSON.parse(await readFile(join(profile, 'data', 'window-state.json'), 'utf8'));
     assert.equal(savedWindowState.version, 3);
     assert.equal(savedWindowState.hotkey, 'Alt+Shift+Space');
@@ -1547,7 +1612,7 @@ test('Electron 主进程在桥接端口被占用时上浮状态但不阻断应�
       send() {},
     });
     constructor() { super(); harness.windows.push(this); }
-    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 2) harness.ready = true; }
+    async loadURL(url: string) { this.webContents.mainFrame.url = url; if (harness.windows.length === 1) harness.ready = true; }
     getBounds() { return { ...this.bounds }; }
     setBounds(next: { x: number; y: number; width: number; height: number }) { this.bounds = { ...next }; }
     setVisibleOnAllWorkspaces() {}
@@ -2227,6 +2292,8 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
     emitVoiceHotkey(action: string): void;
   } | null = null;
   let helperHotkeyReceived = false;
+  const inserts: unknown[] = [];
+  let dictationAccess = '';
 
   const createMockHelper = () => {
     const emitter = new EventEmitter();
@@ -2264,6 +2331,11 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
         } else if (req.cmd === 'set_voice_hotkey') {
           helperHotkeyReceived = true;
           send({ v: 1, kind: 'response', id: req.id, ok: true, data: { key: 'right_option', holdMs: 300 } });
+        } else if (dictationAccess && req.cmd === 'get_desktop_permissions') {
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { accessibility: dictationAccess, screenRecording: 'granted' } });
+        } else if (req.cmd === 'finish_dictation') {
+          inserts.push(req);
+          send({ v: 1, kind: 'response', id: req.id, ok: true, data: { inserted: false } });
         } else if (req.cmd === 'get_speech_permissions') {
           send({ v: 1, kind: 'response', id: req.id, ok: true, data: { microphone: 'granted', speechRecognition } });
         } else if (req.cmd === 'set_outside_click_guard') {
@@ -2411,17 +2483,31 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
 
   try {
     await hostApp.start();
-    await until(() => helperHotkeyReceived && windows.length === 2);
+    await until(() => helperHotkeyReceived && windows.length === 1);
     const companion = windows[0]!;
-    const main = windows[1]!;
     const trusted = { sender: companion.webContents, senderFrame: companion.webContents.mainFrame };
     const callValue = async (channel: string, input?: unknown) => {
       const result = await handlers.get(channel)!(trusted, input);
       assert.ok(result.ok, JSON.stringify(result));
       return result.value;
     };
+    await callValue('window:main-open', { view: 'workbench' });
+    await until(() => windows.length === 2);
+    const main = windows[1]!;
 
-    // 短按只触发预热时，语音服务没有新的 phase 事件，宿主也必须自动收回待命框。
+    // 短按只触发预热时，收到 cancel 立刻收回；没收到 cancel 时超时自动收回。
+    helperChild!.emitVoiceHotkey('ptt_prepare');
+    await until(async () => (await callValue('window:companion-state') as { surface: string }).surface === 'voice_listening');
+    helperChild!.emitVoiceHotkey('cancel');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
+
+    // 抽屉已打开时，仅按下修饰键（ptt_prepare，例如 ⌥← 删词）不得强关抽屉。
+    await callValue('window:companion-surface', { action: 'open_drawer', tab: 'chat', focus: true });
+    assert.equal((await callValue('window:companion-state') as { drawerOpen: boolean }).drawerOpen, true);
+    helperChild!.emitVoiceHotkey('ptt_prepare');
+    assert.equal((await callValue('window:companion-state') as { drawerOpen: boolean; surface: string }).drawerOpen, true, 'ptt_prepare 不得在抽屉输入时强关抽屉');
+    await callValue('window:companion-surface', { action: 'collapse' });
+
     helperChild!.emitVoiceHotkey('ptt_prepare');
     await until(async () => (await callValue('window:companion-state') as { surface: string }).surface === 'voice_listening');
     await new Promise(resolve => setTimeout(resolve, 760));
@@ -2433,7 +2519,7 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
     assert.equal(err1.error?.code, 'native_speech_requires_packaged_app');
     assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
     await until(() => guardCalls.some(item => item.active === true));
-    assert.deepEqual(guardCalls.at(-1), { active: true, excludeRect: { x: 486, y: 0, width: 468, height: 58 } });
+    assert.deepEqual(guardCalls.at(-1), { active: true, excludeRect: { x: 486, y: testDisplay.workArea.y, width: 468, height: 58 } });
     assert.equal(shortcuts.has('Escape'), true, '错误横幅期间必须注册全局 Escape 以便立即收回');
     shortcuts.get('Escape')?.();
     await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
@@ -2476,16 +2562,129 @@ test('HostApp 为语音活动布防外部点击哨兵并在点击屏幕、失焦
     await callValue('voice:cancel-capture');
     await until(() => guardCalls.at(-1)?.active === false);
 
-    // 6. 正常 listening 期间同样布防哨兵，点击外部立即取消录音并恢复 idle。
+    // 6. 灵动岛正常 listening 期间布防哨兵，点击外部立即取消录音；但 transcribing 期间点击外部不得丢弃转写。
     speechRecognition = 'granted';
     const guardCountBeforeListening = guardCalls.length;
     const listening = await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
     assert.equal(listening.phase, 'listening');
     await until(() => guardCalls.length > guardCountBeforeListening && guardCalls.at(-1)?.active === true);
+    const centerX = testDisplay.bounds.width / 2;
+    for (const [width, guardWidth] of [[184, 504], [240, 560]] as const) {
+      helperChild!.stdout.write(JSON.stringify({
+        v: 1, kind: 'event', event: 'displays_changed',
+        displays: [{
+          displayId: testDisplay.id, bounds: testDisplay.bounds, safeAreaTop: 32, hasNotch: true,
+          notchRect: { x: centerX - width / 2, y: 0, width, height: 32 }, auxiliaryTopLeft: null, auxiliaryTopRight: null,
+        }],
+      }) + '\n');
+      await until(async () => (await callValue('window:companion-state') as CompanionWindowState).displayGeometry.notchWidth === width);
+      assert.deepEqual(guardCalls.at(-1), { active: true, excludeRect: { x: centerX - guardWidth / 2, y: 0, width: guardWidth, height: 82 } },
+        '原生刘海信息变更后，外部点击保护区应立刻覆盖正在录音的灵动岛两翼');
+    }
     helperChild!.emitOutsideClick(120, 480);
     await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'idle');
     assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle');
     await until(() => guardCalls.at(-1)?.active === false);
+
+    // 7. 工作台发起的录音不布防 outsideClickGuard，点击外部或工作台聚焦不得取消录音。
+    const mainTrusted = { sender: main.webContents, senderFrame: main.webContents.mainFrame };
+    const callFromMain = async (channel: string, input?: unknown) => {
+      const result = await handlers.get(channel)!(mainTrusted, input);
+      assert.ok(result.ok, JSON.stringify(result));
+      return result.value;
+    };
+    const guardCountBeforeWorkbench = guardCalls.length;
+    const wbListening = await callFromMain('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
+    assert.equal(wbListening.phase, 'listening');
+    assert.equal(guardCalls.slice(guardCountBeforeWorkbench).some(item => item.active), false, '工作台录音不得挂灵动岛外部点击守卫');
+    main.emitter.emit('focus');
+    helperChild!.emitOutsideClick(120, 480);
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'listening', '工作台录音不得被外部点击或主窗聚焦取消');
+    await callFromMain('voice:cancel-capture');
+
+    // 8. 灵动岛进入 transcribing 后卸载哨兵，点击其他窗口不得取消正在进行的转写。
+    await callValue('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    await until(() => guardCalls.at(-1)?.active === true);
+    const transcribing = await callValue('voice:stop-capture') as VoiceStateSnapshot;
+    assert.equal(transcribing.phase, 'transcribing');
+    await until(() => guardCalls.at(-1)?.active === false);
+    helperChild!.emitOutsideClick(120, 480);
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'transcribing', '转写中点击外部不得丢弃转写');
+    await callValue('voice:cancel-capture');
+
+    // 9. 游离的 ptt_prepare / cancel 不得打断 push_to_talk 转写或收起转写中的灵动岛。
+    helperChild!.emitVoiceHotkey('ptt_start');
+    await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'listening');
+    helperChild!.emitVoiceHotkey('ptt_end');
+    await until(async () => (await callValue('voice:get-state') as VoiceStateSnapshot).phase === 'transcribing');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
+    helperChild!.emitVoiceHotkey('ptt_prepare');
+    helperChild!.emitVoiceHotkey('cancel');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal((await callValue('voice:get-state') as VoiceStateSnapshot).phase, 'transcribing', '游离 cancel 不得打断 push_to_talk 转写');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening', '游离 ptt_prepare / cancel 不得收起转写中的灵动岛');
+    await callValue('voice:cancel-capture');
+    await until(async () => (await callValue('window:companion-state') as { surface: string }).surface === 'idle');
+
+    // 10. 工作台语音采集不得被游离 ptt_prepare / ptt_start 唤醒灵动岛、改回灵动岛来源或被游离 cancel 取消。
+    const wbAgain = await callFromMain('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' }) as VoiceStateSnapshot;
+    assert.equal(wbAgain.phase, 'listening');
+    helperChild!.emitVoiceHotkey('ptt_prepare');
+    helperChild!.emitVoiceHotkey('ptt_start');
+    helperChild!.emitVoiceHotkey('cancel');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const wbAfterStray = await callValue('voice:get-state') as VoiceStateSnapshot;
+    assert.equal(wbAfterStray.phase, 'listening', '工作台语音采集不得被游离 cancel 取消');
+    assert.equal(wbAfterStray.triggerMode, 'hands_free');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle', '工作台语音采集期间游离 ptt_prepare / ptt_start 不得唤醒灵动岛或改回灵动岛来源');
+    await callFromMain('voice:cancel-capture');
+
+    // 11. 工作台转写期间游离 ptt_start 同样不得唤醒灵动岛或改回灵动岛来源。
+    await callFromMain('voice:start-capture', { target: { kind: 'home' }, triggerMode: 'hands_free' });
+    const wbTranscribing = await callFromMain('voice:stop-capture') as VoiceStateSnapshot;
+    assert.equal(wbTranscribing.phase, 'transcribing');
+    helperChild!.emitVoiceHotkey('ptt_start');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const wbTranscribingAfterStray = await callValue('voice:get-state') as VoiceStateSnapshot;
+    assert.equal(wbTranscribingAfterStray.phase, 'transcribing', '工作台转写不得被游离 ptt_start 打断');
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'idle', '工作台转写期间游离 ptt_start 不得唤醒灵动岛或改回灵动岛来源');
+    await callFromMain('voice:cancel-capture');
+
+    dictationAccess = 'granted';
+    const getVoice = async () => await callValue('voice:get-state') as VoiceStateSnapshot;
+    const settings = (await getVoice()).settings;
+    assert.equal((await handlers.get('voice:start-capture')!(trusted, { target: { kind: 'dictation' } })).ok, false);
+    assert.equal((await handlers.get('voice:set-settings')!(trusted, { ...settings, dictationHotkey: 'RightOption' })).ok, false);
+    const token = randomUUID();
+    const emit = (fields: object) => helperChild!.stdout.write(JSON.stringify({ v: 1, kind: 'event', ...fields }) + '\n');
+    const start = () => emit({ event: 'dictation_hotkey', action: 'start', token, appName: '文本编辑', key: 'RightOption' });
+    start();
+    assert.equal((await getVoice()).phase, 'idle');
+    await callValue('voice:set-settings', { ...settings, voiceHotkey: 'LeftOption', dictationHotkey: 'RightOption' });
+    start();
+    await until(async () => (await getVoice()).phase === 'listening');
+    assert.deepEqual((await getVoice()).dictation, { appName: '文本编辑' });
+    assert.equal((await callValue('window:companion-state') as { surface: string }).surface, 'voice_listening');
+    emit({ event: 'dictation_hotkey', action: 'end', token });
+    await until(async () => (await getVoice()).phase === 'transcribing');
+    emit({ event: 'native_stt_final', text: '发送邮件' });
+    await until(async () => (await getVoice()).phase === 'error');
+    assert.equal(inserts.length, 1);
+    assert.equal((await getVoice()).dictation?.uninsertedText, '发送邮件。');
+    await callValue('voice:cancel-capture');
+    start();
+    await until(async () => (await getVoice()).phase === 'listening');
+    dictationAccess = 'denied';
+    emit({ event: 'dictation_hotkey', action: 'end', token });
+    emit({ event: 'native_stt_final', text: '禁止发送' });
+    await until(async () => (await getVoice()).phase === 'error');
+    assert.equal((await getVoice()).dictation?.uninsertedText, '禁止发送。');
+    assert.equal(inserts.length, 1);
+    await callValue('voice:cancel-capture');
+    await callValue('screen:set-settings', { desktopControlEnabled: false });
+    start();
+    assert.equal((await getVoice()).phase, 'idle');
+    assert.equal(inserts.length, 1);
   } finally {
     await hostApp.shutdown().catch(() => {});
     await rm(root, { recursive: true, force: true });

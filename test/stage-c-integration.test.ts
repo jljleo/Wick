@@ -599,6 +599,7 @@ test('C07-e IPC 查看/确认/聚焦/表面切换先触发 onTaskViewed，再驱
   const order: string[] = [];
   const port = {} as ProactivityIpcPort;
   const companion = {
+    getState: () => ({ surface: 'idle' }),
     broadcastSync: () => {},
     ackDelivery: (id: string) => { order.push(`ack:${id}`); return { surface: 'idle' }; },
     setFocusedTask: (id: string | null) => { order.push(`focus:${id ?? 'null'}`); },

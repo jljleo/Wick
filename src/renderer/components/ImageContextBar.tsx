@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown2, Monitor, X } from 'reicon-react';
 import { getDesktopApi } from '../lib/bridge.ts';
 import { cn } from '../lib/cn.ts';
 import { useAppStore, type ScreenInputScope } from '../store/app-store.ts';
+import { AttachmentRemoveButton, FileContextTiles } from './FileContextBar.tsx';
 import { Button } from './ui/button.tsx';
 import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './ui/dialog.tsx';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
@@ -10,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover.tsx';
 const IMAGE_EXTENSION_RE = /\.(?:png|jpe?g|gif|webp)$/i;
 // 只有宿主真正能解码的位图算图片；svg 之类带 image/ 前缀的文件会在下游失败。
 const IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
+const REVEAL_TILE = { block: 'nearest', inline: 'nearest', container: 'nearest' } as const;
 
 /** Shared mixed-drop classifier: everything that is not a decodable bitmap is a local file Context. */
 export function isImageFile(file: File): boolean {
@@ -39,20 +41,33 @@ export async function imageFilesFromDataTransfer(dataTransfer: DataTransfer | nu
   return files;
 }
 
+// 正在投递的图片要留到对账结束才能清理，但不能出现在下一条草稿或再次发送。
+export function useDraftImageContext(scope: ScreenInputScope) {
+  const context = useAppStore(state => state.screenContexts[scope]);
+  const submissions = useAppStore(state => state.submittedByRun);
+  return useMemo(() => {
+    if (!context?.stagedImages.length || !context.submitted) return context;
+    const sent = new Set(Object.values(submissions).filter(item => item.scope === scope).flatMap(item => item.imageIds));
+    return { ...context, stagedImages: context.stagedImages.filter(image => !sent.has(image.id)) };
+  }, [context, scope, submissions]);
+}
+
 export function ImageContextBar({
   scope,
   compact = false,
+  chipsOnly = false,
   disabled = false,
   onWindowPickerOpenChange,
   onPreviewOpenChange,
 }: {
   scope: ScreenInputScope;
   compact?: boolean;
+  chipsOnly?: boolean;
   disabled?: boolean;
   onWindowPickerOpenChange?: (open: boolean) => void;
   onPreviewOpenChange?: (open: boolean) => void;
 }) {
-  const context = useAppStore(state => state.screenContexts[scope]);
+  const context = useDraftImageContext(scope);
   const captureScreen = useAppStore(state => state.captureScreen);
   const listScreenWindows = useAppStore(state => state.listScreenWindows);
   const discardStagedImage = useAppStore(state => state.discardStagedImage);
@@ -60,7 +75,44 @@ export function ImageContextBar({
   const [windowPickerOpen, setWindowPickerOpen] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const images = context?.stagedImages ?? [];
+  const files = useAppStore(state => state.fileContexts[scope]?.items) ?? [];
+  const attachmentCount = images.length + files.length;
+  const hasAttachments = attachmentCount > 0;
   const preview = images.find(image => image.id === previewId);
+  const tray = useRef<HTMLDivElement>(null);
+  const lastImage = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [fileBoundary, setFileBoundary] = useState<Element | null>(null);
+  const newestImageId = images.at(-1)?.id;
+  const newestFileId = files.at(-1)?.id;
+  const previousFileId = useRef<string | undefined>(undefined);
+
+  useLayoutEffect(() => {
+    const row = tray.current;
+    const container = row?.parentElement;
+    if (!row || !container) return;
+    // 岛窗的透明区域也属于视口，文件名提示只能落在抽屉内。
+    setFileBoundary(compact ? row.closest('.island-drawer') : null);
+    // 用整行宽度判断，避免计数挤窄附件栏后无法消失。
+    const measure = () => setOverflow(row.scrollWidth > container.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [compact, images.length, files.length]);
+
+  useLayoutEffect(() => {
+    const row = tray.current;
+    if (!row || (!overflow && row.scrollWidth > row.clientWidth)) return;
+    // 文件排在图片之后。追加图片时只滚到图片末尾，避免被后面的文件挤出视口。
+    if (overflow) {
+      const image = lastImage.current;
+      row.scrollLeft = image && newestFileId && newestFileId === previousFileId.current
+        ? image.offsetLeft + image.offsetWidth + 4 - row.clientWidth
+        : row.scrollWidth;
+    }
+    previousFileId.current = newestFileId;
+  }, [newestImageId, newestFileId, overflow]);
 
   const openWindowPicker = (open: boolean) => {
     setWindowPickerOpen(open);
@@ -95,9 +147,19 @@ export function ImageContextBar({
   }, [onPreviewOpenChange, preview, previewId]);
 
   return (
-    <div className="min-w-0 max-w-full space-y-1.5">
-      <div className={cn('flex min-w-0 flex-wrap items-center gap-1.5', compact ? 'max-h-[66px] overflow-y-auto' : 'max-h-28 overflow-y-auto')}>
-        <div className="inline-flex shrink-0 items-center">
+    <div className="flex w-full min-w-0 flex-wrap items-center" hidden={chipsOnly && !hasAttachments && !context?.error}>
+      {images.length > 0 && (
+        <span role="status" className="sr-only">将发送 {images.length} 张图片</span>
+      )}
+      <div ref={tray} role="group" aria-label="待发送附件"
+        onFocus={event => {
+          // Tab 可能只露出半个移除键。让整项滚入附件栏，避免鼠标按下时移动目标。
+          if (overflow && event.target.matches('button:focus-visible')) {
+            event.target.parentElement?.scrollIntoView(REVEAL_TILE);
+          }
+        }}
+        className={cn('relative flex min-w-0 flex-1 scroll-px-1 items-center gap-1.5 overflow-x-auto', hasAttachments && (compact ? 'p-1' : 'p-2'))}>
+        {!chipsOnly && <div className="inline-flex shrink-0 items-center">
           <Button
             type="button"
             variant="ghost"
@@ -138,7 +200,7 @@ export function ImageContextBar({
                     role="option"
                     aria-selected="false"
                     key={source.id}
-                    className="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+                    className="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     onClick={() => {
                       openWindowPicker(false);
                       void captureScreen(scope, { mode: 'window', sourceId: source.id });
@@ -160,49 +222,46 @@ export function ImageContextBar({
               </div>
             </PopoverContent>
           </Popover>
-        </div>
+        </div>}
 
         {images.map(image => (
-          <div
-            key={image.id}
-            className={cn(
-              'inline-flex max-w-full items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-0.5 pl-1 pr-0.5 text-[12px] text-[var(--text-secondary)]',
-            )}
-          >
+          <div key={image.id} ref={image.id === newestImageId ? lastImage : undefined}
+            className={cn('relative aspect-square', compact ? 'w-14 shrink-0' : 'w-16 min-w-[60px]')}>
             <button
               type="button"
               aria-label={`预览图片 ${image.label}`}
               title={image.label}
-              className="flex min-w-0 items-center gap-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-solid)]/60"
+              className="absolute inset-0 size-full rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               onClick={() => setPreview(image.id)}
             >
               <img
                 src={image.previewDataUrl}
                 alt=""
-                className="h-6 w-8 shrink-0 rounded-lg object-cover"
+                className="size-full rounded-lg border border-[var(--border-subtle)] object-cover"
               />
-              <span className="max-w-[150px] truncate">{image.label}</span>
+              <span className="sr-only">{image.label}</span>
             </button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="h-6 w-6"
-              aria-label={`移除图片 ${image.label}`}
-              onClick={() => void discardStagedImage(scope, image.id)}
-            >
-              <X size={10} aria-hidden="true" />
-            </Button>
+            <AttachmentRemoveButton
+              kind="图片"
+              label={image.label}
+              onRemove={() => void discardStagedImage(scope, image.id)}
+            />
           </div>
         ))}
+        {files.length > 0 && (
+          <FileContextTiles items={files} scope={scope} compact={compact} boundary={fileBoundary} overflow={overflow} />
+        )}
       </div>
 
+      {overflow && hasAttachments && (
+        <span aria-hidden="true" className="shrink-0 px-2 text-xs text-[var(--text-muted)]">共 {attachmentCount} {files.length ? '项' : '张'}</span>
+      )}
       {context?.error && (
         <div
           role="alert"
-          className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--status-red)]"
+          className="flex max-h-24 basis-full flex-wrap items-center gap-2 overflow-y-auto p-1 text-[12px] text-[var(--status-red)]"
         >
-          <span className="min-w-0 flex-1">{context.error}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere">{context.error}</span>
           {context.permissionError && (
             <Button
               type="button"
@@ -233,7 +292,7 @@ export function ImageContextBar({
             className="w-[min(920px,calc(100vw-48px))] p-3"
             aria-describedby={undefined}
           >
-            <DialogTitle className="mb-2 pr-8 text-[14px] font-medium">
+            <DialogTitle className="mb-2 truncate pr-8 text-[14px] font-medium" title={preview?.label}>
               {preview?.label ?? '图片预览'}
             </DialogTitle>
             {preview && (

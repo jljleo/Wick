@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { QuickLookView } from '../../src/renderer/components/QuickLookView.tsx';
+import { splitSuggestions } from '../../src/renderer/components/TaskReply.tsx';
 import { App } from '../../src/renderer/App.tsx';
 import { Switch } from '../../src/renderer/components/ui/switch.tsx';
 import { useAppStore } from '../../src/renderer/store/app-store.ts';
@@ -11,6 +12,86 @@ let cleanupBridge: (() => void) | undefined;
 let unsubscribe: (() => void) | undefined;
 afterEach(() => { unsubscribe?.(); cleanupBridge?.(); useAppStore.getState().resetForTest(); });
 
+test('后续建议必须是报告末尾的简短纯文本，代码、链接和多余段落都保持原样', () => {
+  for (const text of [
+    '正文\n\n### 后续建议\n- 第一项\n- 第二项\n- 第三项',
+    '正文\n\n### 后续建议\n- 第一项\n\n重要限制',
+    '正文\n\n### 后续建议\n- [立即跳转](https://example.com)',
+    '正文\n\n### 后续建议\n- 重复\n- 重复',
+    '正文\n\n### 后续建议\n- abc\u202edef',
+    '示例\n~~~md\n### 后续建议\n- 这是代码',
+    '### 后续建议\n- 缺正文',
+    '正文\n\n### 后续建议\n- ' + '超'.repeat(29),
+  ]) expect(splitSuggestions(text)).toEqual({ body: text, suggestions: [] });
+  expect(splitSuggestions('已核对。\r\n\r\n### 后续建议\r\n- 解释回滚条件\r\n'))
+    .toEqual({ body: '已核对。', suggestions: ['解释回滚条件'] });
+  expect(splitSuggestions('项目为海岸。\n\n### 后续建议\n- 上次 npm test 停在哪一步、有无输出？\n- fix/login 改了哪些登录相关代码？'))
+    .toEqual({ body: '项目为海岸。', suggestions: ['上次 npm test 停在哪一步、有无输出？', 'fix/login 改了哪些登录相关代码？'] });
+  expect(splitSuggestions('没有运行证据。\n\n### 后续建议\n- 「npm test」的完整日志还在吗？').suggestions)
+    .toEqual(['「npm test」的完整日志还在吗？']);
+});
+
+test('新一轮没有回答时，预览不展示上轮结论、其他会话答复或操作建议', async () => {
+  const fake = new FakeWickBridge();
+  const agentId = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  const task = fake.seedTask({ title: '重试', primarySessionId: agentId, status: 'running', action: '重新核对',
+    latestRun: { id, agentId, senderAgentId: null, status: 'running', text: '重试', result: null,
+      error: null, startedAt: '2026-12-23T05:00:00Z', finishedAt: null },
+  }, { messages: [0, 1].map(index => ({
+    id: crypto.randomUUID(), role: 'assistant' as const, runId: index ? id : crypto.randomUUID(),
+    sessionId: index ? crypto.randomUUID() : agentId, senderAgentId: null, senderName: null,
+    agentName: 'Wick', at: '2026-12-23T04:50:00Z', text: '旧结论\n\n### 后续建议\n- 查看旧记录',
+  })) });
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  render(<QuickLookView taskId={task.id} onClose={() => {}} />);
+  await waitFor(() => expect(useAppStore.getState().taskDetails[task.id]).toBeDefined());
+  expect(screen.getByText('重新核对')).toBeVisible();
+  expect(screen.queryByText('旧结论')).toBeNull();
+  expect(screen.queryByText('查看旧记录')).toBeNull();
+});
+
+test('完整报告保留表格，末尾的具体建议只填当前任务草稿，发送前可编辑和撤销', async () => {
+  const fake = new FakeWickBridge();
+  const task = fake.seedTask({ title: '核对截图', status: 'succeeded' }, { messages: [{
+    id: crypto.randomUUID(), role: 'assistant', runId: null, senderAgentId: null, senderName: null,
+    sessionId: crypto.randomUUID(), agentName: 'Wick', at: '2026-12-23T04:50:00Z',
+    text: '运行已中断。\n\n| 字段 | 原文 |\n|---|---|\n| 项目 | Wick |\n\n### 后续建议\n- 提取会话标题和时间\n- 核对命令运行记录',
+  }] });
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  const dirty = vi.fn();
+  render(<QuickLookView taskId={task.id} onClose={() => {}} onDraftDirtyChange={dirty} />);
+  expect(await screen.findByRole('table')).toBeVisible();
+  expect(screen.queryByText('后续建议')).toBeNull();
+  const input = screen.getByLabelText('继续微调');
+  await userEvent.click(input);
+  await userEvent.tab();
+  expect(input).toHaveValue('提取会话标题和时间');
+  expect(input).toHaveFocus();
+  expect(input).toHaveProperty('selectionStart', '提取会话标题和时间'.length);
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  await userEvent.tab();
+  expect(screen.getByRole('button', { name: '发送' })).toHaveFocus();
+  await userEvent.clear(input);
+  expect(input).toHaveAttribute('aria-keyshortcuts', 'Tab');
+  await userEvent.click(screen.getByRole('button', { name: '提取会话标题和时间' }));
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue('提取会话标题和时间');
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  expect(screen.queryByRole('button', { name: '核对命令运行记录' })).toBeNull();
+  expect(fake.recordCalls('sendTaskMessage')).toHaveLength(0);
+  await userEvent.clear(input);
+  await userEvent.click(screen.getByRole('button', { name: '核对命令运行记录' }));
+  await userEvent.type(input, '，只读');
+  await userEvent.click(screen.getByRole('button', { name: '发送' }));
+  await waitFor(() => expect(fake.recordCalls('sendTaskMessage')).toEqual([[
+    expect.objectContaining({ taskId: task.id, text: '核对命令运行记录，只读' }),
+  ]]));
+});
+
 test('预览结果并向指定任务发送追问，清除草稿状态', async () => {
   const fake = new FakeWickBridge();
   const task = fake.seedTask({ title: '研究报告', action: '完成摘要' });
@@ -19,6 +100,12 @@ test('预览结果并向指定任务发送追问，清除草稿状态', async ()
   const dirty = vi.fn(); const expand = vi.fn();
   render(<QuickLookView taskId={task.id} onClose={() => {}} onOpenInWorkbench={expand} onDraftDirtyChange={dirty} />);
   expect(await screen.findByText('完成摘要')).toBeInTheDocument();
+  const input = screen.getByLabelText('继续微调');
+  expect(input).not.toHaveAttribute('aria-keyshortcuts');
+  await userEvent.click(input);
+  await userEvent.tab();
+  expect(input).toHaveValue('');
+  expect(input).not.toHaveFocus();
   await userEvent.click(screen.getByRole('button', { name: '在工作台展开' }));
   expect(expand).toHaveBeenCalledWith(task.id);
   await userEvent.type(screen.getByLabelText('继续微调'), '增加一行');
@@ -26,6 +113,26 @@ test('预览结果并向指定任务发送追问，清除草稿状态', async ()
   await userEvent.click(screen.getByRole('button', { name: '发送' }));
   await waitFor(() => expect(fake.recordCalls('sendTaskMessage')[0]?.[0]).toMatchObject({ taskId: task.id, text: '增加一行', requestId: expect.any(String) }));
   await waitFor(() => expect(dirty).toHaveBeenLastCalledWith(false));
+});
+
+test('长指令按需展开全文，报告里能直接看见语音入口的用途', async () => {
+  const fake = new FakeWickBridge();
+  const text = '从项目面板中提取原文与位置。'.repeat(10) + '不要代我操作。';
+  const task = fake.seedTask({ title: '提取面板字段' }, { messages: [{
+    id: crypto.randomUUID(), sessionId: crypto.randomUUID(), role: 'user', agentName: 'Wick',
+    at: '2026-12-23T05:00:00Z', senderAgentId: null, senderName: null, runId: null, text,
+  }] });
+  cleanupBridge = fake.installAsWindowGlobal();
+  await act(async () => { unsubscribe = await useAppStore.getState().bootstrap(); });
+  render(<QuickLookView taskId={task.id} showVoiceInput onClose={() => {}} />);
+  const prompt = await screen.findByText(text);
+  expect(prompt).not.toBeVisible();
+  await userEvent.click(screen.getByText('原始指令'));
+  expect(prompt).toBeVisible();
+  expect(prompt).not.toHaveClass('line-clamp-2');
+  await userEvent.click(screen.getByText('原始指令'));
+  expect(prompt).not.toBeVisible();
+  expect(screen.getByRole('button', { name: '语音输入' })).toHaveTextContent('语音输入');
 });
 
 test('Quick Look 使用分离的指令与错误标签并允许长内容换行', async () => {
