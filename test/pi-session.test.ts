@@ -109,6 +109,8 @@ test('Home 把本轮 Codex 回执与核验直接交给用户，模型措辞不�
     assert.match(answer, /Codex 自报/);
     assert.match(answer, /测试通过/);
     assert.match(answer, /card\.css/);
+    assert.match(answer, /当前工作区.*card\.css/);
+    assert.doesNotMatch(answer, /改动了 card\.css/);
     assert.match(answer, /接口.{0,8}未核实/);
     assert.match(answer, /移动端.{0,8}未核实/);
     assert.match(answer, /还需|尚需|待验证/);

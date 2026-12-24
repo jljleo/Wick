@@ -12,6 +12,7 @@ import { HomeCoordinator } from '../src/electron/home-coordinator.ts';
 import { createHomeOrchestrationTools } from '../src/core/home-orchestration-tools.ts';
 
 async function fixture(t: TestContext, confirmed: string[], known: string[] = []) {
+  const timeouts = new Set<string>();
   const starts: (string | undefined)[] = [];
   const turns: { threadId: string; expectedTurnId?: string; input: unknown[] }[] = [];
   const opened: string[] = [];
@@ -26,6 +27,7 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
       async startSession(path) { return { thread: { id: 'thread-' + starts.push(path), cwd: path ?? '/Users/native' } }; },
       async sendTurn(input) {
         turns.push(input);
+        if (timeouts.has(input.threadId)) throw new Error('timeout');
         if (input.expectedTurnId && JSON.stringify(input.input).includes('排队')) {
           throw Object.assign(new Error('unsupported'), { code: -32601 });
         }
@@ -60,7 +62,7 @@ async function fixture(t: TestContext, confirmed: string[], known: string[] = []
     await waitUntil(async () => (await h.hostApp.app.externalSessions.list()).some(s =>
       s.externalThreadId === threadId && s.canOpenNative));
   }
-  return { h, file, lead, starts, turns, opened, finish };
+  return { h, file, lead, starts, turns, opened, finish, timeouts };
 }
 
 test('Codex 使用独立任务标题，隐私要求、目录和模型改写不取代交办原话', async t => {
@@ -344,6 +346,23 @@ test('模型猜测会话 ID 或伪造确认无效，明确指定原路径的补�
   assert.match(sent.externalReceipts[0]!, /下一轮.*当前轮仍可能涉及/);
 });
 
+test('另一项交办首发未确认时，不能把无指向的补充发给唯一有轮次的任务', async t => {
+  const { h, lead, turns, timeouts } = await fixture(t, ['/work/demo', '/work/shop']);
+  await lead.sendHomeMessage({ text: '修复 /work/demo' });
+  timeouts.add('thread-2');
+  await lead.sendHomeMessage({ text: '修复 /work/shop' });
+  const sessions = await h.hostApp.app.externalSessions.list();
+  assert.ok(sessions[0]?.activeTurnId);
+  assert.equal(sessions[1]?.dispatches[0]?.receiptState, 'unknown');
+  h.setRunHandler(async r => ({ text: JSON.stringify(await r.onPeerAction({
+    kind: 'external_session', externalAction: 'supplement',
+  })) }));
+  assert.match((await lead.sendHomeMessage({ text: '不要改接口' })).run.result!, /澄清/);
+  assert.equal(turns.length, 2);
+  assert.match((await lead.sendHomeMessage({ text: '给 /work/demo 补充，不要改接口' })).run.result!, /appended_current_turn/);
+  assert.equal(turns[2]?.threadId, 'thread-1');
+});
+
 test('未归档的已完成任务不阻塞唯一运行中的 Codex 补充，仍须核实目标', async t => {
   const { h, lead, turns, finish } = await fixture(t, ['/work/old', '/work/demo']);
   const old = lead.createTask({ title: '上次的登录修复' });
@@ -476,7 +495,8 @@ test('开发顺位由宿主按用户原话决定，模型改写不能点名或�
   });
   await lead.sendHomeMessage({ text: '交办：修复登录' });
   assert.equal(starts.length, 1);
-  for (const text of ['交办：请 Wick 修复登录', '交办：不要用 Codex，修复登录', '交办：不要把项目交给 Codex', '交办：整理笔记']) {
+  for (const text of ['交办：请 Wick 修复登录', '交办：不要用 Codex，修复登录', '交办：不要把项目交给 Codex',
+    '交办：不要转给 Codex，修复 demo', '交办：请勿转给 Codex，修复登录', '交办：别交由 Codex 处理', '交办：整理笔记']) {
     assert.match((await lead.sendHomeMessage({ text })).run.result!, /dispatch_tasks/);
   }
   await h.value('externalAgentsUpdateSettings', { developerToolOrder: ['wick','codex'] });
@@ -532,6 +552,12 @@ test('只否定内容提及 Codex 时不算拒绝 Codex 执行', () => {
   assert.equal(developerRequest('不要改 Codex 的设置页面'), 'auto');
   assert.equal(developerRequest('不要用 Codex'), 'wick');
   assert.equal(developerRequest('不要把项目交给 Codex'), 'wick');
+  assert.equal(developerRequest('不要转给 Codex，修复 demo'), 'wick');
+  assert.equal(developerRequest('不转交给 Codex，修复 demo'), 'wick');
+  assert.equal(developerRequest('请勿转给 Codex，修复登录'), 'wick');
+  assert.equal(developerRequest('请勿新建 Codex 任务'), 'wick');
+  assert.equal(developerRequest('别交由 Codex 处理'), 'wick');
+  assert.equal(developerRequest('转给 Codex 修复页面'), 'codex');
 });
 
 test('明确交由某个执行者时区分限制动作、拒绝外发和引用的示例', () => {
@@ -606,6 +632,12 @@ test('补充有被排除的目录及单个冲突候选，也不能发送给唯�
   })) }));
   const reply = await lead.sendHomeMessage({ text: '别改 demo 的接口，修复 demo，再看看这个页面', autoRuntimeContext: '窗口：shop' });
   assert.match(reply.run.result!, /尚未投递/);
+  for (const text of ['不转交给 Codex，先说说怎么做', '请勿转给 Codex', '不要转给 Code X']) {
+    const denied = await lead.sendHomeMessage({ text });
+    assert.partialDeepStrictEqual(JSON.parse(denied.run.result!), {
+      kind: 'external_status', notice: '尚未操作，请向用户澄清目标会话。',
+    }, text);
+  }
   assert.equal(turns.length, 1);
 });
 

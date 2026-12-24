@@ -52,6 +52,52 @@ async function fixture() {
     finish: () => event({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } }) };
 }
 
+test('队首超时且原会话暂时查不到回执时，重试队尾不得另开轮次', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'unsupported';
+  const head = await h.sessions.supplement({ externalSessionId, ...request() });
+  const tail = await h.sessions.supplement({ externalSessionId, ...request() });
+  h.state.lostId = head.dispatchId;
+  h.state.completedHistory = true;
+  h.finish();
+  await waitUntil(async () => (await h.sessions.list())[0]?.dispatches[2]?.receiptState === 'failed');
+  const [session] = await h.sessions.list();
+  assert.equal(session!.dispatches[1]?.receiptState, 'unknown');
+  const retry = () => h.sessions.retry({ externalSessionId, dispatchId: tail.dispatchId, receiptState: 'failed' });
+  await assert.rejects(retry(), /未确认/);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 2);
+  h.state.completedHistory = false;
+  h.state.nativeStatus = 'completed';
+  await h.sessions.recover('thread-1', true);
+  assert.equal(await retry(), 'running');
+});
+
+test('两条补充回执均未确认时，只允许明确重试最早的一条', async t => {
+  const h = await fixture();
+  t.after(h.cleanup);
+  await h.value('externalAgentsUpdateSettings', enabled);
+  const { externalSessionId } = await h.sessions.start({ ...project, ...request() });
+  h.state.steer = 'timeout';
+  const head = await h.sessions.supplement({ externalSessionId, ...request() });
+  const tail = await h.sessions.supplement({ externalSessionId, ...request(), userRawText: '保留配色' });
+  assert.equal(head.receiptState, 'unknown');
+  assert.equal(tail.receiptState, 'unknown');
+  h.state.completedHistory = true;
+  h.finish();
+  await waitUntil(async () => !(await h.sessions.list())[0]!.activeTurnId);
+  const retry = (dispatchId: string) => h.sessions.retry({ externalSessionId, dispatchId, receiptState: 'unknown' });
+  await assert.rejects(retry(tail.dispatchId), /未确认/);
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 1);
+  assert.equal(await retry(head.dispatchId), 'running');
+  assert.equal(h.calls.filter(m => m === 'turn/start').length, 2);
+  const [session] = await h.sessions.list();
+  assert.equal(session!.dispatches[1]!.superseded, true);
+  assert.equal(session!.dispatches[2]!.receiptState, 'unknown');
+});
+
 for (const status of ['inProgress', 'completed']) {
   test('排队头部送达但回执丢失，未发送的尾部不应遮住真实执行轮次 · ' + status, async t => {
     const h = await fixture();
