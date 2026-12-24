@@ -2,7 +2,6 @@ import type { DictationHotkey, VoiceHotkey, RecordedVoiceHotkey } from '../voice
 import type { DesktopPermissionState } from '../desktop/desktop-contract.ts';
 import type { PermissionSetupStep } from './contract.ts';
 
-export type PermissionStepKind = 'accessibility' | 'screenRecording' | 'microphone' | 'model';
 export type PermissionReadinessInput = {
   voiceHotkey: VoiceHotkey;
   dictationHotkey?: DictationHotkey;

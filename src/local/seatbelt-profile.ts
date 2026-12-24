@@ -91,11 +91,6 @@ function credentialEntries(input: Pick<CommandSandboxRequest, 'dataDirectory' | 
   ];
 }
 
-/** Credential/secret locations that stay unreadable and unwritable even inside a Folder Grant. */
-export function credentialPaths(input: Pick<CommandSandboxRequest, 'dataDirectory' | 'homeDirectory' | 'extraCredentialPaths'>): string[] {
-  return credentialEntries(input).map(entry => entry.path);
-}
-
 /**
  * Dynamic Seatbelt profile. Rule order is load-bearing: Seatbelt is last-matching-rule-wins, so
  * the global write deny comes first and grants/temp/devices are re-allowed afterwards. Credential

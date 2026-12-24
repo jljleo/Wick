@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
+import { readSettingsJson, writeSettingsJson } from '../storage/settings-file.ts';
 
 const mcpSourceShape = {
   id: z.string().trim().min(1).max(80),
@@ -15,7 +14,7 @@ const mcpSourceShape = {
   pollIntervalMinutes: z.number().int().min(15).max(1440).default(30),
 } as const;
 
-/** One read-only MCP tool binding; the adapter (ticket 04) enforces readOnlyHint/trust separately. */
+/** The MCP adapter enforces readOnlyHint and trust separately. */
 export const mcpProactiveSourceConfigSchema = z.object(mcpSourceShape).strict();
 export type McpProactiveSourceConfig = z.infer<typeof mcpProactiveSourceConfigSchema>;
 
@@ -71,32 +70,18 @@ function invalidSettings(patch: unknown): ProactivitySettingsPatch {
   throw new UserError(`主动提醒设置无效：${detail}`, 400);
 }
 
-/** `data/proactivity-settings.json`: `0o600` atomic replace, corrupt files are never overwritten. */
 export class ProactivityPreferences {
-  readonly #directory: string;
   readonly #file: string;
   /** Serialises read-modify-write so concurrent patches cannot overwrite each other. */
   #writes: Promise<unknown> = Promise.resolve();
 
   constructor(dataDirectory: string) {
-    this.#directory = dataDirectory;
     this.#file = join(dataDirectory, 'proactivity-settings.json');
   }
 
   async load(): Promise<ProactivitySettings> {
-    let raw: string;
-    try {
-      raw = await readFile(this.#file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_PROACTIVITY_SETTINGS };
-      throw new UserError('主动提醒设置读取失败，原文件已保留。', 500);
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new UserError('主动提醒设置文件无效，原文件已保留。', 500);
-    }
+    const parsed = await readSettingsJson(this.#file, '主动提醒设置');
+    if (parsed === undefined) return { ...DEFAULT_PROACTIVITY_SETTINGS };
     const result = storedSettingsSchema.safeParse(parsed);
     if (!result.success) throw new UserError('主动提醒设置文件无效，原文件已保留。', 500);
     const { tier, sources, ...settings } = result.data;
@@ -121,26 +106,14 @@ export class ProactivityPreferences {
           }).filter(([, value]) => value !== undefined),
         );
         const settings = proactivitySettingsSchema.parse(merged);
-        await this.#write(settings);
+        const stored = {
+          ...settings, tier: settings.sources.externalMcp ? 'B' : 'A',
+          sources: { ...settings.sources, dreamerCandidates: false },
+        };
+        await writeSettingsJson(this.#file, stored);
         return settings;
       });
     this.#writes = next.then(() => {}, () => {});
     return next;
-  }
-
-  async #write(settings: ProactivitySettings) {
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.#file}.${randomUUID()}.tmp`;
-    const stored = {
-      ...settings, tier: settings.sources.externalMcp ? 'B' : 'A',
-      sources: { ...settings.sources, dreamerCandidates: false },
-    };
-    await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-    try {
-      await rename(temporary, this.#file);
-    } catch (renameError) {
-      await unlink(temporary).catch(() => {});
-      throw renameError;
-    }
   }
 }

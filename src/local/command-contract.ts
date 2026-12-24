@@ -4,8 +4,6 @@ import { localCapabilitiesStateSchema } from './local-contract.ts';
 /** Capability id for controlled command execution (Stage B ticket 04). */
 export const COMMAND_CAPABILITY_ID = 'command' as const;
 export const RUN_COMMAND_TOOL_ID = 'run_command' as const;
-export const COMMAND_TOOL_IDS = [RUN_COMMAND_TOOL_ID] as const;
-export type CommandToolId = (typeof COMMAND_TOOL_IDS)[number];
 
 /** Merged stdout+stderr returned to the model; the full log goes to the Task Artifact dir. */
 export const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
@@ -14,7 +12,6 @@ export const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
 export const TIER1_EXECUTABLES = [
   'ls', 'stat', 'file', 'wc', 'head', 'tail', 'cat', 'rg', 'find', 'du', 'shasum', 'md5', 'git',
 ] as const;
-export type Tier1Executable = (typeof TIER1_EXECUTABLES)[number];
 
 /** `git` subcommands that never mutate the repository. */
 export const TIER1_GIT_SUBCOMMANDS = ['status', 'diff', 'log', 'show', 'rev-parse', 'branch'] as const;
@@ -94,7 +91,6 @@ export const runCommandActionSchema = z.object({
   name: z.literal(RUN_COMMAND_TOOL_ID),
   ...runCommandShape,
 }).strict().superRefine(validateCommandMode);
-export type RunCommandAction = z.infer<typeof runCommandActionSchema>;
 
 const relativeArtifactPath = z.string().min(1).max(1000).refine(value =>
   !value.startsWith('/') && !value.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(value)
@@ -111,7 +107,6 @@ export const commandActionSchema = z.object({
   truncated: z.boolean(),
   logPath: relativeArtifactPath.optional(),
 }).strict();
-export type CommandAction = z.infer<typeof commandActionSchema>;
 
 /** Approval card content for one Tier 2 command; rendered by both island and workbench cards. */
 export type CommandApprovalRequest = {

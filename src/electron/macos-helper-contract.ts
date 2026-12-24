@@ -58,7 +58,6 @@ export type HelperDragZone = z.infer<typeof helperDragZoneSchema>;
 
 const dictationKeySchema = z.enum(['RightOption', 'LeftOption', 'Fn']);
 export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'custom', 'none']);
-export type HelperVoiceKey = z.infer<typeof helperVoiceKeySchema>;
 
 export const helperVoiceHotkeyActionSchema = z.enum(['ptt_prepare', 'ptt_start', 'ptt_end', 'hands_free_toggle', 'cancel']);
 export type HelperVoiceHotkeyAction = z.infer<typeof helperVoiceHotkeyActionSchema>;
@@ -333,8 +332,6 @@ export const helperPlaybackEndedEventSchema = z.object({
   reason: helperPlaybackEndedReasonSchema,
 }).strict();
 
-export type HelperAudioChunkEvent = z.infer<typeof helperAudioChunkEventSchema>;
-
 export const helperUserTakeoverEventSchema = z.object({
   v: protocolVersion,
   kind: z.literal('event'),
@@ -352,7 +349,6 @@ export const helperOutsideClickEventSchema = z.object({
   event: z.literal('outside_click'),
   cursor: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(),
 }).strict();
-export type HelperOutsideClickEvent = z.infer<typeof helperOutsideClickEventSchema>;
 export const helperAccessibilityChangedEventSchema = z.object({
   v: protocolVersion, kind: z.literal('event'), event: z.literal('accessibility_changed'),
   accessibility: helperPermissionStateSchema, tapActive: z.boolean(),

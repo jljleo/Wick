@@ -29,7 +29,6 @@ export type LocalFileApprovalDecision = {
 };
 
 export const fileContextKindSchema = z.enum(['file', 'directory']);
-export type FileContextKind = z.infer<typeof fileContextKindSchema>;
 
 /** Renderer-facing snapshot of one staged Context; canonical paths stay host-side. */
 export const stagedFileContextViewSchema = z.object({
@@ -77,7 +76,6 @@ export type PickLocalFilesInput = z.infer<typeof pickLocalFilesInputSchema>;
 export type PickLocalFilesResult = StagedFileContextResult & { images?: StagedImageView[] };
 
 export const discardFileContextInputSchema = z.object({ id: z.uuid() }).strict();
-export type DiscardFileContextInput = z.infer<typeof discardFileContextInputSchema>;
 
 /** Re-scope already-validated staged Context ids (island handoff → workbench/task). */
 export const adoptFileContextInputSchema = z.object({
@@ -97,7 +95,6 @@ export const fileContextEventItemSchema = z.object({
 export const fileContextEventSchema = z.object({
   items: z.array(fileContextEventItemSchema).min(1).max(MAX_FILE_CONTEXTS),
 }).strict();
-export type FileContextEvent = z.infer<typeof fileContextEventSchema>;
 
 /** One finished local file tool action; artifact paths stay relative to the task root. */
 export const localFileActionSchema = z.object({
@@ -115,7 +112,6 @@ export const localFileActionSchema = z.object({
   summary: z.string().max(1000),
   code: z.string().max(100).optional(),
 }).strict();
-export type LocalFileAction = z.infer<typeof localFileActionSchema>;
 
 export const externalSkillDirSchema = z.object({
   id: z.uuid(),
@@ -128,7 +124,6 @@ export const folderGrantSchema = z.object({
   path: z.string().min(1).max(2000),
   addedAt: z.string().min(1).max(100),
 }).strict();
-export type FolderGrant = z.infer<typeof folderGrantSchema>;
 
 /** Renderer-facing, secret-free local capability snapshot. */
 export const localCapabilitiesStateSchema = z.object({
@@ -268,7 +263,6 @@ export const localFileToolActionSchema = z.discriminatedUnion('name', [
   fsMoveActionSchema,
   fsTrashActionSchema,
 ]);
-export type LocalFileToolAction = z.infer<typeof localFileToolActionSchema>;
 
 export const LOCAL_FILE_READ_TOOL_IDS = ['fs_list', 'fs_read', 'fs_search'] as const;
 export const LOCAL_FILE_WRITE_TOOL_IDS = ['fs_write', 'fs_edit', 'fs_move', 'fs_trash'] as const;

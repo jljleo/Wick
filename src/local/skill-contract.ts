@@ -22,7 +22,6 @@ export const dynamicSkillViewSchema = z.object({
   source: skillSourceSchema,
   enabled: z.boolean(),
 }).strict();
-export type DynamicSkillView = z.infer<typeof dynamicSkillViewSchema>;
 
 export const skillConflictSchema = z.object({
   skillId: z.string().min(1).max(100),
@@ -59,7 +58,6 @@ export const loadSkillActionSchema = z.object({
   skillId: z.string().trim().min(1).max(100),
   resourcePath: z.string().trim().min(1).max(500).optional(),
 }).strict();
-export type LoadSkillAction = z.infer<typeof loadSkillActionSchema>;
 
 export const addSkillDirInputSchema = z.object({
   path: z.string().trim().min(1).max(2000).optional(),

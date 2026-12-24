@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { UserError } from '../storage/domain.ts';
+import { readSettingsJson, writeSettingsJson } from '../storage/settings-file.ts';
 import { piModelSelectionSchema } from '../pi/pi-contract.ts';
 
 const cognitionFieldShape = {
@@ -44,32 +43,18 @@ function invalidSettings(patch: unknown): CognitionSettingsPatch {
   throw new UserError(`认知设置无效：${detail}`, 400);
 }
 
-/** `data/cognition-settings.json`: `0o600` atomic replace, corrupt files are never overwritten. */
 export class CognitionPreferences {
-  readonly #directory: string;
   readonly #file: string;
   /** Serialises read-modify-write so concurrent patches cannot overwrite each other. */
   #writes: Promise<unknown> = Promise.resolve();
 
   constructor(dataDirectory: string) {
-    this.#directory = dataDirectory;
     this.#file = join(dataDirectory, 'cognition-settings.json');
   }
 
   async load(): Promise<CognitionSettings> {
-    let raw: string;
-    try {
-      raw = await readFile(this.#file, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_COGNITION_SETTINGS };
-      throw new UserError('认知设置读取失败，原文件已保留。', 500);
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new UserError('认知设置文件无效，原文件已保留。', 500);
-    }
+    const parsed = await readSettingsJson(this.#file, '认知设置');
+    if (parsed === undefined) return { ...DEFAULT_COGNITION_SETTINGS };
     const result = cognitionSettingsSchema.safeParse(parsed);
     if (!result.success) throw new UserError('认知设置文件无效，原文件已保留。', 500);
     return result.data;
@@ -85,22 +70,10 @@ export class CognitionPreferences {
           Object.entries({ ...current, ...parsedPatch }).filter(([, value]) => value !== undefined),
         );
         const settings = cognitionSettingsSchema.parse(merged);
-        await this.#write(settings);
+        await writeSettingsJson(this.#file, settings);
         return settings;
       });
     this.#writes = next.then(() => {}, () => {});
     return next;
-  }
-
-  async #write(settings: CognitionSettings) {
-    await mkdir(this.#directory, { recursive: true, mode: 0o700 });
-    const temporary = `${this.#file}.${randomUUID()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
-    try {
-      await rename(temporary, this.#file);
-    } catch (renameError) {
-      await unlink(temporary).catch(() => {});
-      throw renameError;
-    }
   }
 }

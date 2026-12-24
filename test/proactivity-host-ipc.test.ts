@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,7 +12,7 @@ import { LocalCapabilitiesPreferences } from '../src/local/local-preferences.ts'
 import { LocalFileCapability } from '../src/local/local-file-capability.ts';
 import type { ClockPort, ModelInferencePort, SystemPowerPort } from '../src/core/cognition-contract.ts';
 import { createProactivityModule } from '../src/core/proactivity-module.ts';
-import { proactivitySettingsSchema } from '../src/core/proactivity-settings.ts';
+import { ProactivityPreferences, proactivitySettingsSchema } from '../src/core/proactivity-settings.ts';
 import { collectCommitmentEvidence } from '../src/core/proactivity-evidence.ts';
 import { offerRecordSchema } from '../src/core/proactivity-contract.ts';
 import type {
@@ -576,13 +576,22 @@ test('C03-3 Offer.accept 经 Workbench 发起正常 Run，受控命令仍停在 
   }
 });
 
-test('C03-1 settings 文件独立、原子写入且与 cognition-settings.json 解耦', async () => {
-  // Guard the architectural contract at the source level: the two preference files never converge.
-  const { readFile } = await import('node:fs/promises');
+test('C03-1 settings 文件独立、原子写入且与 cognition-settings.json 解耦', async t => {
   const source = await readFile(new URL('../src/core/proactivity-settings.ts', import.meta.url), 'utf8');
   assert.match(source, /proactivity-settings\.json/);
   assert.doesNotMatch(source, /cognition-settings\.json/);
-  assert.match(source, /mode: 0o600/);
+
+  const directory = await mkdtemp(join(tmpdir(), 'wick-preferences-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const preferences = new ProactivityPreferences(directory);
+  const file = join(directory, 'proactivity-settings.json');
+  await preferences.set({ enabled: false });
+  const before = await stat(file);
+  await preferences.set({ enabled: true });
+  const after = await stat(file);
+  assert.equal(before.mode & 0o777, 0o600);
+  assert.equal(after.mode & 0o777, 0o600);
+  assert.notEqual(after.ino, before.ino);
 });
 
 test('C03-3 宿主 island 供给走 live module sweep：绑定任务新 Run 立即撤回 offer 并移出投影', async () => {

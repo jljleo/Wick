@@ -6,7 +6,6 @@ export const desktopRectSchema = z.object({
   width: z.number().finite().nonnegative(),
   height: z.number().finite().nonnegative(),
 }).strict();
-export type DesktopRect = z.infer<typeof desktopRectSchema>;
 
 export const desktopPermissionStateSchema = z.enum([
   'not-determined',
@@ -51,7 +50,6 @@ export const desktopAxElementSchema = z.object({
   actions: z.array(desktopAxActionSchema),
   bounds: desktopRectSchema.nullable(),
 }).strict();
-export type DesktopAxElement = z.infer<typeof desktopAxElementSchema>;
 
 export const desktopAxObservationSchema = z.object({
   appName: z.string().min(1),
@@ -64,7 +62,6 @@ export const desktopAxObservationSchema = z.object({
 export type DesktopAxObservation = z.infer<typeof desktopAxObservationSchema>;
 
 export const desktopCaptureTargetSchema = z.enum(['frontmost_window', 'cursor_display', 'window']);
-export type DesktopCaptureTarget = z.infer<typeof desktopCaptureTargetSchema>;
 
 export const desktopCaptureRequestSchema = z.object({
   target: desktopCaptureTargetSchema,
@@ -129,7 +126,6 @@ export const desktopUserTakeoverEventSchema = z.object({
   reason: desktopTakeoverReasonSchema,
   ts: z.number().finite(),
 }).strict();
-export type DesktopUserTakeoverEvent = z.infer<typeof desktopUserTakeoverEventSchema>;
 
 export const desktopOpenResultSchema = z.object({
   opened: z.boolean(),

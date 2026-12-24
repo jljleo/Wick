@@ -52,7 +52,6 @@ export const userAnswerSchema = z.object({ confirmed: z.boolean().optional(), op
 export type UserAnswer = z.infer<typeof userAnswerSchema>;
 export const interactionEventSchema = z.object({ requestId: z.uuid(), phase: z.enum(['requested', 'answered', 'cancelled']),
   request: userRequestSchema, answer: userAnswerSchema.nullable(), reason: z.string().max(1000).nullable() }).strict();
-export type InteractionEvent = z.infer<typeof interactionEventSchema>;
 
 export const grantScopeSchema = z.enum(['task', 'persistent']);
 export type GrantScope = z.infer<typeof grantScopeSchema>;
@@ -89,7 +88,6 @@ export const screenAttachmentEventItemSchema = z.object({
       && !value.split(/[\\/]/).includes('..')).nullable(),
   ephemeral: z.boolean(),
 }).strict();
-export type ScreenAttachmentEventItem = z.infer<typeof screenAttachmentEventItemSchema>;
 
 export const EVENT_TEXT_MAX_CHARS = 16000;
 
@@ -112,7 +110,6 @@ export const taskDispatchEventSchema = z.object({
   supersededByTaskId: z.uuid().optional(),
   supersedesDispatchId: z.uuid().optional(),
 }).strict();
-export type TaskDispatchEvent = z.infer<typeof taskDispatchEventSchema>;
 
 export const mcpActionSchema = z.object({
   serverId: z.string().min(1).max(120),
@@ -121,7 +118,6 @@ export const mcpActionSchema = z.object({
   outcome: z.enum(['completed', 'failed', 'denied']),
   summary: z.string().max(1000),
 }).strict();
-export type McpActionEvent = z.infer<typeof mcpActionSchema>;
 
 export const eventSchema = z.object({
   kind: z.enum(['status', 'message', 'command', 'change', 'error']),

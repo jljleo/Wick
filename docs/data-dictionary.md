@@ -4,13 +4,11 @@
 
 ## 数据库与迁移
 
-[Store](../src/storage/store.ts) 管理 `tasks.sqlite`，版本由 `PRAGMA user_version` 标记。
+[Store](../src/storage/store.ts) 管理 `tasks.sqlite`，以 `PRAGMA user_version` 记录版本。迁移不重建或清空 `usage_records`，不动 `data/pi/*`。
 
-全新空库在同一事务中建立 v11 基线（agent/workspace 旧表 + 4 张认知表 + 3 张主动提醒表 + 2 张外部账本表）与 `PRAGMA user_version=11`。
-
-既有 v8/v9/v10 库打开时在同一事务内依次执行内置 `migrateV8ToV9` / `migrateV9ToV10` / `migrateV10ToV11`：仅 `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS` 增量新增表与索引，不重建任何旧表；提交前执行 `PRAGMA foreign_key_check`，任一步失败完整回滚且原文件保持可读。
-
-混合自定义迁移链按外键模式分组：同一 `foreignKeysOff` 模式保持单事务原子性，仅模式切换处在事务外切换并提交上一组，普通步骤不会被无关表重建步骤连带为 FK OFF；每组提交前均执行外键校验并推进 `user_version`，失败组完整回滚且可从最后成功组恢复。`user_version > 11` 时以 `409 UserError` 拒绝打开且不修改原文件。`data/pi/*` 与 `usage_records` 在迁移中零重建、零清空。
+- 空库在一个事务内建立 v11 的全部表和索引。高于目标版本的库拒绝打开（`UserError 409`），原文件不变。
+- v8 至 v10 从当前版本起按序升级，依次增补认知（v9，4 张表）、主动提醒（v10，3 张表）、外部账本（v11，2 张表）及其索引。内置步骤共用一个事务，失败全部回滚。
+- 自定义迁移按连续相同的 `foreignKeysOff` 分组，只在事务外切换外键模式。每组提交前执行 `PRAGMA foreign_key_check` 并更新版本。失败只回滚当前组，下次从上次提交的版本继续。
 
 ## 外部会话与交办
 
@@ -69,15 +67,17 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 ## 用户文件与配置
 
+看屏、认知、主动提醒、本地能力和语音偏好分别排队写入，通过[同目录临时文件](../src/storage/settings-file.ts)（`0o600`）和 `rename` 原子替换。缺文件时使用默认值。读取失败或内容无效时保留原文件，语音回退到默认值，其余四类报错（500）。
+
 | 表名 / 路径 | 所有者 | 含义与保留策略 |
 | --- | --- | --- |
 | `data/pi/settings.json`、`auth.json`、`models*.json` | `PiHost` / `ModelRuntime` | 独立于任务库之外的用户模型与认证状态，严禁清理 |
 | `data/external-agents.json` | 宿主 ExternalAgents | 原子替换，权限 `0600`。保存 `codex.enabled`、首次确认共享时间 `codex.consentAcceptedAt`（ISO 时间或 null）、`developerToolOrder`（首位优先，必须含 wick）和 `confirmedProjectPaths`（已确认绝对路径，仅宿主维护）。断开保留顺位和确认记录，不存凭据或探测结果。审批卡及可选授权范围仅在宿主内存中保留至请求失效或决断。Wick 不存持续授权白名单。会话授权和永久规则由 Codex 或对应 MCP 服务管理。 |
 | `data/bridge.json` | 主进程 | `0o600` 每浏览器独立授权凭证 |
-| `data/screen-settings.json` | `ScreenPreferences` | 独立看屏偏好，`version: 2`。新配置默认开启自动看屏与桌面操控（`autoContextEnabled`、`desktopControlEnabled`），实际能力另受系统权限和角色限制。手动图片默认保存（`ephemeral=false`），读取 v1 时保留原图片偏好，补齐开关并尝试升级。首次写入以 `0o600` 原子替换，损坏时保留原文件并报错 |
-| `data/cognition-settings.json` | `CognitionPreferences` | 独立认知与空闲整理偏好，`version: 1`（`enabled` / `dreamerEnabled` / `idleThresholdMinutes` / `maxDreamsPerDay` / `allowOnBattery` / `dreamerModel`）；同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
-| `data/proactivity-settings.json` | `ProactivityPreferences` | v1 保存总开关 `enabled`、`sources`（`internalTasks`、`commitments`、`externalMcp`）、`maxGateCallsPerDay`、最多 10 条只读 `mcpSources`（轮询间隔 15–1440 分钟）。旧文件仅在 `tier=B` 且外部开关为真时保留轮询开关。读取不回写。保存时按外部开关推导 B 或 A，固定 `sources.dreamerCandidates=false`，两项兼容字段均不进入 IPC。同目录临时文件 + `rename` 原子替换、`0o600`，损坏时保留原文件并报错 |
-| `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | `version: 1`：`folderGrants[{id,path,addedAt}]`（长期授权）、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]`、`disabledSkillIds`；串行读改写、同目录临时文件 + `rename`、`0o600`，损坏保留原文件并 `500` |
+| `data/screen-settings.json` | `ScreenPreferences` | v2 默认开启自动看屏和桌面操控（`autoContextEnabled`、`desktopControlEnabled`），仍受系统权限和角色限制。手动图片默认保存（`ephemeral=false`）。读取 v1 时保留图片偏好，补齐开关并尝试升级 |
+| `data/cognition-settings.json` | `CognitionPreferences` | v1 保存认知和空闲整理开关（`enabled`、`dreamerEnabled`）、空闲分钟数 `idleThresholdMinutes`、每日上限 `maxDreamsPerDay`、电池策略 `allowOnBattery` 和模型 `dreamerModel` |
+| `data/proactivity-settings.json` | `ProactivityPreferences` | v1 保存 `enabled`、`sources`（`internalTasks`、`commitments`、`externalMcp`）、`maxGateCallsPerDay` 和最多 10 条只读 `mcpSources`（每 15 至 1440 分钟轮询）。仅 `tier=B` 且外部开关为真时启用外部源。读取不回写。保存时按外部开关推导 B 或 A，固定 `sources.dreamerCandidates=false`。两项兼容字段均不进入 IPC |
+| `data/local-capabilities.json` | `LocalCapabilitiesPreferences` | v1 保存长期授权 `folderGrants[{id,path,addedAt}]`、`commandsEnabled`（默认 `true`）、`externalSkillDirs[{id,path,addedAt}]` 和 `disabledSkillIds` |
 | `data/mcp-servers.json` | `McpConfigStore` | `version: 1`：每个 Server 的传输定义（`stdio` / `Streamable HTTP`）、启停、单工具禁用集、已信任工具清单缓存与「配置 + 工具清单」SHA-256 指纹；原子 `0o600` 写入 |
 | `data/pi/mcp-credentials.json` | `McpConfigStore` | 系统 `safeStorage` 不可用时的隔离凭据块（`version: 1`，`0o600`），只保存 MCP `env` / HTTP Headers 密文或受限于隔离文件的明文块；Renderer、模型与日志永不回传明文 |
 | `data/artifacts/<taskId>/` | `LocalFileCapability` / `CommandCapability` | 每个 Task 独立可写受管产物目录（目录 `0o700`、文件 `0o600`）；命令完整日志 `command-<id>.log` 也落在此处；随任务删除，不删除授权目录内的用户文件 |
@@ -86,7 +86,7 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 ### 桌面资料
 
-[MaterialLibrary](../src/electron/material-library.ts) 按来源严格解析后的 JSON 计算 SHA-256，以 `data/materials/<摘要>.json` 保存本机变更。摘要只用来寻址，访问能力由原任务、事件或外部会话决定。未改变 SQLite v11。
+[MaterialLibrary](../src/electron/material-library.ts) 按来源严格解析后的 JSON 计算 SHA-256，以 `data/materials/<摘要>.json` 保存本机变更。摘要只用来寻址，访问能力由原任务、事件或外部会话决定。
 
 | 字段 | 约束 |
 | --- | --- |
@@ -106,7 +106,7 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 ### `data/voice-settings.json`（v1）
 
-[VoicePreferences](../src/voice/voice-preferences.ts) 持有该文件。读取失败或校验不通过时保留原文件，使用 `DEFAULT_VOICE_SETTINGS`。写入前按 [voiceSettingsSchema](../src/voice/voice-contract.ts) 校验，串行写入同目录 `0600` 临时文件后用 `rename` 原子替换。
+[VoicePreferences](../src/voice/voice-preferences.ts) 使用 `DEFAULT_VOICE_SETTINGS`，写入前按 [voiceSettingsSchema](../src/voice/voice-contract.ts) 校验。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -120,6 +120,8 @@ Main 发起的初次交办和补充以主会话轮次 UUID 作为交办 ID。同
 
 ### `data/window-state.json`（v3）持久化与迁移约束
 
-`theme` 保存解析出的 `dark` 或 `light`。`followSystem: true` 时跟随系统，新建资料默认跟随，旧配置缺省时保留原选择。`responseMode` 支持 `normal`（缺省）、`focus`、`silent`。`reduceMotion` 保存减少动效偏好，`hotkey/stealth` 保存快捷键与隐身状态，`mainBounds/todoPanelOpen` 保存窗口尺寸位置和任务面板状态。兼容字段包含 `homeTaskId` 与 `suggestionDismissed`。
+[DualWindowController](../src/electron/window-topology.ts) 按 `persistedStateSchema` 读取配置，在 `0o700` 目录内用 `0o600` 临时文件和 `rename` 原子替换。
 
-`DualWindowController`（`src/electron/window-topology.ts`）维护该文件，字段、类型与默认值以同文件中的 `persistedStateSchema` 为单一真源。写入以目录 `0o700`、同目录临时文件 `0o600` + `rename` 原子落为 `version: 3`。迁移与运行态约束：读取 v1/v2 时向后兼容（`visible` 按 `stealth = !visible` 迁移；`x`/`y` 仅读取时成对接受且不再写回，灵动岛位置由显示器工作区顶部派生）；`mainBounds` `resize`/`move` 防抖 `300ms` 后保存并在启动时钳位到可见工作区。
+- `theme` 保存 `dark` 或 `light`。新配置默认跟随系统（`followSystem=true`）。旧版 v2/v3 缺少该字段时保留原主题。`responseMode` 可选 `normal`（默认）、`focus`、`silent`，`reduceMotion` 控制减少动效。
+- `hotkey` 和 `stealth` 保存快捷键和隐身状态。v1/v2 的 `x`、`y` 必须同时提供或同时省略，不再写回。v2 按 `stealth = !visible` 迁移。[灵动岛位置](../src/electron/island-machine.ts)由屏幕决定，刘海屏贴物理顶边，普通屏贴工作区顶边。
+- `mainBounds` 保存主窗位置和大小。移动或缩放停止 300 毫秒后保存，启动时限制在可见工作区。`todoPanelOpen` 保存任务面板状态，`homeTaskId`、`suggestionDismissed` 用于兼容旧配置。

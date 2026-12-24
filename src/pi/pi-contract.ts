@@ -22,7 +22,6 @@ const legacyPiSettingsSchema = z.object({ version: z.literal(1), ...piModelSelec
 export type PiSettings = z.infer<typeof piSettingsSchema>;
 export type AgentModelSettings = PiSettings;
 export const piExecutionSettingsSchema = piModelSelectionSchema.extend(runLimits);
-export type PiExecutionSettings = z.infer<typeof piExecutionSettingsSchema>;
 export const defaultPiSettings = (): PiSettings => ({ version: 3,
   agent: { provider: '', model: '', thinkingLevel: 'medium' }, timeoutMinutes: 5, maxTurns: 16 });
 export function parseStoredPiSettings(raw: unknown): PiSettings {
