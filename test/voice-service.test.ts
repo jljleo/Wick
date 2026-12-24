@@ -28,6 +28,7 @@ import {
   type VoiceModelManifestEntry,
 } from '../src/voice/voice-models.ts';
 import { VoicePreferences } from '../src/voice/voice-preferences.ts';
+import { tidyDictation } from '../src/voice/dictation.ts';
 import { VoiceService } from '../src/voice/voice-service.ts';
 import { extractSpokenSummary, SPOKEN_SUMMARY_FALLBACK } from '../src/voice/voice-summary.ts';
 
@@ -368,6 +369,33 @@ test('确定性播报摘要剥离 Markdown 并限制在 120 字以内的 1-2 句
   const long = extractSpokenSummary(`${'甲'.repeat(200)}。`);
   assert.ok(long.length <= 120);
   assert.ok(long.endsWith('…'));
+});
+
+test('播报保留短数字答复，优先读出后文中的失败、未确认与验证缺口', () => {
+  assert.equal(extractSpokenSummary('31'), '31');
+  assert.equal(extractSpokenSummary('3.14'), '3.14');
+  assert.equal(extractSpokenSummary('修改已完成。测试通过。还没有实际点击验证。'), '修改已完成。还没有实际点击验证。');
+  const brief = extractSpokenSummary('Codex 自报「桌面能用」。\nCodex 还提到「手机端尚未测试」。\n实际效果还需验证。');
+  assert.match(brief, /手机端尚未测试/);
+  assert.match(brief, /实际效果还需验证/);
+  assert.equal(extractSpokenSummary('已提交请求。后台有记录。当前投递未确认，勿重发。'), '已提交请求。当前投递未确认，勿重发。');
+  assert.equal(extractSpokenSummary('Codex 说登录已修好。它修改了后端接口。移动端未测试。'), '它修改了后端接口。移动端未测试。');
+  assert.match(extractSpokenSummary('结果' + '很长'.repeat(100) + '。但移动端尚未核实。'), /移动端尚未核实/);
+  assert.equal(extractSpokenSummary('3 项已完成，2 项未能启动。摘要见卡片。'), '3 项已完成，2 项未能启动。摘要见卡片。');
+});
+
+test('工作台开始录音时的草稿身份贯穿转写，非法身份在开始前被拒绝', async () => {
+  const fixture = await setup();
+  try {
+    const target = { kind: 'new_task' as const, operationId: crypto.randomUUID() };
+    await assert.rejects(fixture.service.startCapture({ target: { ...target, operationId: 'other' } }));
+    assert.equal(fixture.audio.calls.starts.length, 0);
+    await fixture.service.startCapture({ target, triggerMode: 'hands_free' });
+    assert.deepEqual(fixture.service.getState().target, target);
+    await fixture.service.stopCapture();
+    await fixture.service.handleNativeSttFinal('记到原草稿');
+    assert.deepEqual(fixture.deliveries[0]?.target, target);
+  } finally { await fixture.close(); }
 });
 
 test('push_to_talk 状态机串起采集、停止与最终投递', async () => {
@@ -765,13 +793,67 @@ test('热键入口始终把全局语音投递到 Home，并支持取消与提前
     fixture.service.handleVoiceHotkey('ptt_start');
     await settle();
     assert.equal(fixture.service.getState().triggerMode, 'push_to_talk');
+    fixture.service.handleVoiceHotkey('cancel');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'idle');
+
+    fixture.service.handleVoiceHotkey('ptt_start');
+    await settle();
     fixture.service.handleVoiceHotkey('ptt_end');
     await settle();
     assert.equal(fixture.service.getState().phase, 'transcribing');
     fixture.service.handleVoiceHotkey('cancel');
     await settle();
+    assert.equal(fixture.service.getState().phase, 'transcribing');
+    await fixture.service.handleNativeSttFinal('提前提交。');
+    assert.equal(fixture.deliveries.length, 2);
+    assert.deepEqual(fixture.deliveries[1]?.target, { kind: 'home' });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('热键 cancel 只取消 push_to_talk 采集，不打断转写、回复、播报或 hands_free', async () => {
+  const fixture = await setup();
+  try {
+    fixture.service.handleVoiceHotkey('ptt_start');
+    await settle();
+    fixture.service.handleVoiceHotkey('ptt_end');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'transcribing');
+    const cancelBeforeTranscribing = fixture.audio.calls.cancelCapture;
+    fixture.service.handleVoiceHotkey('cancel');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'transcribing');
+    assert.equal(fixture.audio.calls.cancelCapture, cancelBeforeTranscribing);
+    await fixture.service.handleNativeSttFinal('继续完成。');
+    assert.deepEqual(fixture.deliveries.at(-1), { text: '继续完成。', target: { kind: 'home' }, autoSend: true });
+
+    fixture.service.beginReply();
+    assert.equal(fixture.service.getState().phase, 'replying');
+    fixture.service.handleVoiceHotkey('cancel');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'replying');
+    fixture.service.endReply();
+
+    await fixture.service.speakReply('正在播报。');
+    assert.equal(fixture.service.getState().phase, 'speaking');
+    const stopPlaybackBefore = fixture.audio.calls.stopPlayback;
+    fixture.service.handleVoiceHotkey('cancel');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'speaking');
+    assert.equal(fixture.audio.calls.stopPlayback, stopPlaybackBefore);
+    fixture.service.handlePlaybackEnded('completed');
+
+    await fixture.service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+    assert.equal(fixture.service.getState().phase, 'listening');
+    const cancelBeforeHandsFree = fixture.audio.calls.cancelCapture;
+    fixture.service.handleVoiceHotkey('cancel');
+    await settle();
+    assert.equal(fixture.service.getState().phase, 'listening');
+    assert.equal(fixture.audio.calls.cancelCapture, cancelBeforeHandsFree);
+    await fixture.service.cancelCapture();
     assert.equal(fixture.service.getState().phase, 'idle');
-    assert.equal(fixture.deliveries.length, 1);
   } finally {
     await fixture.close();
   }
@@ -1664,5 +1746,204 @@ test('dismissError 立即清除错误横幅并取消自动清理定时器，不�
   } finally {
     unsubscribe();
     await f.close();
+  }
+});
+
+test('听写偏好兼容 LeftOption，拒绝重复物理键、伪造目的地和未知整理模式', () => {
+  const old = { ...DEFAULT_VOICE_SETTINGS, voiceHotkey: 'LeftOption' };
+  assert.deepEqual(voiceSettingsSchema.parse(old), old);
+  const next = { ...old, dictationHotkey: 'RightOption', dictationMode: 'raw' };
+  assert.deepEqual(voiceSettingsSchema.parse(next), next);
+  assert.equal(voiceSettingsSchema.safeParse({ ...next, dictationHotkey: 'LeftOption' }).success, false);
+  assert.equal(voiceSettingsSchema.safeParse({ ...next, dictationMode: 'send' }).success, false);
+  assert.equal(voiceSettingsSchema.safeParse({ ...next, voiceHotkey: 'Custom',
+    recordedVoiceHotkey: { accelerator: 'Option', label: '右', modifier: 'option', keyCode: 61 } }).success, false);
+  assert.equal(startVoiceCaptureInputSchema.safeParse({ target: { kind: 'dictation' } }).success, false);
+});
+
+test('听写等待原键松开，仅回填一次，命令句与其他热键不进对话', async t => {
+  const { service, deliveries, close } = await setup();
+  t.after(close);
+  const writes: string[] = [];
+  await service.startDictation({ token: 'one', appName: '文本编辑', insert: async text => { writes.push(text); return true; } });
+  assert.equal(service.getState().target, null);
+  assert.deepEqual(service.getState().dictation, { appName: '文本编辑' });
+  service.handleVoiceHotkey('ptt_end');
+  await service.stopCapture();
+  service.handleNativeSttPartial('那个，明天两点，不对，三点开会');
+  await service.endDictation('other');
+  assert.equal(service.getState().phase, 'listening');
+  assert.equal(writes.length, 0);
+  await service.endDictation('one');
+  await service.handleNativeSttFinal('那个，明天两点，不对，三点开会');
+  assert.deepEqual(writes, ['明天三点开会。']);
+  assert.equal(service.getState().dictation, undefined);
+  await service.startDictation({ token: 'two', appName: '文本编辑', insert: async text => { writes.push(text); return false; } });
+  await service.endDictation('two');
+  await service.handleNativeSttFinal('帮我把这段话翻译成英文');
+  assert.deepEqual(writes, ['明天三点开会。', '帮我把这段话翻译成英文。']);
+  assert.deepEqual(deliveries, []);
+});
+
+test('听写原文回填失败只提供临时复制，取消或超时不把残缺文本写回', async t => {
+  const { service, clock, deliveries, close } = await setup();
+  t.after(close);
+  await service.setSettings({ ...DEFAULT_VOICE_SETTINGS, dictationMode: 'raw' });
+  let attempts = 0;
+  const session = { token: 'one', appName: '文本编辑', insert: async () => { attempts++; throw Error('disconnect'); } };
+  await service.startDictation(session);
+  await service.endDictation('one');
+  await service.handleNativeSttFinal('  嗯，我，我要发消息  ');
+  clock.advance(60000);
+  assert.equal(service.getState().dictation?.uninsertedText, '  嗯，我，我要发消息  ');
+  assert.equal(service.getState().error?.code, 'dictation_unconfirmed');
+  assert.equal(service.getState().lastTranscript, '');
+  service.dismissError();
+  assert.equal(service.getState().dictation, undefined);
+  await service.startDictation(session);
+  service.handleNativeSttPartial('部分文字');
+  await service.endDictation('one');
+  clock.advance(12000);
+  assert.equal(service.getState().dictation?.uninsertedText, '部分文字');
+  service.dismissError();
+  await service.startDictation(session);
+  await service.cancelCapture();
+  await service.handleNativeSttFinal('迟到结果');
+  assert.equal(attempts, 1);
+  assert.deepEqual(deliveries, []);
+});
+
+test('听写本地识别取消使待授权回填失效，旧回执不能污染下一轮', async t => {
+  const { service, deliveries, close } = await setup({ install: ['vad-silero', 'stt-sensevoice-int8'] });
+  t.after(close);
+  const gate = Promise.withResolvers<boolean>();
+  const begun = Promise.withResolvers<AbortSignal>();
+  await service.startDictation({ token: 'one', appName: '文本编辑', insert: async (_, signal) => {
+    begun.resolve(signal);
+    return gate.promise;
+  } });
+  const stopping = service.endDictation('one');
+  const signal = await begun.promise;
+  await service.cancelCapture();
+  assert.equal(signal.aborted, true);
+  assert.equal(service.getState().dictation?.uninsertedText, '默认转写。');
+  service.dismissError();
+  await service.startCapture({ target: { kind: 'home' } });
+  gate.resolve(true);
+  await stopping;
+  assert.equal(service.getState().phase, 'listening');
+  assert.deepEqual(deliveries, []);
+});
+
+test('停麦回执前原生识别完成再取消，保留文本且禁止提前回填', async t => {
+  const gate = Promise.withResolvers<void>();
+  const { service, deliveries, close } = await setup({ audio: { stopCaptureGate: gate.promise } });
+  t.after(close);
+  let writes = 0;
+  await service.startDictation({ token: 'one', appName: '文本编辑', insert: async () => { writes++; return true; } });
+  const stopping = service.endDictation('one');
+  await service.handleNativeSttFinal('请删除这封邮件');
+  await service.cancelCapture();
+  gate.resolve();
+  await stopping;
+  assert.equal(writes, 0);
+  assert.equal(service.getState().dictation?.uninsertedText, '请删除这封邮件');
+  assert.deepEqual(deliveries, []);
+});
+
+test('听写断连保留部分文字，下一次明确关闭可清除', async t => {
+  const { service, close } = await setup();
+  t.after(close);
+  await service.startDictation({ token: 'one', appName: '文本编辑', insert: async () => true });
+  service.handleNativeSttPartial('暂存的文字');
+  service.handleNativeSttError({ code: 'helper_unavailable', message: '断开' });
+  assert.equal(service.getState().dictation?.uninsertedText, '暂存的文字');
+  await service.cancelCapture();
+  assert.equal(service.getState().dictation, undefined);
+});
+
+test('听写授权未返回时松键或权限拒绝都不启动麦克风', async t => {
+  const { service, audio, deliveries, close } = await setup();
+  t.after(close);
+  const gate = Promise.withResolvers<boolean>();
+  const session = { token: 'one', appName: '文本编辑', insert: async () => true };
+  const starting = service.startDictation({ ...session, canStart: () => gate.promise });
+  await settle();
+  await service.endDictation('one');
+  gate.resolve(true);
+  await starting;
+  assert.equal(service.getState().phase, 'idle');
+  await service.startDictation({ ...session, canStart: async () => false });
+  assert.equal(service.getState().error?.code, 'dictation_unavailable');
+  assert.equal(audio.calls.starts.length, 0);
+  assert.deepEqual(deliveries, []);
+});
+
+test('智能整理保留含糊人名、数字、引文和不同词，只折叠明确重复', () => {
+  assert.equal(tidyDictation('嗯，我，我要下午两点，不对，三点出发'), '我要下午三点出发。');
+  assert.equal(tidyDictation('那个，明天两点，不对，三点开会'), '明天三点开会。');
+  assert.equal(tidyDictation('张伟，不对，张玮'), '张伟，不对，张玮。');
+  assert.equal(tidyDictation('一万二千点，不对，两点'), '一万二千点，不对，两点。');
+  assert.equal(tidyDictation('12.3点，不对，4点'), '12.3点，不对，4点。');
+  assert.equal(tidyDictation('“我，我想一想”'), '“我，我想一想”');
+  assert.equal(tidyDictation('我，我们都要参加'), '我，我们都要参加。');
+  assert.equal(tidyDictation('然后，然后继续吗'), '然后继续吗？');
+});
+
+test('听写按下时取消旧的免提录音并丢弃旧结果，防止误交办和误触发命令', async t => {
+  const { service, deliveries, close } = await setup();
+  t.after(close);
+  for (const target of [{ kind: 'home' }, { kind: 'task', taskId: 'other' }] as const) {
+    await service.startCapture({ target, triggerMode: 'hands_free' });
+    service.handleNativeSttPartial('不要发送');
+    assert.equal(service.interruptForDictation(), true);
+    await service.handleNativeSttFinal('打开静音模式');
+    assert.equal(service.getState().error?.code, 'dictation_conflict');
+    assert.equal(service.getState().target, null);
+    assert.equal(service.getState().partialTranscript, '');
+    assert.equal(service.isCapturing(), false);
+    assert.deepEqual(deliveries, []);
+    service.dismissError();
+  }
+});
+
+test('听写尚未松键时原生识别已结束，明确中断并仅供复制，普通麦克风入口不能覆盖它', async t => {
+  const { service, deliveries, audio, close } = await setup();
+  t.after(close);
+  let attempts = 0;
+  await service.startDictation({ token: 'one', appName: '文稿', insert: async () => { attempts++; return true; } });
+  await service.handleNativeSttFinal('只听到开头');
+  assert.equal(service.getState().error?.code, 'dictation_interrupted');
+  assert.equal(service.getState().phase, 'error');
+  await service.endDictation('one');
+  await service.startCapture({ target: { kind: 'home' }, triggerMode: 'hands_free' });
+  service.handleVoiceHotkey('ptt_start');
+  assert.equal(audio.calls.starts.length, 1);
+  assert.equal(service.getState().dictation?.uninsertedText, '只听到开头');
+  assert.equal(attempts, 0);
+  assert.deepEqual(deliveries, []);
+});
+
+test('听写纠正数字要求明确停顿，避免合并数量、论点和时间', () => {
+  for (const text of ['这两点不对，三点以后再说', '这两点，不对，三点以后再说', '两点不对三点见', '会议持续十分钟不对，五分钟']) {
+    assert.equal(tidyDictation(text), text + '。');
+  }
+});
+
+test('听写收到空白终稿仅保留部分识别供复制，不自动填入残缺结果', async t => {
+  const { service, close } = await setup();
+  t.after(close);
+  for (const released of [false, true]) {
+    let attempts = 0;
+    await service.startDictation({ token: 'first', appName: '文稿', insert: async () => { attempts++; return true; } });
+    service.handleNativeSttPartial('只听到开头');
+    if (released) await service.endDictation('first');
+    await service.handleNativeSttFinal('  ');
+    assert.equal(attempts, 0);
+    assert.equal(service.getState().dictation?.uninsertedText, '只听到开头');
+    service.dismissError();
+  }
+  for (const text of ['一点五小时，不对，两小时', '以上两点，不对，三点以后再说', '十点，不对，五点是观点数量']) {
+    assert.equal(tidyDictation(text), text + '。');
   }
 });

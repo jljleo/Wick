@@ -144,7 +144,20 @@ test('自定义组合键走 Electron，单个修饰键走原生 helper', async (
   assert.deepEqual(await arbiter.setVoiceHotkey('Custom', () => {}, { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' }), { registered: true, conflict: false });
   assert.equal(registered.has('Alt+K'), false);
   assert.deepEqual(helper.at(-1), { key: 'custom', holdMs: 300, keyCode: 59, modifier: 'control' });
+  // 切到 disabled 或组合键预设时，即使残留 recorded.modifier，helper 也必须收到 none。
+  await arbiter.setVoiceHotkey('disabled', () => {}, { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' });
+  assert.deepEqual(helper.at(-1), { key: 'none', holdMs: 300 });
+  await arbiter.setVoiceHotkey('Alt+Shift+V', () => {}, { accelerator: 'Control', label: '⌃', keyCode: 59, modifier: 'control' });
+  assert.deepEqual(helper.at(-1), { key: 'none', holdMs: 300 });
   arbiter.dispose();
+
+  const failing = new HotkeyArbiter({
+    globalShortcut: { register: () => true, unregister: () => {} },
+    async setHelperVoiceHotkey() { throw new Error('helper offline'); },
+  });
+  const res = await failing.setVoiceHotkey('LeftOption', () => {});
+  assert.equal(res.helperFailed, true, 'helper 同步失败必须显式回报以便宿主清缓存重试');
+  failing.dispose();
 });
 
 test('唤出热键冲突只报告不抛错，切换与 disabled 会释放旧加速键，dispose 释放全部', async () => {
@@ -161,4 +174,17 @@ test('唤出热键冲突只报告不抛错，切换与 disabled 会释放旧加�
   assert.equal(registered.has('Alt+Shift+V'), true);
   arbiter.dispose();
   assert.deepEqual([...registered], ['Alt+Space']);
+});
+
+test('独立听写键与 LeftOption 和组合键共用一次注册，停用语音仍保留听写', async () => {
+  const { ports: p, helper, registered } = ports();
+  const arbiter = new HotkeyArbiter(p);
+  await arbiter.setVoiceHotkey('LeftOption', () => {}, undefined, 'RightOption');
+  assert.deepEqual(helper.at(-1), { key: 'left_option', holdMs: 300, dictationKey: 'RightOption' });
+  await arbiter.setVoiceHotkey('Alt+Shift+V', () => {}, undefined, 'Fn');
+  assert.ok(registered.has('Alt+Shift+V'));
+  await arbiter.setVoiceHotkey('disabled', () => {}, undefined, 'Fn');
+  assert.deepEqual(helper.at(-1), { key: 'none', holdMs: 300, dictationKey: 'Fn' });
+  arbiter.dispose();
+  assert.deepEqual(helper.at(-1), { key: 'none', holdMs: 300 });
 });

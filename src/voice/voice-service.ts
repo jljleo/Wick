@@ -18,6 +18,7 @@ import {
 } from './voice-contract.ts';
 import type { VoiceModelManager } from './voice-models.ts';
 import type { VoicePreferences } from './voice-preferences.ts';
+import { tidyDictation, type Dictation } from './dictation.ts';
 import { extractSpokenSummary } from './voice-summary.ts';
 
 export type VoiceTimers = {
@@ -65,10 +66,7 @@ function clamp01(value: number): number {
 }
 
 function cloneTarget(target: VoiceTarget): VoiceTarget {
-  if (target.kind === 'codex_answer') return { ...target };
-  if (target.kind === 'home') return { kind: 'home' };
-  if (target.kind === 'new_task') return { kind: 'new_task' };
-  return { kind: 'task', taskId: target.taskId };
+  return { ...target };
 }
 
 export class VoiceService {
@@ -93,6 +91,8 @@ export class VoiceService {
   #phase: VoiceStateSnapshot['phase'] = 'idle';
   #triggerMode: VoiceTriggerMode | null = null;
   #target: VoiceTarget | null = null;
+  #dictation?: Dictation & { controller: AbortController; raw: boolean; stage: 'held' | 'stopping' | 'stopped'; final?: string; pending?: string };
+  #uninserted?: { appName: string; uninsertedText: string };
   #activeSttTier: 'local' | 'native' | null = null;
   #activeTtsTier: 'local' | 'native' | null = null;
   #audioLevel = 0;
@@ -145,8 +145,8 @@ export class VoiceService {
     return this.#snapshot();
   }
 
-  async load(): Promise<VoiceStateSnapshot> {
-    await this.loadPreferences();
+  async load(options: { skipPreferences?: boolean } = {}): Promise<VoiceStateSnapshot> {
+    if (!options.skipPreferences) await this.loadPreferences();
     try {
       this.#permissions = await this.#audioPort.getPermissions();
     } catch {
@@ -198,7 +198,7 @@ export class VoiceService {
 
   /** Keeps the island alive while the submitted voice turn waits for its reply. */
   beginReply(): void {
-    if (this.isCapturing() || this.#phase === 'speaking') return;
+    if (this.#uninserted || this.isCapturing() || this.#phase === 'speaking') return;
     this.#clearErrorClearTimer();
     this.#phase = 'replying';
     this.#triggerMode = null;
@@ -216,15 +216,45 @@ export class VoiceService {
 
   async startCapture(input: { target: VoiceTarget; triggerMode?: VoiceTriggerMode }): Promise<void> {
     const parsed = parseVoiceInput(startVoiceCaptureInputSchema, input, '语音采集参数无效。');
-    if (this.isCapturing()) return;
+    await this.#start(cloneTarget(parsed.target), parsed.triggerMode ?? 'push_to_talk');
+  }
+
+  dictationUnavailable(): void {
+    if (this.#phase === 'idle') this.#fail('dictation_unavailable', '请先将光标放在可编辑的非密码文本框内。');
+  }
+
+  interruptForDictation(): boolean {
+    if (!this.isCapturing() || this.#dictation) return false;
+    this.#partialTranscript = '';
+    this.#fail('dictation_conflict', '已取消上一段录音，没有发送。请重新按住听写键。');
+    return true;
+  }
+
+  async startDictation(session: Dictation): Promise<void> {
+    if (this.isCapturing() || this.#uninserted || this.#shutdown) return;
+    this.#dictation = { ...session, controller: new AbortController(), raw: this.#settings.dictationMode === 'raw', stage: 'held' };
+    await this.#start(null, 'push_to_talk');
+  }
+
+  async endDictation(token: string, cancelled = false): Promise<void> {
+    const active = this.#dictation;
+    if (!active || active.token !== token) return;
+    if (cancelled || this.#phase === 'starting') return this.cancelCapture();
+    if (active.stage !== 'held') return;
+    active.stage = 'stopping';
+    await this.stopCapture();
+  }
+
+  async #start(target: VoiceTarget | null, mode: VoiceTriggerMode): Promise<void> {
+    if (this.isCapturing() || this.#shutdown || this.#uninserted) return;
     // 先进代际与状态再 await：并发调用与取消都能在第一个挂起点之前看到新会话。
     this.#session += 1;
     const session = this.#session;
     this.#cancelled = false;
     this.#clearErrorClearTimer();
     this.#phase = 'starting';
-    this.#triggerMode = parsed.triggerMode ?? 'push_to_talk';
-    this.#target = cloneTarget(parsed.target);
+    this.#triggerMode = mode;
+    this.#target = target;
     this.#activeSttTier = null;
     this.#activeTtsTier = null;
     this.#error = null;
@@ -235,6 +265,14 @@ export class VoiceService {
     await this.#stopPlaybackInternal();
     if (session !== this.#session) return;
 
+    if (this.#dictation?.canStart) {
+      const allowed = await this.#dictation.canStart().catch(() => false);
+      if (session !== this.#session) return;
+      if (!allowed) {
+        this.#fail('dictation_unavailable', '请检查辅助功能权限与桌面操控开关。', 'open_voice_settings');
+        return;
+      }
+    }
     const microphone = await this.#ensureMicrophone();
     if (session !== this.#session) return;
     if (microphone !== 'granted') {
@@ -317,7 +355,7 @@ export class VoiceService {
   }
 
   async stopCapture(): Promise<void> {
-    if (this.#phase !== 'listening') return;
+    if (this.#phase !== 'listening' || (this.#dictation && this.#dictation.stage !== 'stopping')) return;
     const session = this.#session;
     this.#clearTimers();
     this.#phase = 'transcribing';
@@ -326,7 +364,14 @@ export class VoiceService {
     this.#emit();
     if (this.#activeSttTier === 'native') this.#scheduleTranscribeTimeout();
 
-    await this.#audioPort.stopCapture().catch(() => {});
+    const stopped = await this.#audioPort.stopCapture().then(() => true, () => false);
+    if (session !== this.#session) return;
+    if (this.#dictation && !stopped) {
+      this.#fail('dictation_interrupted', '听写中断，请重试。');
+      return;
+    }
+    if (this.#dictation) this.#dictation.stage = 'stopped';
+    if (this.#dictation?.final !== undefined) return this.#deliver(this.#dictation.final);
     if (this.#activeSttTier === 'local') {
       // 停麦响应可能晚于尾帧事件：先等本轮所有分块送达推理，再收口转写。
       await this.#pcmQueue;
@@ -346,6 +391,14 @@ export class VoiceService {
 
   async cancelCapture(): Promise<void> {
     const wasActive = this.isCapturing();
+    const pending = this.#dictation && (this.#dictation.pending ?? this.#dictation.final ?? this.#partialTranscript);
+    this.#uninserted = undefined;
+    if (pending?.trim()) {
+      this.#fail('dictation_cancelled', '听写已取消。');
+      return;
+    }
+    this.#dictation?.controller.abort();
+    this.#dictation = undefined;
     const wasSpeaking = this.#phase === 'speaking';
     // 同步复位状态与错误横幅，再等待端口收尾：调用者立刻能看到「已取消」。
     this.#session += 1;
@@ -369,6 +422,7 @@ export class VoiceService {
   /** Immediately dismisses a visible voice error banner without affecting active capture or TTS playback. */
   dismissError(): boolean {
     if (this.#phase !== 'error' || !this.#error) return false;
+    this.#uninserted = undefined;
     this.#clearErrorClearTimer();
     this.#phase = 'idle';
     this.#error = null;
@@ -381,7 +435,7 @@ export class VoiceService {
   }
 
   async speakReply(markdown: string): Promise<void> {
-    if (this.isCapturing()) return;
+    if (this.isCapturing() || this.#uninserted) return;
     const text = extractSpokenSummary(markdown);
     if (!text || !this.#settings.ttsEnabled) {
       this.endReply();
@@ -458,8 +512,11 @@ export class VoiceService {
   }
 
   handleVoiceHotkey(action: 'ptt_start' | 'ptt_end' | 'hands_free_toggle' | 'cancel'): void {
+    if (this.#dictation) return;
     if (action === 'cancel') {
-      void this.cancelCapture();
+      if (this.#triggerMode === 'push_to_talk' && (this.#phase === 'starting' || this.#phase === 'listening')) {
+        void this.cancelCapture();
+      }
       return;
     }
     if (action === 'ptt_start') {
@@ -540,6 +597,13 @@ export class VoiceService {
   async handleNativeSttFinal(text: string): Promise<void> {
     if (this.#activeSttTier !== 'native') return;
     if (this.#phase !== 'listening' && this.#phase !== 'transcribing') return;
+    if (this.#dictation && this.#dictation.stage !== 'stopped') {
+      this.#dictation.final = text;
+      if (this.#dictation.stage === 'held') {
+        this.#fail('dictation_interrupted', '识别提前结束，可能只听到部分内容。未回填。');
+      }
+      return;
+    }
     const session = this.#session;
     this.#clearTimers();
     if (this.#phase === 'listening') {
@@ -552,6 +616,10 @@ export class VoiceService {
   }
 
   handleNativeSttError(error: { code: string; message: string }): void {
+    if (this.#dictation && error.code === 'helper_unavailable') {
+      this.#fail(error.code, error.message);
+      return;
+    }
     // 只处理仍在进行的原生识别：播报中/空闲时的迟到错误不能打断 TTS 或清空状态。
     if (this.#activeSttTier !== 'native') return;
     if (this.#phase !== 'listening' && this.#phase !== 'transcribing') return;
@@ -580,6 +648,9 @@ export class VoiceService {
   async shutdown(): Promise<void> {
     if (this.#shutdown) return;
     this.#shutdown = true;
+    this.#dictation?.controller.abort();
+    this.#dictation = undefined;
+    this.#uninserted = undefined;
     this.#session += 1;
     this.#clearTimers();
     await this.#stopPlaybackInternal();
@@ -628,7 +699,8 @@ export class VoiceService {
     this.#maxTimer = this.#timers.setTimeout(() => {
       this.#maxTimer = null;
       if (this.#phase !== 'listening') return;
-      if (this.#speechDetected) void this.stopCapture();
+      if (this.#dictation) this.#fail('dictation_limit', '听写已达到录音时限。');
+      else if (this.#speechDetected) void this.stopCapture();
       else void this.#abortSilent();
     }, this.#maxCaptureMs);
     if (this.#triggerMode !== 'hands_free') return;
@@ -702,6 +774,23 @@ export class VoiceService {
 
   async #deliver(text: string): Promise<void> {
     const trimmed = text.trim();
+    const active = this.#dictation;
+    if (active) {
+      if (active.pending) return;
+      if (!trimmed) return this.#fail('empty_transcript', '没有听清，请再说一次。');
+      this.#clearTimers();
+      this.#activeSttTier = null;
+      active.pending = active.raw ? text : tidyDictation(text);
+      const confirmed = await active.insert(active.pending, active.controller.signal).catch(() => false);
+      if (this.#dictation !== active) return;
+      if (!confirmed) return this.#fail('dictation_unconfirmed', '无法确认回填，请检查原编辑框。');
+      this.#dictation = undefined;
+      this.#partialTranscript = '';
+      this.#phase = 'idle';
+      this.#triggerMode = null;
+      this.#emit();
+      return;
+    }
     this.#partialTranscript = '';
     this.#audioLevel = 0;
     this.#elapsedMs = Math.max(this.#elapsedMs, this.#timers.now() - this.#startedAt);
@@ -716,7 +805,8 @@ export class VoiceService {
       this.#emit();
       return;
     }
-    const target = this.#target ?? { kind: 'home' as const };
+    if (!this.#target) return;
+    const target = this.#target;
     const delivery: VoiceTranscriptDelivery = {
       text: trimmed,
       target,
@@ -762,7 +852,20 @@ export class VoiceService {
     this.#activeTtsTier = null;
     this.#audioLevel = 0;
     this.#error = { code, message, ...(action ? { action } : {}) };
-    this.#scheduleErrorClear();
+    if (this.#dictation) {
+      const { controller, appName, pending, final } = this.#dictation;
+      controller.abort();
+      this.#dictation = undefined;
+      const text = pending ?? (final?.trim() ? final : this.#partialTranscript);
+      this.#partialTranscript = '';
+      if (text.trim()) {
+        this.#uninserted = { appName, uninsertedText: text };
+        if (code !== 'dictation_interrupted') {
+          this.#error = { code: 'dictation_unconfirmed', message: '无法确认回填，请检查原编辑框。' };
+        }
+      }
+    }
+    if (!this.#uninserted) this.#scheduleErrorClear();
     this.#emit();
   }
 
@@ -772,7 +875,7 @@ export class VoiceService {
       this.#transcribeTimer = null;
       if (this.#phase !== 'transcribing') return;
       const text = this.#partialTranscript.trim();
-      if (text) {
+      if (text && !this.#dictation) {
         // Abandon the still-running native/local recognition so a late final cannot hit the next task.
         this.#session += 1;
         void this.#audioPort.cancelCapture().catch(() => {});
@@ -868,6 +971,8 @@ export class VoiceService {
   #snapshot(): VoiceStateSnapshot {
     return {
       phase: this.#phase,
+      ...(this.#dictation ? { dictation: { appName: this.#dictation.appName } }
+        : this.#uninserted ? { dictation: { ...this.#uninserted } } : {}),
       triggerMode: this.#triggerMode,
       target: this.#target ? cloneTarget(this.#target) : null,
       activeSttTier: this.#activeSttTier,

@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import ApplicationServices
 import CoreFoundation
 import Foundation
 import Speech
@@ -39,8 +40,16 @@ private final class WallaHelper: NSObject {
     private var screenObserver: NSObjectProtocol?
     private var captureConfigObserver: NSObjectProtocol?
     private var playbackConfigObserver: NSObjectProtocol?
+    private var accessibilityObserver: NSObjectProtocol?
+    private var lastAccessibilityTrusted: Bool?
+    private var lastTapActive: Bool?
+    private var accessibilityDebounce: DispatchWorkItem?
     private var exiting = false
 
+    private let dictationGate = DictationGate()
+    private let dictationCodes: [String: UInt16] = ["LeftOption": 58, "RightOption": 61, "Fn": 63]
+    private var dictationKey: String?
+    private var dictation: DictationPress?
     private var voiceKey = "none"
     private var customKeyCode: UInt16 = 0
     private var customModifier = ""
@@ -107,6 +116,9 @@ private final class WallaHelper: NSObject {
         ) { [weak self] _ in
             self?.handlePlaybackConfigurationChange()
         }
+        accessibilityObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.accessibility.api"), object: nil, queue: .main
+        ) { [weak self] _ in self?.scheduleAccessibilityRecheck() }
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) {
             [weak self] event in
             DispatchQueue.main.async {
@@ -130,10 +142,17 @@ private final class WallaHelper: NSObject {
         while let line = readLine(strippingNewline: true) {
             // Set the abort flag before enqueuing; otherwise an emergency stop cannot preempt a busy click/type loop on the main thread.
             desktopControl.preempt(line)
+            if dictationGate.current() > 0, line.utf8.count <= maxLineBytes,
+               let request = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+               let cmd = request["cmd"] as? String,
+               ["cancel_audio_capture", "set_voice_hotkey", "shutdown", "abort_desktop_control", "set_takeover_sentinel"].contains(cmd) {
+                dictationGate.revoke()
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.handleLine(line)
             }
         }
+        dictationGate.revoke()
         DispatchQueue.main.async { [weak self] in
             self?.finish(0)
         }
@@ -181,6 +200,20 @@ private final class WallaHelper: NSObject {
             finish(0)
         case "set_voice_hotkey":
             handleSetVoiceHotkey(request, id: id)
+        case "finish_dictation":
+            guard Set(request.keys) == ["v", "id", "cmd", "token", "text"],
+                  let token = request["token"] as? String, UUID(uuidString: token) != nil,
+                  let text = request["text"] as? String, !text.isEmpty, text.utf16.count <= 20_000 else {
+                respondError(id: id, code: "invalid_dictation", message: "invalid dictation payload")
+                return
+            }
+            guard let press = dictation, press.token == token else {
+                respond(id: id, data: ["inserted": false])
+                return
+            }
+            dictation = nil
+            let plain = text.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) == nil
+            respond(id: id, data: ["inserted": plain && press.insert(text)])
         case "get_speech_permissions":
             respond(id: id, data: [
                 "microphone": microphonePermission(),
@@ -192,6 +225,7 @@ private final class WallaHelper: NSObject {
             stopAudioCapture(finalize: true)
             respond(id: id, data: ["stopped": true])
         case "cancel_audio_capture":
+            cancelDictation()
             stopAudioCapture(finalize: false)
             respond(id: id, data: ["cancelled": true])
         case "speak_native":
@@ -524,14 +558,6 @@ private final class WallaHelper: NSObject {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
-        if let hotkeyMonitor {
-            NSEvent.removeMonitor(hotkeyMonitor)
-            self.hotkeyMonitor = nil
-        }
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
@@ -544,6 +570,13 @@ private final class WallaHelper: NSObject {
             NotificationCenter.default.removeObserver(playbackConfigObserver)
             self.playbackConfigObserver = nil
         }
+        if let accessibilityObserver {
+            DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
+        accessibilityDebounce?.cancel()
+        accessibilityDebounce = nil
+        removeHotkeyMonitors()
         exit(code)
     }
 }
@@ -584,6 +617,14 @@ extension WallaHelper {
             respondError(id: id, code: "invalid_hotkey", message: "unsupported voice hotkey")
             return
         }
+        let requestedKey = request["dictationKey"] as? String
+        if request["dictationKey"] != nil {
+            let voiceCode = key == "custom" ? number(request["keyCode"]) : ["left_option": 58.0, "right_option": 61.0, "fn": 63.0][key]
+            guard let requestedKey, let code = dictationCodes[requestedKey], Double(code) != voiceCode else {
+                respondError(id: id, code: "invalid_hotkey", message: "invalid or conflicting dictation key")
+                return
+            }
+        }
         let modifier = request["modifier"] as? String ?? ""
         if key == "custom" {
             guard let rawKeyCode = number(request["keyCode"]), rawKeyCode >= 0, rawKeyCode <= 255, ["option", "control", "shift", "command", "function"].contains(modifier) else {
@@ -597,15 +638,41 @@ extension WallaHelper {
             customModifier = ""
         }
         let requestedHold = number(request["holdMs"]).map(Int.init) ?? 300
+        cancelDictation()
+        dictationKey = requestedKey
         voiceKey = key
         holdMs = max(50, min(5_000, requestedHold))
         resetHotkeyState()
-        if key == "none" {
+        if key == "none" && dictationKey == nil {
             removeHotkeyMonitors()
         } else {
             ensureHotkeyMonitors()
         }
-        respond(id: id, data: ["key": key, "holdMs": holdMs])
+        let trusted = AXIsProcessTrusted()
+        let tapActive = voiceEventTap != nil
+        lastAccessibilityTrusted = trusted
+        lastTapActive = tapActive
+        respond(id: id, data: ["key": key, "holdMs": holdMs, "tapActive": tapActive, "accessibility": permissionState(trusted)])
+    }
+
+    private func permissionState(_ granted: Bool) -> String { granted ? "granted" : "denied" }
+
+    private func scheduleAccessibilityRecheck() {
+        accessibilityDebounce?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.recheckAccessibility() }
+        accessibilityDebounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func recheckAccessibility() {
+        let trusted = AXIsProcessTrusted()
+        if trusted && (voiceKey != "none" || dictationKey != nil) && voiceEventTap == nil { ensureHotkeyMonitors() }
+        if !trusted { removeHotkeyMonitors(); resetHotkeyState() }
+        let tapActive = voiceEventTap != nil
+        guard lastAccessibilityTrusted != trusted || lastTapActive != tapActive else { return }
+        lastAccessibilityTrusted = trusted
+        lastTapActive = tapActive
+        emit(["v": protocolVersion, "kind": "event", "event": "accessibility_changed", "accessibility": permissionState(trusted), "tapActive": tapActive])
     }
 
     private func ensureHotkeyMonitors() {
@@ -620,9 +687,19 @@ extension WallaHelper {
                     guard let refcon else { return Unmanaged.passUnretained(event) }
                     let helper = Unmanaged<WallaHelper>.fromOpaque(refcon).takeUnretainedValue()
                     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                        if let tap = helper.voiceEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                        helper.cancelHotkeyIfActive()
+                        if AXIsProcessTrusted(), let tap = helper.voiceEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                        else {
+                            DispatchQueue.main.async {
+                                helper.resetHotkeyState()
+                                helper.removeHotkeyMonitors()
+                                helper.lastAccessibilityTrusted = false
+                                helper.lastTapActive = false
+                                helper.emit(["v": protocolVersion, "kind": "event", "event": "accessibility_changed", "accessibility": "denied", "tapActive": false])
+                            }
+                        }
                     } else if type == .flagsChanged, let nsEvent = NSEvent(cgEvent: event) {
-                        DispatchQueue.main.async { helper.handleFlagsChanged(nsEvent) }
+                        if !helper.handleDictationKey(nsEvent, event) { helper.handleFlagsChanged(nsEvent) }
                     }
                     return Unmanaged.passUnretained(event)
                 },
@@ -632,20 +709,36 @@ extension WallaHelper {
                 voiceEventTapSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, voiceEventTap, 0)
                 if let voiceEventTapSource {
                     CFRunLoopAddSource(CFRunLoopGetMain(), voiceEventTapSource, .commonModes)
+                } else {
+                    CFMachPortInvalidate(voiceEventTap)
+                    self.voiceEventTap = nil
                 }
             }
         }
-        if hotkeyMonitor == nil {
-            hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-                DispatchQueue.main.async {
+        // When CGEventTap is active it already sees global + local flagsChanged events.
+        // Only install AppKit flagsChanged monitors as fallback when tap creation fails.
+        if voiceEventTap == nil {
+            if hotkeyMonitor == nil {
+                hotkeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
+                    DispatchQueue.main.async {
+                        self?.handleFlagsChanged(event)
+                    }
+                }
+            }
+            if localHotkeyMonitor == nil {
+                localHotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
                     self?.handleFlagsChanged(event)
+                    return event
                 }
             }
-        }
-        if localHotkeyMonitor == nil {
-            localHotkeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-                self?.handleFlagsChanged(event)
-                return event
+        } else {
+            if let hotkeyMonitor {
+                NSEvent.removeMonitor(hotkeyMonitor)
+                self.hotkeyMonitor = nil
+            }
+            if let localHotkeyMonitor {
+                NSEvent.removeMonitor(localHotkeyMonitor)
+                self.localHotkeyMonitor = nil
             }
         }
         if keyMonitor == nil {
@@ -664,12 +757,14 @@ extension WallaHelper {
     }
 
     private func removeHotkeyMonitors() {
+        cancelDictation()
         if let voiceEventTapSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), voiceEventTapSource, .commonModes)
             self.voiceEventTapSource = nil
         }
         if let voiceEventTap {
             CGEvent.tapEnable(tap: voiceEventTap, enable: false)
+            CFMachPortInvalidate(voiceEventTap)
             self.voiceEventTap = nil
         }
         if let hotkeyMonitor {
@@ -691,20 +786,31 @@ extension WallaHelper {
     }
 
     private func resetHotkeyState() {
-        holdTimer?.invalidate()
-        holdTimer = nil
-        hotkeyPressed = false
+        cancelHotkey()
         hotkeyCancelled = false
-        pttStarted = false
+    }
+
+    private func configuredModifierFlag() -> NSEvent.ModifierFlags? {
+        switch voiceKey {
+        case "fn": return .function
+        case "left_option", "right_option": return .option
+        case "custom":
+            switch customModifier {
+            case "option": return .option
+            case "control": return .control
+            case "shift": return .shift
+            case "command": return .command
+            case "function": return .function
+            default: return nil
+            }
+        default: return nil
+        }
     }
 
     private func handleFlagsChanged(_ event: NSEvent) {
         guard voiceKey != "none" else { return }
         let flags = event.modifierFlags
-        // Some JIS firmware reports both physical Option keys with the same keyCode.
-        // Keep the preset usable by accepting either physical Option code.
-        let isOptionPreset = voiceKey == "left_option" || voiceKey == "right_option"
-        if event.keyCode == configuredKeyCode || (isOptionPreset && (event.keyCode == 58 || event.keyCode == 61)) {
+        if event.keyCode == configuredKeyCode {
             let isDown: Bool
             switch voiceKey {
             case "fn": isDown = flags.contains(.function)
@@ -722,15 +828,8 @@ extension WallaHelper {
             default: isDown = false
             }
             if isDown {
-                var extra: NSEvent.ModifierFlags = [.command, .control, .shift]
-                if voiceKey == "custom" {
-                    switch customModifier {
-                    case "command": extra.remove(.command)
-                    case "control": extra.remove(.control)
-                    case "shift": extra.remove(.shift)
-                    default: break
-                    }
-                }
+                var extra: NSEvent.ModifierFlags = [.command, .control, .shift, .option, .function]
+                if let own = configuredModifierFlag() { extra.remove(own) }
                 if !flags.intersection(extra).isEmpty {
                     cancelHotkey()
                     return
@@ -742,13 +841,76 @@ extension WallaHelper {
             return
         }
         // A different modifier changed while the configured key was held.
-        let otherModifiers: NSEvent.ModifierFlags = [.command, .control, .shift, .option, .function]
-        if hotkeyPressed || pttStarted, !flags.intersection(otherModifiers).isEmpty {
-            cancelHotkey()
+        if hotkeyPressed || pttStarted {
+            if let own = configuredModifierFlag(), !flags.contains(own) {
+                endHotkeyPress()
+                return
+            }
+            let otherModifiers: NSEvent.ModifierFlags = [.command, .control, .shift, .option, .function]
+            if !flags.intersection(otherModifiers).isEmpty {
+                cancelHotkey()
+            }
         }
     }
 
+    private func cancelDictation() {
+        guard let press = dictation else { return }
+        dictation = nil
+        if press.phase == .recording {
+            emit(["v": protocolVersion, "kind": "event", "event": "dictation_hotkey", "action": "cancel", "token": press.token])
+        }
+    }
+
+    private func handleDictationKey(_ event: NSEvent, _ cg: CGEvent) -> Bool {
+        guard let key = dictationKey, let code = dictationCodes[key] else { return false }
+        if event.keyCode != code {
+            let overlapping = dictation != nil && dictation?.phase != .released
+            cancelDictation()
+            return overlapping
+        }
+        let flags = event.modifierFlags.intersection([.command, .control, .shift, .option, .function])
+        let modifier: NSEvent.ModifierFlags = key == "Fn" ? .function : .option
+        let held = CGEventSource.keyState(.hidSystemState, key: code)
+        guard cg.getIntegerValueField(.eventSourceUnixProcessID) == 0,
+              AXIsProcessTrusted(), !hotkeyPressed, !pttStarted,
+              held ? flags == modifier : flags.isEmpty else {
+            cancelHotkeyIfActive()
+            return true
+        }
+        if !held {
+            guard let press = dictation, press.phase == .recording else {
+                cancelDictation()
+                return true
+            }
+            press.phase = .released
+            emit(["v": protocolVersion, "kind": "event", "event": "dictation_hotkey", "action": "end", "token": press.token])
+            return true
+        }
+        cancelDictation()
+        guard abs(ProcessInfo.processInfo.systemUptime - event.timestamp) < 0.15 else { return true }
+        dictationGate.revoke()
+        let token = UUID().uuidString
+        emit(["v": protocolVersion, "kind": "event", "event": "dictation_hotkey",
+              "action": "prepare", "token": token, "key": key])
+        let press = DictationPress(gate: dictationGate, token: token)
+        dictation = press
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(holdMs)) { [weak self, weak press] in
+            guard let self, let press, self.dictation === press, press.phase == .preparing,
+                  CGEventSource.keyState(.hidSystemState, key: code) else { return }
+            let ready = press.valid()
+            guard CGEventSource.keyState(.hidSystemState, key: code) else { return }
+            if ready { press.phase = .recording } else { self.dictation = nil }
+            self.emit(["v": protocolVersion, "kind": "event", "event": "dictation_hotkey",
+                       "action": ready ? "start" : "unavailable", "token": press.token, "key": key, "appName": press.appName])
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self, weak press] in
+            if let self, let press, self.dictation === press { self.cancelDictation() }
+        }
+        return true
+    }
+
     private func cancelHotkeyIfActive() {
+        cancelDictation()
         guard voiceKey != "none", hotkeyPressed || pttStarted else { return }
         cancelHotkey()
     }
@@ -812,11 +974,11 @@ extension WallaHelper {
     private func cancelHotkey() {
         holdTimer?.invalidate()
         holdTimer = nil
-        let wasPtt = pttStarted
+        let wasActive = hotkeyPressed || pttStarted
         hotkeyPressed = false
         pttStarted = false
         hotkeyCancelled = true
-        if wasPtt {
+        if wasActive {
             emitVoiceHotkey("cancel")
         }
     }

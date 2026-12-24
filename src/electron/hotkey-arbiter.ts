@@ -1,5 +1,6 @@
-import type { RecordedVoiceHotkey, VoiceHotkey } from '../voice/voice-contract.ts';
+import type { DictationHotkey, RecordedVoiceHotkey, VoiceHotkey } from '../voice/voice-contract.ts';
 import type { CompanionHotkey } from './window-topology.ts';
+import type { HelperHotkeyInput, HelperVoiceHotkeyResult } from './macos-helper-contract.ts';
 
 export type EscapeLayerId = 'annotation_overlay' | 'voice_capture';
 
@@ -16,14 +17,14 @@ export type HotkeyArbiterPorts = {
     register(accelerator: string, callback: () => void): boolean;
     unregister(accelerator: string): void;
   };
-  setHelperVoiceHotkey(input: { key: 'right_option' | 'left_option' | 'fn' | 'custom' | 'none'; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' }): Promise<void>;
+  setHelperVoiceHotkey(input: HelperHotkeyInput): Promise<HelperVoiceHotkeyResult | void>;
 };
 
 export interface HotkeyArbiterApi {
   setCompanionHotkey(hotkey: CompanionHotkey, onTrigger: () => void): { registered: boolean; conflict: boolean };
   /** Adapter for `DualWindowController`, so companion summon registration goes through this single owner. */
   shortcutsPort(): { register(accelerator: string, callback: () => void): boolean; unregister(accelerator: string): void };
-  setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey): Promise<{ registered: boolean; conflict: boolean }>;
+  setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey, dictationKey?: DictationHotkey): Promise<{ registered: boolean; conflict: boolean; tapActive?: boolean; accessibility?: string; helperFailed?: boolean }>;
   setEscapeLayer(layer: EscapeLayerId, active: boolean, onEscape?: () => void): void;
   setDesktopControlActive(active: boolean, onEmergencyStop?: () => void): { activeAccelerator: string | null; label: string };
   dispose(): void;
@@ -32,7 +33,8 @@ export interface HotkeyArbiterApi {
 function helperKeyFor(hotkey: VoiceHotkey, recorded?: RecordedVoiceHotkey): 'right_option' | 'left_option' | 'fn' | 'custom' | 'none' {
   return hotkey === 'RightOption' ? 'right_option'
     : hotkey === 'LeftOption' ? 'left_option'
-      : hotkey === 'Fn' ? 'fn' : recorded?.modifier ? 'custom' : 'none';
+      : hotkey === 'Fn' ? 'fn'
+        : hotkey === 'Custom' && recorded?.modifier ? 'custom' : 'none';
 }
 
 /**
@@ -85,7 +87,7 @@ export class HotkeyArbiter implements HotkeyArbiterApi {
     };
   }
 
-  async setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey) {
+  async setVoiceHotkey(hotkey: VoiceHotkey, onTrigger: () => void, recorded?: RecordedVoiceHotkey, dictationKey?: DictationHotkey) {
     this.#release(this.#voiceAccelerator);
     this.#voiceAccelerator = null;
     const accelerator = VOICE_GLOBAL_KEYS.has(hotkey)
@@ -94,12 +96,22 @@ export class HotkeyArbiter implements HotkeyArbiterApi {
     const registered = accelerator ? this.#claim(accelerator, onTrigger) : true;
     if (registered) this.#voiceAccelerator = accelerator;
     const helperKey = helperKeyFor(hotkey, recorded);
-    await this.#ports.setHelperVoiceHotkey({
+    let helperFailed = false;
+    const helperResult = await this.#ports.setHelperVoiceHotkey({
       key: helperKey,
+      ...(dictationKey && dictationKey !== 'disabled' ? { dictationKey } : {}),
       holdMs: 300,
       ...(helperKey === 'custom' && recorded?.keyCode !== undefined ? { keyCode: recorded.keyCode, modifier: recorded.modifier } : {}),
-    }).catch(() => {});
-    return { registered, conflict: accelerator !== null && !registered };
+    }).catch(() => {
+      helperFailed = true;
+      return undefined;
+    });
+    return {
+      registered,
+      conflict: accelerator !== null && !registered,
+      ...(helperResult ? { tapActive: helperResult.tapActive, accessibility: helperResult.accessibility } : {}),
+      ...(helperFailed ? { helperFailed: true } : {}),
+    };
   }
 
   setEscapeLayer(layer: EscapeLayerId, active: boolean, onEscape?: () => void) {

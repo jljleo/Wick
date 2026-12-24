@@ -647,6 +647,15 @@ test('real macOS helper satisfies the NDJSON contract and exits cleanly', {
     assert.equal(hotkey.ok, true);
     assert.equal(hotkey.data.key, 'right_option');
 
+    harness.send({ v: 1, id: 'dictation-1', cmd: 'finish_dictation', token: '76a3d220-1a63-4d8b-a4d7-ed21ee6fe211', text: '不可写入' });
+    const refused = await harness.waitForMessage(message => message?.id === 'dictation-1');
+    assert.equal(refused.ok, true);
+    assert.deepEqual(refused.data, { inserted: false });
+    harness.send({ v: 1, id: 'dictation-2', cmd: 'set_voice_hotkey', key: 'left_option', dictationKey: 'LeftOption', holdMs: 300 });
+    const conflict = await harness.waitForMessage(message => message?.id === 'dictation-2');
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.error.code, 'invalid_hotkey');
+
     harness.send({ v: 1, id: 'stop-playback-1', cmd: 'stop_playback' });
     const stoppedPlayback = await harness.waitForMessage(message =>
       message?.kind === 'response' && message?.id === 'stop-playback-1');
@@ -1091,6 +1100,18 @@ test('Swift helper keeps dataPlayedBack callback, preserves attachment on engine
   assert.ok(finishBody.includes('stopOutsideClickGuard()'), 'finish() must tear down outsideClickMonitor');
 });
 
+test('Swift helper tears down fallback NSEvent monitors once CGEventTap becomes active', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+  const ensureBody = swift.match(/private func ensureHotkeyMonitors\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(ensureBody, 'ensureHotkeyMonitors not found');
+  const teardown = ensureBody.match(/\n        \} else \{([\s\S]*?)\n        \}/)?.[1];
+  assert.ok(teardown, 'ensureHotkeyMonitors must tear down fallback NSEvent monitors when CGEventTap is active');
+  assert.ok(teardown.includes('NSEvent.removeMonitor(hotkeyMonitor)'), 'must remove global hotkey fallback monitor');
+  assert.ok(teardown.includes('NSEvent.removeMonitor(localHotkeyMonitor)'), 'must remove local hotkey fallback monitor');
+  assert.match(teardown, /hotkeyMonitor = nil/, 'must clear global hotkey monitor reference');
+  assert.match(teardown, /localHotkeyMonitor = nil/, 'must clear local hotkey monitor reference');
+});
+
 test('JIS keyboard Option hotkeys use the layout-independent option flag', () => {
   const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
   assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/,
@@ -1120,12 +1141,17 @@ test('S06-6~S06-9：TTS 归属校验、空闲静默、无条件 reset、左右 O
   assert.ok(configBody.includes('audioEngine.reset()'), '必须 reset 引擎');
   assert.equal(/guard captureMode != "none" else \{ return \}/.test(configBody), false, '不得在 reset 之前提前返回');
 
-  // S06-9：物理 keyCode 区分左右 Option，布局无关标志判断按下，tap 异步写 stdout，正常停麦 flush 尾音，死字段已删
+  // S06-9：物理 keyCode + 设备侧掩码严格区分左右 Option，cancelHotkey 覆盖 ptt_prepare，extra 含全部修饰键
   assert.ok(swift.includes('case "left_option": return 58'), '缺少左 Option keyCode');
   assert.ok(swift.includes('case "right_option": return 61'), '缺少右 Option keyCode');
-  assert.match(swift, /case "left_option", "right_option": isDown = flags\.contains\(\.option\)/, 'Option 必须使用布局无关标志');
-  assert.match(swift, /isOptionPreset && \(event\.keyCode == 58 \|\| event\.keyCode == 61\)/, 'JIS Option 必须兼容两种物理 keyCode');
-  assert.match(swift, /addLocalMonitorForEvents\(matching: \[\.flagsChanged\]\)/, '前台 Wick 窗口也必须接收修饰键事件');
+  assert.equal(/isOptionPreset && \(event\.keyCode == 58 \|\| event\.keyCode == 61\)/.test(swift), false, '不得把左右 Option 混成一个触发键');
+  const cancelBody = swift.match(/private func cancelHotkey\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(cancelBody, 'cancelHotkey not found');
+  assert.ok(/hotkeyPressed \|\| pttStarted/.test(cancelBody), 'ptt_prepare 阶段被组合键打断也必须发 cancel');
+  const flagsBody = swift.match(/private func handleFlagsChanged\(_ event: NSEvent\)\s*\{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(flagsBody, 'handleFlagsChanged not found');
+  assert.ok(flagsBody.includes('.option') && flagsBody.includes('.function') && /extra\b[\s\S]*\.option/.test(flagsBody), 'extra 冲突掩码必须包含 .option 与 .function');
+  assert.match(swift, /addLocalMonitorForEvents\(matching: \[\.flagsChanged\]\)/, '前台 Wick 窗口在无 tap 回退时也必须接收修饰键事件');
   const hotkeyEndBody = swift.match(/private func endHotkeyPress\(\)\s*\{([\s\S]*?)\n    \}/)?.[1];
   assert.ok(hotkeyEndBody, 'endHotkeyPress not found');
   assert.equal(hotkeyEndBody.includes('hands_free_toggle'), false, '全局快捷键短按不得切换常驻收音');
@@ -1394,4 +1420,73 @@ test('DesktopControl.swift response and event literal keys stay in lockstep with
   for (const key of dataKeys) {
     assert.ok(allowedDataKeys.has(key), `reportTakeover() emits unknown data key "${key}"`);
   }
+});
+
+test('MacosHelperSupervisor dispatches accessibility_changed, returns tapActive, and fails closed on malformed hotkey payloads', async () => {
+  const events: Array<{ accessibility: string; tapActive: boolean }> = [];
+  let mode: 'full' | 'legacy' | 'malformed' = 'full';
+  let childRef: FakeChild | null = null;
+  const supervisor = new MacosHelperSupervisor({
+    platform: 'darwin',
+    binaryPath: '/fake/wick-helper',
+    exists: () => true,
+    onAccessibilityChanged: event => { events.push(event); },
+    spawn: () => {
+      const child = new FakeChild((request, current) => {
+        if (request.cmd === 'set_voice_hotkey') {
+          if (mode === 'full') respondOk(current, request, { key: request.key, holdMs: request.holdMs, tapActive: true, accessibility: 'granted' });
+          else if (mode === 'legacy') respondOk(current, request, { key: request.key, holdMs: request.holdMs });
+          else respondOk(current, request, { key: request.key, holdMs: request.holdMs, tapActive: 'broken' });
+          return;
+        }
+        if (request.cmd === 'shutdown') { respondOk(current, request, {}); return; }
+        respondOk(current, request, {});
+      });
+      childRef = child;
+      setImmediate(() => readyWithSpeech(child));
+      return child;
+    },
+  });
+  try {
+    await supervisor.start();
+    const full = await supervisor.setVoiceHotkey({ key: 'left_option', holdMs: 300 });
+    assert.deepEqual(full, { key: 'left_option', holdMs: 300, tapActive: true, accessibility: 'granted' });
+
+    mode = 'legacy';
+    const legacy = await supervisor.setVoiceHotkey({ key: 'right_option', holdMs: 300 });
+    assert.deepEqual(legacy, { key: 'right_option', holdMs: 300, tapActive: false, accessibility: 'unknown' });
+
+    mode = 'malformed';
+    await assert.rejects(() => supervisor.setVoiceHotkey({ key: 'fn', holdMs: 300 }), /invalid voice hotkey state/);
+
+    childRef!.send({ v: HELPER_PROTOCOL_VERSION, kind: 'event', event: 'accessibility_changed', accessibility: 'denied', tapActive: false });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, [{ accessibility: 'denied', tapActive: false }]);
+  } finally {
+    await supervisor.shutdown();
+  }
+});
+
+test('听写 helper 只接受带一次性凭证的物理事件和受限回填，不接受目标或越界文字', () => {
+  const token = '76a3d220-1a63-4d8b-a4d7-ed21ee6fe211';
+  const press = { v: 1, kind: 'event', event: 'dictation_hotkey', action: 'start', token, appName: '文本编辑', key: 'RightOption' };
+  assert.ok(helperInboundMessageSchema.safeParse(press).success);
+  for (const patch of [{ token: '' }, { action: 'send' }, { key: 'disabled' }, { pid: 42 }]) {
+    assert.equal(helperInboundMessageSchema.safeParse({ ...press, ...patch }).success, false);
+  }
+  const insert = { v: 1, id: 'id', cmd: 'finish_dictation', token, text: '测试' };
+  assert.ok(helperRequestSchema.safeParse(insert).success);
+  for (const patch of [{ text: '' }, { text: 'x'.repeat(20001) }, { token: 'no' }, { target: {} }]) {
+    assert.equal(helperRequestSchema.safeParse({ ...insert, ...patch }).success, false);
+  }
+});
+
+test('听写意图先于长按确认发布，重绑、撤权和事件监听失效会取消按住的对话键', () => {
+  const swift = readFileSync(join(process.cwd(), 'native/macos-helper/main.swift'), 'utf8');
+  assert.match(swift, /private func resetHotkeyState\(\) \{\s*cancelHotkey\(\)/);
+  assert.match(swift, /if type == \.tapDisabledByTimeout \|\| type == \.tapDisabledByUserInput \{\s*helper.cancelHotkeyIfActive\(\)/);
+  assert.match(swift, /"action": "prepare", "token": token, "key": key\]\)\s*let press = DictationPress\(gate: dictationGate, token: token\)\s*dictation = press\s*DispatchQueue.main.asyncAfter\(deadline: .now\(\) \+ \.milliseconds\(holdMs\)/);
+  const press = { v: 1, kind: 'event', event: 'dictation_hotkey', action: 'prepare', token: '76a3d220-1a63-4d8b-a4d7-ed21ee6fe211', key: 'RightOption' };
+  assert.ok(helperInboundMessageSchema.safeParse(press).success);
+  assert.equal(helperInboundMessageSchema.safeParse({ ...press, pid: 42 }).success, false);
 });

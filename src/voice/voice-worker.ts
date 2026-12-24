@@ -41,6 +41,7 @@ type SherpaVad = {
   pop(): void;
   flush(): void;
   clear(): void;
+  reset(): void;
 };
 
 type SherpaStream = {
@@ -170,6 +171,8 @@ function clearAudio(): void {
   state.segments.length = 0;
   clearPending(state);
   state.vad.clear();
+  // clear 只清空已结束的语音段，未结束的语音仍可能被迟到的 flush 取出。
+  state.vad.reset();
 }
 
 function releaseStt(): void {

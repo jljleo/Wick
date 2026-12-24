@@ -280,6 +280,7 @@ class Vad {
   pop() {}
   flush() {}
   clear() {}
+  reset() {}
 }
 class OfflineRecognizer {
   constructor() { record({ event: 'stt_init' }); }
@@ -413,7 +414,7 @@ test('真实 voice-worker 进程按协议返回结构化错误并在 shutdown �
   }
 });
 
-test('尾随静音不会覆盖已经弹出的语音段', { timeout: 30000 }, async () => {
+test('尾随静音保留已结束的语音段，取消丢弃未结束的语音段', { timeout: 30000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'goallead-voice-segment-'));
   const fakeModule = join(directory, 'sherpa-fake.cjs');
   const hook = join(directory, 'redirect.cjs');
@@ -430,6 +431,7 @@ class Vad {
   constructor() { this.queue = []; this.detected = false; }
   acceptWaveform(samples) {
     if (samples.length > 0 && samples[0] > 0.4) this.queue.push(Float32Array.from(samples));
+    else if (samples[0] > 0.2) this.partial = Float32Array.from(samples);
     this.detected = false;
   }
   isEmpty() { return this.queue.length === 0; }
@@ -439,7 +441,11 @@ class Vad {
     return this.queue.length > 0 ? { samples: this.queue[0] } : undefined;
   }
   pop() { this.queue.shift(); }
-  flush() {}
+  flush() {
+    if (this.partial) this.queue.push(this.partial);
+    this.partial = undefined;
+  }
+  reset() { this.partial = undefined; }
   clear() { this.queue.length = 0; }
 }
 class Stream {
@@ -502,6 +508,12 @@ module.exports = { Vad, OfflineRecognizer, OfflineTts };
     const finish = await request({ type: 'finish_stt' });
     assert.equal(finish['ok'], true);
     assert.deepEqual(finish['data'], { text: '第一段语音' });
+
+    assert.equal((await request({ type: 'push_pcm', pcm16Base64: pcm(10_000), sampleRate: 16_000 }))['ok'], true);
+    assert.equal((await request({ type: 'cancel_stt' }))['ok'], true);
+    assert.deepEqual((await request({ type: 'finish_stt' }))['data'], { text: '' });
+    assert.equal((await request({ type: 'push_pcm', pcm16Base64: pcm(10_000), sampleRate: 16_000 }))['ok'], true);
+    assert.deepEqual((await request({ type: 'finish_stt' }))['data'], { text: '第一段语音' });
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = new Promise<void>(resolvePromise => { child.once('exit', () => resolvePromise()); });
@@ -538,6 +550,7 @@ class Vad {
   pop() {}
   flush() {}
   clear() {}
+  reset() {}
 }
 class OfflineRecognizer {
   createStream() { return { acceptWaveform() {} }; }
@@ -658,6 +671,7 @@ class Vad {
   pop() {}
   flush() {}
   clear() {}
+  reset() {}
 }
 class OfflineRecognizer {}
 class OfflineTts {

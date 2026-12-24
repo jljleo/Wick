@@ -197,15 +197,34 @@ final class DesktopControl: NSObject {
             "bundleId": app.bundleIdentifier ?? NSNull(),
             "pid": Int(app.processIdentifier),
             "windowTitle": NSNull(),
+            "windowId": NSNull(),
             "selectedText": NSNull(),
         ]
         if let window = elementAttribute(element, kAXFocusedWindowAttribute) {
             context["windowTitle"] = stringAttribute(window, kAXTitleAttribute) ?? NSNull()
+            context["windowId"] = focusedWindowID(window, pid: app.processIdentifier) ?? NSNull()
             if includeSelectedText, let selected = elementAttribute(window, kAXFocusedUIElementAttribute) {
                 context["selectedText"] = stringAttribute(selected, kAXSelectedTextAttribute) ?? NSNull()
             }
         }
         return context
+    }
+
+    private func focusedWindowID(_ window: AXUIElement, pid: pid_t) -> Int? {
+        guard #available(macOS 14.0, *), CGPreflightScreenCaptureAccess(),
+              let bounds = boundsPayload(window),
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        let matches = windows.compactMap { row -> Int? in
+            guard row[kCGWindowOwnerPID as String] as? Int == Int(pid),
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let frame = row[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: frame as CFDictionary),
+                  rect.origin.x == bounds["x"], rect.origin.y == bounds["y"],
+                  rect.width == bounds["width"], rect.height == bounds["height"] else { return nil }
+            return row[kCGWindowNumber as String] as? Int
+        }
+        return matches.count == 1 ? matches[0] : nil
     }
 
     // MARK: - Screen capture
@@ -882,7 +901,7 @@ final class DesktopControl: NSObject {
 
     fileprivate func handleSentinelEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = sentinelTap {
+            if AXIsProcessTrusted(), let tap = sentinelTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
             return Unmanaged.passUnretained(event)

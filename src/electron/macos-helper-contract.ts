@@ -56,6 +56,7 @@ export const helperDragZoneSchema = z.object({
 }).strict();
 export type HelperDragZone = z.infer<typeof helperDragZoneSchema>;
 
+const dictationKeySchema = z.enum(['RightOption', 'LeftOption', 'Fn']);
 export const helperVoiceKeySchema = z.enum(['right_option', 'left_option', 'fn', 'custom', 'none']);
 export type HelperVoiceKey = z.infer<typeof helperVoiceKeySchema>;
 
@@ -76,6 +77,13 @@ export const helperSpeechPermissionsSchema = z.object({
   speechRecognition: helperPermissionStateSchema,
 }).strict();
 export type HelperSpeechPermissions = z.infer<typeof helperSpeechPermissionsSchema>;
+export const helperVoiceHotkeyResultSchema = z.object({
+  key: helperVoiceKeySchema,
+  holdMs: z.number().int().nonnegative(),
+  tapActive: z.boolean(),
+  accessibility: helperPermissionStateSchema,
+}).strict();
+export type HelperVoiceHotkeyResult = z.infer<typeof helperVoiceHotkeyResultSchema>;
 
 export const helperSttErrorCodeSchema = z.enum([
   'microphone_denied',
@@ -112,9 +120,14 @@ export const helperRequestSchema = z.discriminatedUnion('cmd', [
     id: z.string().min(1),
     cmd: z.literal('set_voice_hotkey'),
     key: helperVoiceKeySchema,
+    dictationKey: dictationKeySchema.optional(),
     holdMs: z.number().int().min(0).max(5_000),
     keyCode: z.number().int().min(0).max(255).optional(),
     modifier: z.enum(['option', 'control', 'shift', 'command', 'function']).optional(),
+  }).strict(),
+  z.object({
+    v: protocolVersion, id: z.string().min(1), cmd: z.literal('finish_dictation'),
+    token: z.uuid(), text: z.string().min(1).max(20_000),
   }).strict(),
   z.object({ v: protocolVersion, id: z.string().min(1), cmd: z.literal('get_speech_permissions') }).strict(),
   z.object({
@@ -251,6 +264,23 @@ export const helperResponseSchema = z.union([
   }).strict(),
 ]);
 
+const dictationEventSchema = z.discriminatedUnion('action', [
+  z.object({
+    v: protocolVersion, kind: z.literal('event'), event: z.literal('dictation_hotkey'),
+    action: z.literal('prepare'), token: z.uuid(), key: dictationKeySchema,
+  }).strict(),
+  z.object({
+    v: protocolVersion, kind: z.literal('event'), event: z.literal('dictation_hotkey'),
+    action: z.enum(['start', 'unavailable']), token: z.uuid(), appName: z.string().trim().min(1).max(200), key: dictationKeySchema,
+  }).strict(),
+  z.object({
+    v: protocolVersion, kind: z.literal('event'), event: z.literal('dictation_hotkey'),
+    action: z.enum(['end', 'cancel']), token: z.uuid(),
+  }).strict(),
+]);
+export type DictationEvent = z.infer<typeof dictationEventSchema>;
+export type HelperHotkeyInput = Omit<Extract<HelperRequest, { cmd: 'set_voice_hotkey' }>, 'v' | 'id' | 'cmd'>;
+
 export const helperVoiceHotkeyEventSchema = z.object({
   v: protocolVersion,
   kind: z.literal('event'),
@@ -323,12 +353,17 @@ export const helperOutsideClickEventSchema = z.object({
   cursor: z.object({ x: z.number().finite(), y: z.number().finite() }).strict(),
 }).strict();
 export type HelperOutsideClickEvent = z.infer<typeof helperOutsideClickEventSchema>;
+export const helperAccessibilityChangedEventSchema = z.object({
+  v: protocolVersion, kind: z.literal('event'), event: z.literal('accessibility_changed'),
+  accessibility: helperPermissionStateSchema, tapActive: z.boolean(),
+}).strict();
 
 export const helperInboundMessageSchema = z.union([
   helperReadyEventSchema,
   helperDisplaysChangedEventSchema,
   helperDragStateEventSchema,
   helperVoiceHotkeyEventSchema,
+  dictationEventSchema,
   helperAudioChunkEventSchema,
   helperAudioLevelEventSchema,
   helperNativeSttPartialEventSchema,
@@ -337,6 +372,7 @@ export const helperInboundMessageSchema = z.union([
   helperPlaybackEndedEventSchema,
   helperUserTakeoverEventSchema,
   helperOutsideClickEventSchema,
+  helperAccessibilityChangedEventSchema,
   helperResponseSchema,
 ]);
 export type HelperInboundMessage = z.infer<typeof helperInboundMessageSchema>;

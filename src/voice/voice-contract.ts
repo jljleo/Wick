@@ -34,7 +34,7 @@ export type VoiceTarget =
   | { kind: 'home' }
   | { kind: 'task'; taskId: string }
   | { kind: 'codex_answer'; interventionKey: string; index: number }
-  | { kind: 'new_task' };
+  | { kind: 'new_task'; operationId?: string };
 export type VoiceTriggerMode = 'push_to_talk' | 'hands_free';
 export type VoicePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'replying' | 'speaking' | 'error';
 export type VoiceEnginePreference = 'auto' | 'local' | 'native';
@@ -43,7 +43,12 @@ export type VoiceLanguageHint = 'auto' | 'zh' | 'en';
 export type VoicePermissionState = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown';
 export type VoiceErrorAction = 'open_mic_settings' | 'open_speech_settings' | 'open_voice_settings';
 
+export const DICTATION_KEYS = ['RightOption', 'LeftOption', 'Fn', 'disabled'] as const;
+export type DictationHotkey = (typeof DICTATION_KEYS)[number];
+
 export type VoiceSettings = {
+  dictationHotkey?: DictationHotkey;
+  dictationMode?: 'smart' | 'raw';
   version: 1;
   voiceHotkey: VoiceHotkey;
   recordedVoiceHotkey?: RecordedVoiceHotkey;
@@ -69,6 +74,7 @@ export type VoiceModelRuntimeState = {
 };
 
 export type VoiceStateSnapshot = {
+  dictation?: { appName: string; uninsertedText?: string };
   phase: VoicePhase;
   triggerMode: VoiceTriggerMode | null;
   target: VoiceTarget | null;
@@ -125,14 +131,25 @@ export const voiceTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('home') }).strict(),
   z.object({ kind: z.literal('task'), taskId: z.string().trim().min(1).max(200) }).strict(),
   z.object({ kind: z.literal('codex_answer'), interventionKey: z.uuid(), index: z.number().int().nonnegative() }).strict(),
-  z.object({ kind: z.literal('new_task') }).strict(),
+  z.object({ kind: z.literal('new_task'), operationId: z.uuid().optional() }).strict(),
 ]);
 export const voiceTriggerModeSchema = z.enum(['push_to_talk', 'hands_free']);
 export const voiceEnginePreferenceSchema = z.enum(['auto', 'local', 'native']);
 export const voiceMirrorPreferenceSchema = z.enum(['auto', 'global', 'cn']);
 export const voiceLanguageHintSchema = z.enum(['auto', 'zh', 'en']);
 
+function hasDictationConflict(settings: VoiceSettings): boolean {
+  const key = settings.dictationHotkey;
+  if (!key || key === 'disabled') return false;
+  if (settings.voiceHotkey !== 'Custom') return settings.voiceHotkey === key;
+  const recorded = settings.recordedVoiceHotkey;
+  return recorded?.keyCode === { RightOption: 61, LeftOption: 58, Fn: 63 }[key]
+    || recorded?.accelerator === key || (key === 'Fn' && recorded?.accelerator === 'Function');
+}
+
 export const voiceSettingsSchema = z.object({
+  dictationHotkey: z.enum(DICTATION_KEYS).optional(),
+  dictationMode: z.enum(['smart', 'raw']).optional(),
   version: z.literal(1),
   voiceHotkey: voiceHotkeySchema,
   recordedVoiceHotkey: recordedVoiceHotkeySchema.optional(),
@@ -143,7 +160,7 @@ export const voiceSettingsSchema = z.object({
   autoSendAfterTranscription: z.boolean(),
   downloadMirror: voiceMirrorPreferenceSchema,
   languageHint: voiceLanguageHintSchema,
-}).strict();
+}).strict().refine(settings => !hasDictationConflict(settings), '听写快捷键与语音快捷键冲突，请更换其中一个。');
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   version: 1,

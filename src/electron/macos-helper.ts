@@ -11,6 +11,8 @@ import {
   helperInboundMessageSchema,
   helperRequestSchema,
   helperSpeechPermissionsSchema,
+  helperVoiceHotkeyResultSchema,
+  helperVoiceKeySchema,
 } from './macos-helper-contract.ts';
 import type {
   HelperCapability,
@@ -26,7 +28,8 @@ import type {
   HelperStatus,
   HelperSttErrorCode,
   HelperVoiceHotkeyAction,
-  HelperVoiceKey,
+  DictationEvent,
+  HelperHotkeyInput,
 } from './macos-helper-contract.ts';
 import type { VoiceAudioPort } from '../voice/voice-contract.ts';
 
@@ -104,6 +107,7 @@ export interface MacosHelperSupervisorOptions {
   onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
   onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
   onOutsideClick?: (cursor: { x: number; y: number }) => void;
+  onAccessibilityChanged?: (state: { accessibility: HelperPermissionState; tapActive: boolean }) => void;
   logger?: MacosHelperLogger;
 }
 
@@ -155,6 +159,8 @@ export class MacosHelperSupervisor {
   readonly #onPlaybackEnded?: (reason: HelperPlaybackEndedReason) => void;
   readonly #onUserTakeover?: (event: HelperUserTakeoverEvent['data']) => void;
   readonly #onOutsideClick?: (cursor: { x: number; y: number }) => void;
+  readonly #onAccessibilityChanged?: (state: { accessibility: HelperPermissionState; tapActive: boolean }) => void;
+  readonly #dictationListeners = new Set<(event: DictationEvent) => void>();
   readonly #voiceHotkeyListeners = new Set<(action: HelperVoiceHotkeyAction) => void>();
   readonly #audioChunkListeners = new Set<(chunk: MacosHelperAudioChunk) => void>();
   readonly #audioLevelListeners = new Set<(rmsLevel: number) => void>();
@@ -164,7 +170,7 @@ export class MacosHelperSupervisor {
   readonly #playbackEndedListeners = new Set<(reason: HelperPlaybackEndedReason) => void>();
   readonly #userTakeoverListeners = new Set<(event: HelperUserTakeoverEvent['data']) => void>();
   readonly #outsideClickListeners = new Set<(cursor: { x: number; y: number }) => void>();
-  #voiceHotkey: { key: HelperVoiceKey; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' } | null = null;
+  #voiceHotkey: HelperHotkeyInput | null = null;
   readonly #logger: MacosHelperLogger;
 
   #status: HelperStatus;
@@ -209,6 +215,7 @@ export class MacosHelperSupervisor {
     this.#onPlaybackEnded = options.onPlaybackEnded;
     this.#onUserTakeover = options.onUserTakeover;
     this.#onOutsideClick = options.onOutsideClick;
+    this.#onAccessibilityChanged = options.onAccessibilityChanged;
     this.#logger = options.logger ?? defaultLogger;
     this.#status = this.#platform === 'darwin' ? 'degraded' : 'unsupported';
   }
@@ -293,6 +300,16 @@ export class MacosHelperSupervisor {
     return this.#platform === 'darwin' && this.hasNativeSpeech();
   }
 
+  onDictationHotkey(listener: (event: DictationEvent) => void): () => void {
+    this.#dictationListeners.add(listener);
+    return () => { this.#dictationListeners.delete(listener); };
+  }
+
+  async finishDictation(token: string, text: string): Promise<boolean> {
+    const data = await this.#request({ v: HELPER_PROTOCOL_VERSION, id: randomUUID(), cmd: 'finish_dictation', token, text });
+    return z.object({ inserted: z.literal(true) }).strict().safeParse(data).success;
+  }
+
   onVoiceHotkey(listener: (action: HelperVoiceHotkeyAction) => void): () => void {
     this.#voiceHotkeyListeners.add(listener);
     return () => { this.#voiceHotkeyListeners.delete(listener); };
@@ -349,18 +366,19 @@ export class MacosHelperSupervisor {
     return parsed.data;
   }
 
-  async setVoiceHotkey(input: { key: HelperVoiceKey; holdMs: number; keyCode?: number; modifier?: 'option' | 'control' | 'shift' | 'command' | 'function' }): Promise<void> {
+  async setVoiceHotkey(input: HelperHotkeyInput): Promise<import('./macos-helper-contract.ts').HelperVoiceHotkeyResult> {
     await this.#requireReady();
-    await this.#request({
+    const data = await this.#request({
+      ...input,
       v: HELPER_PROTOCOL_VERSION,
       id: randomUUID(),
       cmd: 'set_voice_hotkey',
-      key: input.key,
-      holdMs: input.holdMs,
-      ...(input.keyCode === undefined ? {} : { keyCode: input.keyCode }),
-      ...(input.modifier === undefined ? {} : { modifier: input.modifier }),
     });
-    this.#voiceHotkey = { key: input.key, holdMs: input.holdMs, keyCode: input.keyCode, modifier: input.modifier };
+    const parsed = helperVoiceHotkeyResultSchema.safeParse(data);
+    const legacy = z.object({ key: helperVoiceKeySchema, holdMs: z.number().int().nonnegative() }).strict().safeParse(data);
+    if (!parsed.success && !legacy.success) throw new Error('macOS helper returned invalid voice hotkey state');
+    this.#voiceHotkey = { ...input };
+    return parsed.success ? parsed.data : { key: legacy.data!.key, holdMs: legacy.data!.holdMs, tapActive: false, accessibility: 'unknown' };
   }
 
   async getSpeechPermissions(): Promise<HelperSpeechPermissions> {
@@ -667,8 +685,17 @@ export class MacosHelperSupervisor {
       });
       return;
     }
+    if (message.event === 'dictation_hotkey') {
+      this.#dispatch('onDictationHotkey', undefined, this.#dictationListeners, message);
+      return;
+    }
     if (message.event === 'voice_hotkey') {
       this.#dispatch('onVoiceHotkey', this.#onVoiceHotkey, this.#voiceHotkeyListeners, message.action);
+      return;
+    }
+    if (message.event === 'accessibility_changed') {
+      this.#log('info', 'macOS accessibility permission changed', message);
+      this.#onAccessibilityChanged?.({ accessibility: message.accessibility, tapActive: message.tapActive });
       return;
     }
     if (message.event === 'audio_chunk') {
@@ -715,13 +742,10 @@ export class MacosHelperSupervisor {
     const config = this.#voiceHotkey;
     if (!config || !this.#capabilities.includes('native_speech')) return;
     void this.#request({
+      ...config,
       v: HELPER_PROTOCOL_VERSION,
       id: randomUUID(),
       cmd: 'set_voice_hotkey',
-      key: config.key,
-      holdMs: config.holdMs,
-      ...(config.keyCode === undefined ? {} : { keyCode: config.keyCode }),
-      ...(config.modifier === undefined ? {} : { modifier: config.modifier }),
     }).catch(() => {
       this.#log('warn', 'macOS helper voice hotkey could not be restored', { key: config.key });
     });
