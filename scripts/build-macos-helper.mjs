@@ -14,7 +14,7 @@ const sources = readdirSync(sourceDir)
   .map(name => resolve(sourceDir, name));
 // tccd checks the helper binary's own __TEXT,__info_plist section, not the .app's.
 const infoPlist = resolve(root, 'native/macos-helper/Info.plist');
-const target = resolve(root, 'dist/native/wick-helper');
+const target = resolve(root, process.argv.includes('--v2') ? 'v2/dist' : 'dist', 'native/wick-helper');
 const force = process.env.WICK_FORCE_HELPER_BUILD === '1';
 const current = existsSync(target) ? statSync(target) : null;
 const plistStat = statSync(infoPlist);

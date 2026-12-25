@@ -15,5 +15,5 @@
     "skipLibCheck": true,
     "paths": { "@/*": ["./src/renderer/*"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "scripts/**/*.ts"]
+  "include": ["v2/**/*.ts", "v2/**/*.tsx", "src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx", "scripts/**/*.ts"]
 }
