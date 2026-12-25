@@ -16,8 +16,16 @@ export function acceptsHit(mainFrame: boolean, args: unknown[]): boolean {
 
 export type Point = { x: number; y: number } | null;
 export type Layout = { width: number; height: number; notch: boolean };
+export type PrivacyId = 'accessibility' | 'screen' | 'microphone';
+export type PrivacyRow = Readonly<{
+  id: PrivacyId;
+  status: 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown';
+}>;
+
 export interface IslandBridge {
-  subscribe(layout: (value: Layout) => void, pointer: (point: Point) => void): void;
+  permissions(): Promise<readonly PrivacyRow[]>;
+  openSettings(id: PrivacyId): Promise<void>;
+  subscribe(layout: (value: Layout) => void, pointer: (point: Point) => void, guide: (visible: boolean) => void): void;
   release(): void;
   hit(value: boolean): void;
 }

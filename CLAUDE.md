@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 目标 | 命令 |
 | --- | --- |
 | 启动灵动岛预览 | `npm run dev:v2` 先构建再启动，改源码后需重启 |
-| 仅构建 | `npm run build:v2` 构建 Electron 三个入口和 macOS Helper，输出到 `v2/dist/` |
+| 仅构建 | `npm run build:v2` 构建主进程、灵动岛与拖动浮窗的页面和预加载脚本，以及 macOS 原生工具，输出到 `v2/dist/` |
 | 静态与契约检查 | `npm run check` 包含封板检查、TypeScript、IPC 契约、Pi SDK 和 UI 规则 |
 | 状态与 IPC 单测 | `node --test test/wick-v2.test.ts`，无需构建 |
 | 单个用例 | `node --test --test-name-pattern='V2 hover' test/wick-v2.test.ts` |
@@ -21,7 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## V2 灵动岛的交互链路
 
-[预览](v2/README.md)使用独立资料目录，草稿只存在于渲染页面。V2 只读复用 V1 的 `MacosHelperSupervisor`、`resolveIslandLayout` 和 `WickMark`，未启动 `HostApp`、Workbench 或用户数据库。
+[预览](v2/README.md)使用独立资料目录，草稿只存在于渲染页面。V2 只读复用 V1 的 `MacosHelperSupervisor` 和 `resolveIslandLayout`，未启动 `HostApp`、Workbench 或用户数据库。
 
 - `v2/main/index.ts` 根据原生屏幕信息定位透明窗口，采样系统指针并换算为窗口坐标。即使鼠标事件穿透窗口，渲染页面也能收到位置。每次页面加载完成时，主进程先恢复穿透，再发送布局和首次采样。
 - `v2/preload/index.ts` 通过 `window.island` 暴露 `v2/core/island.ts` 中的桥接契约。渲染端用 `elementFromPoint` 判断是否命中岛，尺寸变化时也会重新判断。主进程校验发送窗口、主框架和参数后才切换穿透或释放焦点。

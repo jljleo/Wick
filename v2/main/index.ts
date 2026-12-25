@@ -1,14 +1,16 @@
-import { app, BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, shell, systemPreferences } from 'electron';
 import { join } from 'node:path';
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { MacosHelperSupervisor } from '../../src/electron/macos-helper.ts';
 import { resolveIslandLayout } from '../../src/electron/island-machine.ts';
+import { dragPanel } from './drag.ts';
+import { privacyHandlers } from './privacy.ts';
 import { acceptsHit, type Layout } from '../core/island.ts';
 
 app.setName('Wick V2');
 const profile = process.argv.includes('--wick-v2-smoke')
   ? mkdtempSync(join(app.getPath('temp'), 'wick-v2-smoke-'))
-  : join(app.getPath('appData'), 'Wick V2 Preview');
+  : join(app.getPath('appData'), app.isPackaged ? 'Wick V2 Dev' : 'Wick V2 Preview');
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 app.commandLine.appendSwitch('user-data-dir', profile);
 app.setPath('userData', profile);
@@ -18,7 +20,7 @@ async function openIsland() {
   if (process.platform === 'darwin') app.setActivationPolicy('accessory');
   let ready = false;
   const helper = new MacosHelperSupervisor({
-    binaryPath: join(import.meta.dirname, '../native/wick-helper'),
+    binaryPath: join(app.isPackaged ? process.resourcesPath : join(import.meta.dirname, '..'), 'native/wick-helper'),
     onDisplaysChanged: metrics => { if (ready) { displays = metrics; position(); } },
   });
   let displays = await helper.getDisplays().catch(() => []);
@@ -41,6 +43,13 @@ async function openIsland() {
   win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   win.webContents.session.setPermissionCheckHandler(() => false);
   win.setIgnoreMouseEvents(true, { forward: true });
+  const privacy = privacyHandlers(win.webContents, systemPreferences, url => shell.openExternal(url));
+  ipcMain.handle('island:permissions', privacy.list);
+  const showGuide = dragPanel(win, privacy.granted);
+  ipcMain.handle('island:settings', async (event, ...args) => {
+    const id = await privacy.open(event, ...args);
+    if (id) await showGuide(id);
+  });
   ipcMain.on('island:hit', (event, ...args) => {
     if (!acceptsHit(event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame, args)) return;
     win.setIgnoreMouseEvents(!args[0], args[0] ? undefined : { forward: true });
