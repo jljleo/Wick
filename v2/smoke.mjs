@@ -32,7 +32,7 @@ try {
     const ignore = win.setIgnoreMouseEvents.bind(win);
     let passthrough;
     win.setIgnoreMouseEvents = (value, opts) => { passthrough = value; ignore(value, opts); };
-    let point;
+    let point = screen.getCursorScreenPoint();
     screen.getCursorScreenPoint = () => point;
     return {
       move(x, y) { point = { x: bounds.x + Math.round(bounds.width / 2) + x, y: bounds.y + y }; },

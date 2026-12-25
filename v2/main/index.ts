@@ -87,6 +87,7 @@ async function openIsland() {
     wasInside = inside;
   }
   win.webContents.on('did-finish-load', () => {
+    win.setIgnoreMouseEvents(true, { forward: true });
     ready = true;
     position();
     sample();
