@@ -39,6 +39,8 @@ try {
       state() { return { focused: win.isFocused(), passthrough, y: bounds.y, top: display.bounds.y, workTop: display.workArea.y }; },
     };
   });
+  const initial = await app.evaluate(({ screen }) => screen.getCursorScreenPoint());
+  assert.ok(Number.isFinite(initial?.x) && Number.isFinite(initial?.y), 'Expected a valid cursor before the first move');
   const move = (x, y) => cursor.evaluate((c, args) => c.move(...args), [x, y]);
   const state = () => cursor.evaluate(c => c.state());
   const shot = async name => {
@@ -119,6 +121,16 @@ try {
   await expect.poll(width).toBe(88);
   await move(0, 15);
   await mode('hover');
+  await move(0, 150);
+  await page.waitForTimeout(180);
+  await mode('hover');
+  assert.equal((await state()).passthrough, false);
+  await page.reload();
+  await mode('idle');
+  await expect.poll(async () => (await state()).passthrough).toBe(true);
+  await move(0, 14);
+  await mode('hover');
+  await expect.poll(async () => (await state()).passthrough).toBe(false);
   await move(-330, 160);
   await mode('idle');
   assert.deepEqual([consoleErrors, pageErrors], [[], []]);
