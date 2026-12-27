@@ -57,5 +57,6 @@
 
 ## 协作约定
 
-- **手动探索测试**　仅在用户明确调用时执行 [TEAR](.agents/skills/tear/SKILL.md)。实施、审查和交付不自动触发或等待探索测试。工单指定的 TEAR 命令与常规回归仍按要求运行。
+- **V2 状态回归**　开发时用 `npm run test:tear:v2` 单跑模型，收尾用 `npm run test:v2` 串行跑 Node 测试和每个 TEAR 模型 300 轮。改动状态转换、授权或异步资源归属时，检查并按需补充 `v2/test/*.tear.ts`。工单指定的检查仍按要求运行。
+- **手动探索测试**　仅在用户明确调用时运行 [`/tear`](.agents/skills/tear/SKILL.md) 扩大探索范围或轮数。常规回归不依赖手动探索。
 - **并行 worktree**：新 worktree 复用依赖用 `cp -Rc node_modules <worktree>/node_modules`（APFS 克隆）；锁定文件变化时才重装。

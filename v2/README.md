@@ -62,10 +62,14 @@
 
 ### 隔离回归
 
-在仓库根目录运行以下命令。macOS 的真实窗口测试逐个执行。输出路径每次用新目录。
+在仓库根目录安装项目依赖和 V2 依赖，准备 Node 24 和 Bun（CI 使用 1.3.11）。`npm run test:v2` 先串行运行 Node 回归，再自动运行 `v2/test/*.tear.ts`，每个模型 300 轮。根目录 `npm run test:tear` 和 Linux CI 也包含这组模型。
+
+开发中可用 `npm run test:tear:v2` 单跑状态回归。模型直接调用 V2 实现，模拟系统权限、窗口和外部服务，不访问真实账号。失败时保留输出中的复现命令和令牌。单独重跑一个模型可用 `node_modules/.bin/tear test v2/test/settings.tear.ts --runs 300 --seed 42`。扩大探索范围见 [手动 TEAR](../.agents/skills/tear/SKILL.md)。
+
+macOS 的真实窗口测试逐个执行。输出路径每次用新目录。
 
 ```sh
-node --test --test-concurrency=1 test/wick-v2.test.ts v2/test/*.test.mjs
+npm run test:v2
 npm run check
 run=work/verify-evidence/v2-m1-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$run"

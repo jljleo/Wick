@@ -14,7 +14,7 @@ description: 仅在用户明确调用时，用 TEAR 模型测试和属性测试�
 | `/tear` | 本次实现的完整差异，含暂存、未暂存及相关新增文件 | 1,000 |
 | `/tear #123` | 只读查看 `jljleo/Wick` 的指定票及评论，核对该票全部变更 | 3,000 |
 | `/tear spec #123` | 父规格、全部子票及跨票交互，覆盖完整集成差异 | 3,000 |
-| `/tear full` | 所有 TEAR 模型及 PBT | 10,000 |
+| `/tear full` | V2 全部 TEAR 模型及已有的 V2 属性测试 | 10,000 |
 
 用户指定轮数时优先采用。已提交的实现用已知基线到 HEAD 的差异，集成时覆盖各票交界。排除无关在途修改。无法定位目标时说明缺少的基线或工单，不默认扩大到全库。
 
@@ -26,20 +26,23 @@ description: 仅在用户明确调用时，用 TEAR 模型测试和属性测试�
 
 ## 从行为选择测试
 
-- 从验收条件提炼操作与始终应成立的约束，沿调用链查找 `test/*.tear.ts` 和 `test/*.pbt.test.ts`。例如调度器取消后再收到旧任务的完成事件，新任务仍应占有自己的执行槽。
+- 从验收条件提炼操作与始终应成立的约束。V2 变更先沿调用链查找 `v2/test/*.tear.ts` 和对应 Node 测试。旧模型和属性测试位于 `test/*.tear.ts` 和 `test/*.pbt.test.ts`，遵守 V1 封板约定。
 - 操作顺序影响结果时用模型测试，输入组合或转换规律用 PBT。优先扩展已有模型，驱动真实生产入口，用独立预期判断结果。检查生成器能到达目标状态，区分已观察到的路径和仅推测的覆盖。
 - 仅在授权范围内新增或修改相关测试，遵守工单文件归属及只读要求。缺少授权时运行已有用例并列出缺口。保留原断言，不改产品代码、依赖、配置或门禁。使用临时数据和隔离夹具，不连接日常浏览器或真实账户。
 
 ## 执行与复现
 
-需要 Bun 和已安装的项目依赖。以下为调度器示例，按范围替换文件和轮数。先小跑验证夹具，再扩大轮数。保留 SQLite preload。
+需要 Bun 和已安装的项目依赖。先小跑验证夹具，再按调用范围选择命令。V1 封板期间，`/tear full` 只探索 V2。
 
 ```sh
-BUN_OPTIONS="${BUN_OPTIONS:-} --preload $PWD/test/bun-node-sqlite-preload.mjs" \
-  node_modules/.bin/tear test test/execution-scheduler.tear.ts --runs 1000
+# 单个相关模型
+node_modules/.bin/tear test v2/test/interaction.tear.ts --runs 1000
+
+# V2 全量探索
+node_modules/.bin/tear test v2/test/*.tear.ts --runs 10000
 ```
 
-相关属性测试用 `node --test test/path-lock.pbt.test.ts` 这样的单文件命令。全量探索时将上例文件换成 `test/*.tear.ts`，轮数换成 10000，另跑 `npm run test:pbt`。PBT 使用自己的配置。[常规回归](../../../README.md) 的 `npm run test:tear` 固定为 300 轮加 PBT，单独记录。
+如有 V2 属性测试，按自身配置另跑。根目录 `npm run test:tear` 和 `npm run test:pbt` 包含 V1 测试，不用于 V2 专项探索。[V2 常规回归](../../../v2/README.md#隔离回归) 使用 `npm run test:tear:v2`，每个模型 300 轮，结果与手动探索分开记录。
 
 发现失败先暂停该模型扩量，保留原始输出、工具提供的 seed 或回放命令及最小操作序列。隔离复跑，区分产品缺陷、模型假设错误、环境问题和未复现现象。将产品缺陷交回实现环节，修复后重放反例并回归受影响模型。
 

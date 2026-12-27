@@ -47,6 +47,7 @@
 | 开发或只读诊断 | `npm run dev` 或 `npm run doctor`（脱敏） |
 | 静态与契约检查 | `npm run check` |
 | 回归 | `npm run test:ui` 只跑 UI。`npm test` 先构建，再跑 UI 和 Node/Electron。`npm run test:all` 另含模型与属性测试，需 Bun。 |
+| V2 回归 | `npm run test:v2` 串行跑 V2 Node 测试和 TEAR。单跑模型用 `npm run test:tear:v2`，每个模型 300 轮。依赖和复现方法见 [V2 隔离回归](v2/README.md#隔离回归)。 |
 | 无窗口测试 | `npm run build` 后跑 `npm run test:headless`。只扫顶层，[排除的套件](scripts/run-headless-tests.mjs)需单跑。 |
 | 隔离烟测 | 构建后用 `npm run smoke:ui`，可换为 `smoke:voice`、`smoke:desktop` 或 `smoke:dictation`。听写需辅助功能权限。macOS 真实窗口测试与烟测须串行。 |
 | 本地包 | `npm run package:dir` 后跑 `npm run package:smoke`。指定证书时给打包命令追加 `-- -c.mac.identity="<证书标识>"`。 |
