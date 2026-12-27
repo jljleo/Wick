@@ -1,13 +1,26 @@
 ---
 name: verify
-description: "Verify Wick, the local-first Electron desktop assistant (dual window: companion island + workbench), by driving the real app through the repo's isolated Playwright/Electron smoke harness and capturing dark/light screenshots. Use when proving Wick UI behavior, checking a feature before code-review or PR, or capturing review evidence."
+description: "Verify Wick V2 island, settings and packaged macOS journeys, or run frozen V1 regressions. Use for user-facing acceptance, visual review, partial failures and build-specific evidence through isolated Electron smoke tests."
 ---
 
 # Verify Wick
 
-Drive the real built Wick Electron app (workbench main window + companion island) in an isolated temp profile via `scripts/ui-smoke.mjs` (`npm run smoke:ui`) and capture dark/light screenshot proof.
+Choose the target first. For V2 use the [V2 acceptance map](features/README.md#v2-acceptance) and the steps below. The V1 presets only cover the frozen app.
 
-Before driving, read [features/README.md](features/README.md) (baseline preconditions, driving conventions, proof/skip reporting), then the matching feature file.
+## V2 preview and standalone package
+
+From the repository root, follow the [V2 isolated regression commands](../../../v2/README.md#隔离回归). Use a fresh evidence directory and run macOS window tests serially. Keep credentials, callback URLs and unrelated desktop content out of evidence. Never import a real profile.
+
+1. `npm run smoke:v2` builds and drives the preview. Keep its build output and smoke result together as a log.
+2. For a new package, `npm run package:v2` replaces the local build. Preserve any running copy and unsaved work until a switch is authorized. To verify an existing package, skip rebuilding it.
+3. Run `npm run smoke:package:v2` against the exact app to be delivered. For Pi, model and recovery checks use the packaged probes in the linked recipe. Save each command, exit status, stdout and stderr separately.
+4. Check the smoke JSON for `ok: true`, empty `pageErrors` and `consoleErrors`, and nonempty `shots` that survived teardown. Inspect the full-size light and dark captures against the acceptance map. Report what the harness simulated separately from observed window behavior and human acceptance.
+
+Record the app path and SHA-256 of its `Contents/Resources/app.asar` with the run. Match the delivered archive against it. Label older timings, screenshots and probes by their original build, even when the version string is unchanged. For signing or permission changes also verify the app signature and identify any real OS checks still pending.
+
+## V1 regression only
+
+The remaining sections apply to V1. Read [features/README.md](features/README.md) and the matching feature file before driving.
 
 ## Launch
 

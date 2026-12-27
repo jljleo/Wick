@@ -52,6 +52,14 @@ test('only the three fixed macOS panes can be opened', async () => {
 
 test('only an explicit first microphone action asks macOS for consent', async () => {
   const { calls, event, open } = fixture('not-determined');
-  await open(event, 'microphone');
+  assert.equal(await open(event, 'microphone'), undefined);
   assert.deepEqual(calls, ['microphone', ['request', 'microphone']]);
+});
+
+test('麦克风设置区分已拒绝与系统限制，不再次请求授权', async () => {
+  for (const status of ['denied', 'restricted']) {
+    const { calls, event, open } = fixture(status);
+    assert.deepEqual(await open(event, 'microphone'), { id: 'microphone', restricted: status === 'restricted' });
+    assert.deepEqual(calls, ['microphone', 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone']);
+  }
 });

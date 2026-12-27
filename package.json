@@ -23,7 +23,7 @@
     "check:v1-freeze": "node scripts/check-v1-freeze.mjs && node --test v2/test/v1-freeze.test.mjs",
     "check:contracts": "node --test test/contracts.test.ts",
     "check:pi-sdk": "node scripts/check-pi-sdk.mjs",
-    "check:ui": "node scripts/check-ui-guardrails.mjs",
+    "check:ui": "node scripts/check-ui-guardrails.mjs && node --test v2/test/ui-boundary.test.mjs",
     "doctor": "node scripts/doctor.mjs",
     "acceptance:preflight": "node scripts/acceptance-preflight.mjs",
     "demo:m1": "node scripts/m1-demo.mjs",

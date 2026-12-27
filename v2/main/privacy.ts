@@ -39,12 +39,13 @@ export function privacyHandlers(
       check(event, args.length === 1);
       const pane = panes.find(({ id }) => id === args[0]);
       if (!pane) throw new Error('未知的权限类型');
-      if (pane.id === 'microphone' && read(pane).status === 'not-determined') {
+      const micStatus = pane.id === 'microphone' ? read(pane).status : undefined;
+      if (micStatus === 'not-determined') {
         await system.askForMediaAccess('microphone');
         return;
       }
       await openExternal(pane.url);
-      return pane.id;
+      return { id: pane.id, restricted: micStatus === 'restricted' };
     },
   };
 }

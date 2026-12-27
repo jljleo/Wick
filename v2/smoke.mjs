@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { expect } from 'playwright/test';
+import { verifyLifecycles } from './scripts/settings-smoke.mjs';
 
 const out = resolve(process.argv.slice(2).find(arg => arg !== '--packaged') ?? 'work/verify-evidence/wick-v2-' + Date.now());
 await mkdir(out, { recursive: true });
 delete process.env.ELECTRON_RUN_AS_NODE;
+delete process.env.WICK_V2_SMOKE_ID;
 const packaged = process.argv.includes('--packaged');
 const name = packaged ? 'Wick V2' : 'Electron';
 const bundle = resolve(`v2/release/mac${process.arch === 'arm64' ? '-arm64' : ''}/Wick V2.app`);
@@ -17,7 +19,7 @@ const app = await electron.launch({
   timeout: 15000,
 });
 const shots = [], consoleErrors = [], pageErrors = [];
-let profile;
+let profile, baseline;
 try {
   const page = await app.firstWindow({ timeout: 10000 });
   function observe(page) {
@@ -33,7 +35,9 @@ try {
   const mode = value => expect(island).toHaveAttribute('data-mode', value);
   await expect(island).toBeVisible();
   assert.equal(await page.evaluate(() => typeof window.wick), 'undefined');
-  assert.deepEqual(await page.evaluate(() => Object.keys(window.island).sort()), ['hit', 'openSettings', 'permissions', 'release', 'subscribe']);
+  assert.deepEqual(await page.evaluate(() => Object.keys(window.island).sort()),
+    ['hit', 'modelStatus', 'openModelSettings', 'openSettings', 'permissions', 'release', 'subscribe']);
+  assert.equal(await page.evaluate(() => typeof window.settings), 'undefined');
   const cursor = await app.evaluateHandle(({ screen, BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows();
     if (windows.length !== 1) throw new Error('Expected a single island');
@@ -69,6 +73,12 @@ try {
   const host = await state();
   assert.equal(host.y, layout.form === 'notch' ? host.top : host.workTop);
   assert.equal(host.focused, false);
+  assert.equal(await app.evaluate(({ app }) => app.dock.isVisible()), true, 'Dock icon visible');
+  const wake = async event => {
+    await app.evaluate(({ app }, name) => app.emit(name), event);
+    await mode('pinned');
+    assert.equal(app.windows().length, 1);
+  };
   const width = () => island.evaluate(el => el.offsetWidth);
   const actual = await page.evaluate(() => window.island.permissions());
   assert.deepEqual(actual.map(row => row.id), ['accessibility', 'screen', 'microphone']);
@@ -98,6 +108,10 @@ try {
   await mode('pinned');
   await expect(settings).toBeVisible();
   await expect(input).toHaveCount(0);
+  await expect(page.locator('#models, #setup-model')).toHaveCount(0);
+  await expect(page.locator('section')).not.toContainText('模型');
+  await expect(checklist.locator('h1')).toHaveText('开启以下权限以使用 Wick');
+  assert.equal(app.windows().length, 1);
   await expect(checklist).toContainText('屏幕录制');
   const requestMic = page.getByRole('button', { name: '请求麦克风权限' });
   await expect(requestMic).toBeVisible();
@@ -122,10 +136,17 @@ try {
   await expect(input).toHaveCount(0);
   await move(-330, 150);
   await mode('idle');
+  await wake('activate');
+  await expect(settings).toBeVisible();
+  await expect(input).toHaveCount(0);
+  await shot('dock-locked');
+  await page.keyboard.press('Escape');
+  await mode('idle');
   await privacy.evaluate(s => { s.granted = true; });
   await page.reload();
   await mode('idle');
-  await expect(input).toHaveCount(1);
+  await expect(island).toHaveAttribute('data-locked', 'false');
+  await expect(page.locator('#models, input')).toHaveCount(0);
   await expect.poll(width).toBe(layout.width);
   assert.equal(await island.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
   await move(Math.ceil(layout.width / 2) + 2, 14);
@@ -144,7 +165,10 @@ try {
     await page.waitForTimeout(180);
     await mode('hover');
     await expect(checklist).toHaveCount(0);
-    await expect(input).toBeVisible();
+    await expect(page.locator('section button:not(#collapse)')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: '设置模型' })).toBeVisible();
+    await expect(page.locator('section')).not.toContainText('草稿');
+    await expect(input).toHaveCount(0);
     await shot('hover-' + theme);
     await page.locator('#collapse').click();
     await expect.poll(width).toBe(layout.width);
@@ -152,6 +176,21 @@ try {
     await mode('idle');
     assert.equal((await state()).passthrough, true);
   }
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('island:model-status');
+    ipcMain.handle('island:model-status', () => 'unavailable');
+  });
+  await move(0, 14);
+  await mode('hover');
+  await expect(page.locator('#setup-model')).toHaveText('重新选择模型');
+  await expect(page.locator('#models, input')).toHaveCount(0);
+  await move(-330, 150);
+  await mode('idle');
+  // The remaining shell checks exercise a configured island, including reload and permission changes.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('island:model-status');
+    ipcMain.handle('island:model-status', () => 'ready');
+  });
   for (let i = 0; i < 5; i++) {
     await move(0, 14);
     await mode('hover');
@@ -161,6 +200,24 @@ try {
   }
   await move(0, 14);
   await mode('hover');
+  await expect(input).toBeVisible();
+  await expect(page.locator('.empty-chat')).toHaveText('');
+  await expect(page.locator('.empty-chat svg')).toBeVisible();
+  await expect.poll(width).toBe(640);
+  await page.waitForFunction(() => !document.getAnimations().length);
+  const middle = await page.locator('.empty-chat').boundingBox();
+  const field = await input.boundingBox();
+  assert.ok(middle.height >= 184 && middle.y + middle.height <= field.y + 1);
+  await move(0, Math.round(field.y + field.height / 2));
+  await page.waitForTimeout(180);
+  await mode('hover');
+  assert.equal((await state()).passthrough, false);
+  const art = await page.locator('.empty-chat svg').evaluate(svg => {
+    const { y, height } = svg.getBBox();
+    return { top: y, bottom: y + height, limit: svg.viewBox.baseVal.height };
+  });
+  assert.ok(art.top > 0 && art.bottom < art.limit, 'empty state fits without clipping');
+  await shot('empty-chat');
   await island.click({ position: { x: 200, y: layout.height + 12 } });
   await mode('pinned');
   await expect(page.locator('input')).toBeFocused();
@@ -176,6 +233,16 @@ try {
   await expect.poll(width).toBe(layout.width);
   await move(-330, 150);
   await mode('idle');
+  for (const event of ['activate', 'second-instance']) {
+    await wake(event);
+    await wake(event);
+    await expect(input).toHaveValue('wick-v2');
+    await shot('wake-' + event);
+    await page.keyboard.press('Escape');
+    await mode('idle');
+    await expect.poll(() => app.evaluate(({ app, BrowserWindow }) =>
+      !app.isHidden() && app.dock.isVisible() && BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
+  }
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await move(0, 14);
   await mode('hover');
@@ -228,6 +295,7 @@ try {
   await expect(guide.locator('canvas')).toBeVisible();
   await expect(guide.locator('strong')).toHaveText(name);
   assert.equal(await guide.evaluate(() => typeof window.island), 'undefined');
+  assert.equal(await guide.evaluate(() => typeof window.settings), 'undefined');
   const drag = await app.evaluateHandle(({ BrowserWindow, shell }) => {
     const panel = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().endsWith('/drag.html'));
     const calls = { files: [], reveals: [] };
@@ -265,7 +333,6 @@ try {
   const previewPath = join(out, 'drag-preview.png');
   await writeFile(previewPath, Buffer.from(png, 'base64'));
   shots.push(previewPath);
-  console.log('Drag preview', { previewWidth, previewHeight, scales });
   assert.ok(previewWidth >= 80 && previewWidth <= 176 && previewHeight === 36);
   assert.deepEqual(scales, [1]);
   assert.deepEqual(await drag.evaluate(s => s.reveals), []);
@@ -305,6 +372,81 @@ try {
   await expect(checklist.getByText('已开启')).toHaveCount(1);
   await expect(input).toHaveCount(0);
   await shot('partial');
+  // 隔离烟测不会打开系统设置。用同一窗口先占满工作区，再腾出横条的位置。
+  const geometry = process.env.WICK_V2_REAL_SETTINGS_BOUNDS === '1' ? null : await app.evaluateHandle(({ screen }) => {
+    const cp = process.getBuiltinModule('node:child_process');
+    const { PassThrough } = process.getBuiltinModule('node:stream');
+    const { EventEmitter } = process.getBuiltinModule('node:events');
+    const { syncBuiltinESMExports } = process.getBuiltinModule('node:module');
+    const original = cp.spawn;
+    let stream;
+    function move(full) {
+      const { x, y, width, height } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+      stream.write([x, y, width, full ? height : height - 160].join(' ') + '\n');
+    }
+    cp.spawn = (path, args, ...rest) => {
+      if (!path.endsWith('/settings-bounds') || args.length) return original(path, args, ...rest);
+      const watcher = new EventEmitter();
+      stream = watcher.stdout = new PassThrough();
+      watcher.kill = () => stream.end();
+      move(false);
+      return watcher;
+    };
+    syncBuiltinESMExports();
+    return { move, restore() { cp.spawn = original; syncBuiltinESMExports(); } };
+  });
+  const micSettings = page.getByRole('button', { name: '打开麦克风设置' });
+  async function openMic() {
+    const opening = app.waitForEvent('window', { timeout: 4000 });
+    await micSettings.click();
+    const panel = await opening;
+    await expect(panel.getByRole('main', { name: '麦克风授权引导' })).toBeVisible();
+    await expect(panel.locator('strong')).toHaveText(name);
+    await expect(panel.locator('canvas')).toBeVisible();
+    await expect(panel.locator('[draggable=true]')).toHaveCount(0);
+    await expect(panel.getByRole('button')).toHaveCount(1);
+    await expect(panel.locator('main')).not.toContainText('拖到');
+    assert.ok(await panel.evaluate(() => window.innerWidth === 350 &&
+      [...document.querySelectorAll('main, header, strong, .mic-row, .mic-row span')].every(el =>
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)));
+    return panel;
+  }
+  const restricted = await openMic();
+  await expect(restricted.locator('main')).toContainText('受限制');
+  await expect(restricted.locator('main')).not.toContainText('打开右侧开关');
+  await panelShot(restricted, 'mic-restricted');
+  await restricted.getByRole('button', { name: '关闭引导' }).click();
+  await expect.poll(() => restricted.isClosed()).toBe(true);
+  await privacy.evaluate(s => { s.mic = 'denied'; });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(checklist.getByText('受限制')).toHaveCount(0);
+  const mic = await openMic();
+  await expect(mic.locator('main')).toContainText('打开右侧开关');
+  const micWindow = await app.browserWindow(mic);
+  const visible = () => micWindow.evaluate(win => win.isVisible());
+  await expect.poll(visible).toBe(true);
+  if (geometry) {
+    await geometry.evaluate(g => g.move(true));
+    await expect.poll(visible).toBe(false);
+    await move(-330, 150);
+    await mode('idle');
+    await move(0, 14);
+    await mode('hover');
+    await move(-330, 150);
+    await mode('idle');
+    await geometry.evaluate(g => g.move(false));
+    await expect.poll(visible).toBe(true);
+    await geometry.evaluate(g => g.restore());
+  }
+  for (const colorScheme of ['light', 'dark']) {
+    await mic.emulateMedia({ colorScheme });
+    await panelShot(mic, 'mic-' + colorScheme);
+  }
+  await privacy.evaluate(s => { s.mic = 'granted'; });
+  await expect.poll(() => mic.isClosed()).toBe(true);
+  await expect(checklist.getByText('已开启')).toHaveCount(2);
+  await expect(input).toHaveCount(0);
+  assert.deepEqual(await privacy.evaluate(s => s.requests), ['microphone']);
   await privacy.evaluate(s => { s.granted = true; s.accessibility = false; });
   await expect(input).toHaveValue('wick-v2');
   await expect(checklist).toHaveCount(0);
@@ -322,15 +464,22 @@ try {
   await mode('hover');
   await expect.poll(async () => (await state()).passthrough).toBe(false);
   await expect(input).toHaveValue('');
-  assert.deepEqual(await privacy.evaluate(s => s.visits), [accessibility, accessibility, accessibility.replace('Accessibility', 'ScreenCapture'), accessibility]);
+  assert.deepEqual(await privacy.evaluate(s => s.visits), [accessibility, accessibility, accessibility.replace('Accessibility', 'ScreenCapture'), accessibility,
+    accessibility.replace('Accessibility', 'Microphone'), accessibility.replace('Accessibility', 'Microphone')]);
   await page.keyboard.press('Escape');
   await move(-330, 160);
   await mode('idle');
   assert.deepEqual([consoleErrors, pageErrors], [[], []]);
-  console.log(JSON.stringify({ ok: true, layout, host, shots, consoleErrors, pageErrors }, null, 2));
+  baseline = { layout, host, previewWidth, previewHeight, scales };
 } finally {
   await app.close();
   if (profile && dirname(profile) === resolve(tmpdir()) && basename(profile).startsWith('wick-v2-smoke-')) {
     await rm(profile, { recursive: true, force: true });
   }
 }
+
+const result = await verifyLifecycles(out, packaged);
+console.log(JSON.stringify({
+  ...baseline, ...result, shots: [...shots, ...result.shots.map(file => join(out, file))],
+  consoleErrors: [...consoleErrors, ...result.consoleErrors], pageErrors: [...pageErrors, ...result.pageErrors],
+}, null, 2));

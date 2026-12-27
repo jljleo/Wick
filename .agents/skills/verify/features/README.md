@@ -1,6 +1,23 @@
 # Wick verification map
 
-This directory is the maintained source for verifying the user-facing behavior of Wick (the Electron desktop assistant: workbench, island and desktop materials). Read this index before driving the app, then use the matching feature file as the recipe.
+Choose the app generation before driving. Use the V2 paths below for current development. The preset recipes farther down cover V1.
+
+## V2 acceptance
+
+Use the [V2 launch and evidence steps](../SKILL.md#v2-preview-and-standalone-package). Pick the affected journeys and start at the entry point a user sees. A seeded state or direct IPC call can arrange a scenario. Show the visible action and its effect before marking the path covered.
+
+| Journey | What to observe |
+| --- | --- |
+| Island → settings → provider | Reach the requested control from the island. For model availability, change a checkbox, save, inspect the picker, then reopen. Separately dismiss an uncommitted edit and verify the prior choice survives. |
+| Permission guide → system window | Check the guide and target together, including after moving the target or reducing available space. Keep the target row, switch and drag path usable. A cropped guide cannot establish this. If only simulated geometry is available, record that limit and leave real placement for manual verification. |
+| Connection → directory refresh | Exercise success followed by a downstream failure. For example, save a connection, fail directory loading, then retry just the directory. Confirm the saved connection remains visible and the recovery action addresses the failed step. |
+| Settings → exit → reopen | Reuse only the test profile for this journey. Verify persisted choices through the reopened UI and distinguish them from transient drafts. |
+
+Review full-window captures against [Wick design guidance](../../../../DESIGN.md#v2-操作与反馈). At the intended size, identify the primary action, flag duplicate instructions or competing controls, and inspect crowded lists with scrolling active. Compare idle, busy and result states for obscured targets or layout shifts. Check keyboard access and preserve essential cost, privacy and recovery cues.
+
+## V1 regression map
+
+The following preconditions, driving conventions and feature files belong to V1.
 
 ## Baseline preconditions
 

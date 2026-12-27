@@ -1,3 +1,5 @@
+import type { ModelStatus } from './model.ts';
+
 export type Mode = 'idle' | 'hover' | 'pinned' | 'suppressed';
 type Action = 'enter' | 'leave' | 'pin' | 'dismiss';
 
@@ -22,10 +24,19 @@ export type PrivacyRow = Readonly<{
   status: 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown';
 }>;
 
+export function modelAction(status: ModelStatus) {
+  return { setup: '设置模型', ready: '模型设置', reconnect: '重新连接模型', unavailable: '重新选择模型' }[status];
+}
+
+export type GuideState = 'visible' | 'paused' | 'closed';
+
 export interface IslandBridge {
   permissions(): Promise<readonly PrivacyRow[]>;
   openSettings(id: PrivacyId): Promise<void>;
-  subscribe(layout: (value: Layout) => void, pointer: (point: Point) => void, guide: (visible: boolean) => void): void;
+  modelStatus(): Promise<ModelStatus>;
+  openModelSettings(): Promise<boolean>;
+  subscribe(layout: (value: Layout) => void, pointer: (point: Point) => void,
+    guide: (state: GuideState) => void, model: (status: ModelStatus) => void): void;
   release(): void;
   hit(value: boolean): void;
 }

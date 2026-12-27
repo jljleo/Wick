@@ -2,6 +2,20 @@
 
 覆盖当前 SQLite v11 和宿主管理的持久化文件。`taskId` 关联内置任务，`sessionId` 标识参与会话，`runId` 标识一次执行。旧任务可以关联多个会话，发起交办和实际执行的轮次分开记录。下文用 `表.data.属性` 表示 JSON 路径。修改字段、外键、兼容读取或删除策略时，随实现同步本页并核对历史数据测试。
 
+## Wick V2 模型资料
+
+M1 使用当前 V2 资料目录的 `pi/`，不读取下文 V1 的 `data/pi/` 或 SQLite。终端为 `Wick V2 Preview`，独立包为 `Wick V2 Dev`，烟测仅用本次临时目录。目录权限为 0700，文件权限为 0600。主进程通过临时文件和原子替换写入。文件损坏时保留原件，界面只报告类别。
+
+| 文件 | 所有者与内容 | 保留和失效 |
+| --- | --- | --- |
+| `selection.json` | [模型宿主](../v2/main/models.ts) 保存 `null` 或联合键 `providerId`、`modelId` 和可选 `thinkingLevel`。推理档位取 Pi 支持的值，不支持推理时省略 | 首次为空。改选时替换，断开默认服务商时清空。模型失效保留原选择并提示。档位失效时按 medium 映射修复并提示 |
+| `connections/<providerId>.json` | [Pi 凭据存储](../v2/pi/accounts.ts) 保存单个连接的 `version` 随机 UUID、`credential` 和可选的 `catalog`、`disabledModelIds`（停用的模型 ID，缺省全部启用）、`reconnect: true`。文件名仅取已准入服务商 ID | 确认凭据失效时标记需重连，公共目录刷新和重启均保留标记。重新连接成功后原子更换凭据和代次，清除标记、原目录和停用名单。刷新目录和 Pi 轮换令牌均保留停用名单。断开时用 `null` 替换整份内容 |
+| `credential` | [认证准入](../v2/pi/admission.ts) 校验 Pi 原值。API Key 保存 `type=api_key`、`key`，Cloudflare 还保存 `env.CLOUDFLARE_ACCOUNT_ID` 和网关所需的 `CLOUDFLARE_GATEWAY_ID`。OAuth 保存 `type=oauth`、`access`、`refresh`、过期毫秒 `expires` 以及服务商所需的 `clientId`、`scopes`、`gateway` 或 `scope` | 仅供宿主侧 Pi 登录、刷新和调用使用。凭据为受文件权限保护的明文。禁止交给渲染层、日志和验收材料 |
+| `catalog[]` | [Pi 目录适配](../v2/pi/catalog.ts) 保存可见图片输入模型的 `id`、`name`、`api`、`baseUrl`、`reasoning`、`thinkingLevelMap`、`maxTokens` 和 `contextWindow`。地址和适配器须匹配 SDK 内置组合 | 成功刷新后写入，空数组表示无可用模型。网络失败保留同一代的目录。Pi 的原始 ModelsStore 和运行时快照仅在单次操作内存中存在 |
+| `device-id.json` | 主进程在首次 OpenAI 账号登录时生成的安装 UUID 字符串 | 仅在同一 V2 资料目录内复用，断开服务商后保留 |
+
+认证步骤、测试结果和在途操作只存于内存。重启不自动发送测试文字，也不产生 Home 记录。
+
 ## 数据库与迁移
 
 [Store](../src/storage/store.ts) 管理 `tasks.sqlite`，以 `PRAGMA user_version` 记录版本。迁移不重建或清空 `usage_records`，不动 `data/pi/*`。

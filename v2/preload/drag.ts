@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-export type DragInfo = { name: string; id: 'accessibility' | 'screen'; png: Uint8Array<ArrayBuffer> };
+import type { PrivacyId } from '../core/island.ts';
+
+export type DragInfo = { name: string; id: PrivacyId; restricted: boolean; png: Uint8Array<ArrayBuffer> };
 const guide = {
   receive(callback: (info: DragInfo) => void) {
     ipcRenderer.once('guide:app', (_, value) => callback(value));
