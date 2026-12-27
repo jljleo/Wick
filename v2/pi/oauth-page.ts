@@ -8,11 +8,11 @@ function page(title: string, detail: string) {
 <title>${title} · Wick</title>
 <script>history.replaceState(null, '', location.pathname)</script>
 <style>
-:root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,sans-serif}
-body{margin:0;display:grid;place-items:center;min-height:100svh;text-align:center;background:#f5f6f8;color:#1a1c21}
-main{padding:32px}header{display:flex;align-items:center;justify-content:center;gap:10px;font-size:26px;font-weight:700;letter-spacing:-1px}
-svg{width:28px;height:28px}h1{margin:32px 0 10px;font-size:24px}p{margin:0;line-height:1.7;color:#616873}
-@media(prefers-color-scheme:dark){body{background:#191a1d;color:#fafafa}p{color:#b7bdc8}}
+:root{color-scheme:light dark;font:16px Geist,"PingFang SC",system-ui,sans-serif}
+body{margin:0;display:grid;place-items:center;min-height:100svh;text-align:center;background:#fafafa;color:#343434}
+main{padding:32px}header{display:flex;align-items:center;justify-content:center;gap:8px;font-size:26px;font-weight:700;letter-spacing:-1px}
+svg{width:28px;height:28px}h1{margin:32px 0 8px;font-size:20px;font-weight:600}p{margin:0;line-height:1.7;color:#6a6a6a}
+@media(prefers-color-scheme:dark){body{background:#202020;color:#dedede}p{color:#b0b0b0}}
 </style></head><body><main><header><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M2 12v4m6-10v16m6-20v24m6-20v16m6-10v4" stroke="currentColor" stroke-width="3.5" stroke-linecap="round"/></svg>Wick</header>
 <h1>${title}</h1><p>${detail}</p></main></body></html>`;
 }

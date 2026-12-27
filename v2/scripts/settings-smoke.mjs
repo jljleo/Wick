@@ -183,7 +183,7 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
   await snap(stage === 1 ? '32-oauth-reopened' : '36-key-reopened');
   await driver.permission('denied');
   await ui('测试连接').click();
-  await expect(page.getByTitle('文字测试通过').locator('svg')).toBeVisible();
+  await expect(page.getByRole('img', { name: '文字测试通过', exact: true }).locator('svg')).toBeVisible();
   assert.equal(await app.evaluate(() => globalThis.fixture.count('inference')), 1);
   await snap(stage === 1 ? '33-oauth-retested' : '37-key-retested');
   async function reconnect() {
@@ -192,7 +192,7 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await ui('重新测试').click();
     await expect(ui('重新连接')).toBeVisible();
     await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
-    await expect(provider.getByTitle('已连接')).toHaveCount(0);
+    await expect(provider.getByRole('img', { name: '已连接', exact: true })).toHaveCount(0);
     await expect(page.getByRole('alert')).toContainText('凭据已失效');
     if (stage === 1 && await provider.getByText(/账号登录/).count()) {
       await snap('33a-reconnect');
@@ -207,7 +207,7 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
   if (stage === 1) {
     const connectKey = async (defer = false) => {
       await reconnect();
-      if (!defer) await ui('API Key').click();
+      if (!defer) await page.getByRole('radio', { name: 'API Key' }).click();
       const value = await app.evaluate((_, defer) => {
         const fake = globalThis.fixture;
         fake.expected = fake.key + (defer ? '-replaced' : '');
@@ -223,7 +223,7 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await expect(page.getByText('正在获取可用模型…')).toBeVisible();
     await ui('完成').click();
     await expect(provider).toContainText('刷新中…');
-    await expect(provider.getByTitle('刷新中…').locator('svg')).toBeVisible();
+    await expect(provider.getByRole('img', { name: '刷新中…', exact: true }).locator('svg')).toBeVisible();
     await expect.poll(() => app.evaluate(() => !!globalThis.fixture.release)).toBe(true);
     await snap('33b-background');
     await app.evaluate(() => { globalThis.fixture.hold = undefined; globalThis.fixture.release(); });
@@ -231,13 +231,13 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await expect(provider).toContainText('API Key');
     await expect(page.getByText('文字测试通过')).toHaveCount(0);
     await ui('测试连接').click();
-    await expect(page.getByTitle('文字测试通过').locator('svg')).toBeVisible();
+    await expect(page.getByRole('img', { name: '文字测试通过', exact: true }).locator('svg')).toBeVisible();
     await snap('34-key-tested');
     if (theme === 'dark') await connectKey(true);
   } else if (theme === 'dark') {
     await reconnect();
     await expect(page.getByLabel('API Key', { exact: true })).toBeVisible();
-    await ui('账号登录').click();
+    await page.getByRole('radio', { name: '账号登录' }).click();
   }
   return page;
 }
@@ -303,11 +303,11 @@ async function lifecycle({ theme, output, packaged, results }) {
           await expect(island.locator('#models')).toHaveText('模型设置');
           if (theme === 'light') {
             const radio = value => panel.getByRole('radio', { name: value, exact: true });
-            await radio('中').locator('..').click();
+            await radio('中').click();
             await expect(radio('中')).toBeChecked();
             delay = 'selection.json';
             await holdCommit(app, delay);
-            await radio('高').locator('..').click();
+            await radio('高').click();
           }
         } else {
           panel = await restart(context);
@@ -315,7 +315,7 @@ async function lifecycle({ theme, output, packaged, results }) {
           if (stage === 2 && theme === 'light') {
             delay = 'selection.json';
             await holdCommit(app, delay, true);
-            await panel.getByRole('radio', { name: '中', exact: true }).locator('..').click();
+            await panel.getByRole('radio', { name: '中', exact: true }).click();
           }
           if (stage === 2 && theme === 'dark') {
             await app.evaluate(() => { globalThis.fixture.browser = 'hold'; });

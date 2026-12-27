@@ -6,12 +6,13 @@ import { transformSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { createElement } from 'react';
 
-const dom = new JSDOM('<!DOCTYPE html><body></body>', { url: 'https://fixture.invalid' });
+const dom = new JSDOM('<!DOCTYPE html><body></body>', { url: 'https://fixture.invalid', pretendToBeVisual: true });
 const { window } = dom;
-Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, Node: window.Node });
-window.matchMedia = () => ({ matches: false });
-window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+globalThis.window = window;
+for (const key of ['document', 'HTMLElement', 'Element', 'Node', 'KeyboardEvent', 'MouseEvent', 'MutationObserver',
+  'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'HTMLInputElement', 'ShadowRoot']) globalThis[key] = window[key];
+window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+window.HTMLElement.prototype.scrollIntoView = () => {};
 const { render, fireEvent, waitFor, cleanup, act } = await import('@testing-library/react/pure.js');
 registerHooks({ load(url, context, nextLoad) {
   if (url.endsWith('.svg?no-inline')) return { format: 'module', source: "export default 'providers.svg'", shortCircuit: true };
@@ -63,12 +64,12 @@ test('a temporary provider error offers retry without diagnosing a local network
   assert.equal(ui.getByRole('button', { name: '重新测试' }).disabled, false);
 });
 
-test('native secret input clears synchronously on submit, duplicate clicks cannot replay it, an unreadable view removes the dialog', async t => {
+test('secret input clears synchronously on submit, duplicate clicks cannot replay it, an unreadable view removes the dialog', async t => {
   const { ui, calls, gate, click, unreadable } = await screen(t);
   click(/连接第一个服务商/);
-  click(/OpenAI/);
+  fireEvent.click(ui.getByRole('option', { name: /OpenAI/ }));
   assert.equal(calls.filter(c => c.type === 'start').length, 0);
-  click('API Key');
+  fireEvent.click(ui.getByRole('radio', { name: 'API Key' }));
   const secret = await ui.findByLabelText('API Key');
   assert.equal(secret.type, 'password');
   fireEvent.input(secret, { target: { value: 'fixture-secret' } });
@@ -87,6 +88,74 @@ test('native secret input clears synchronously on submit, duplicate clicks canno
 const second = { ...connected, id: 'deepseek', name: 'DeepSeek', models: [
   { name: 'DeepSeek Flash', id: 'deepseek-flash', levels: ['high'] },
 ] };
+
+test('model search chooses the highlighted result, ignores IME keys and restores focus', async t => {
+  const { ui, click, calls, gate } = await screen(t, true, [second]);
+  const trigger = ui.getByRole('button', { name: /切换模型/ });
+  trigger.focus();
+  click(/切换模型/);
+  const input = ui.getByLabelText('搜索模型');
+  await waitFor(() => assert.equal(document.activeElement === input, true));
+  fireEvent.input(input, { inputType: 'insertText', target: { value: 'GPT' } });
+  const highlighted = () => document.getElementById(input.getAttribute('aria-activedescendant'))?.dataset.model;
+  await waitFor(() => assert.equal(highlighted(), 'gpt-5.4'));
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+  assert.ok(ui.getByRole('dialog'));
+  assert.equal(calls.length, 1);
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  await waitFor(() => assert.equal(highlighted(), 'gpt-4.1'));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  assert.deepEqual(calls.at(-1), { type: 'select', selection: { providerId: 'openai', modelId: 'gpt-4.1' } });
+  await act(async () => gate.resolve());
+  await waitFor(() => assert.equal(document.activeElement === trigger, true));
+});
+
+test('provider search accepts Enter and returns to the query before restoring focus on Escape', async t => {
+  const { ui, click, calls } = await screen(t);
+  const trigger = ui.getByRole('button', { name: /连接第一个服务商/ });
+  trigger.focus();
+  fireEvent.click(trigger);
+  const search = () => ui.getByRole('combobox', { name: '搜索服务商' });
+  await waitFor(() => assert.equal(document.activeElement === search(), true));
+  fireEvent.input(search(), { inputType: 'insertText', target: { value: 'openai' } });
+  fireEvent.keyDown(search(), { key: 'Enter' });
+  assert.ok(ui.getByRole('radio', { name: '账号登录', checked: true }));
+  assert.equal(calls.length, 1);
+  click('返回');
+  await waitFor(() => assert.equal(document.activeElement === search(), true));
+  assert.equal(search().value, 'openai');
+  fireEvent.keyDown(search(), { key: 'Escape' });
+  await waitFor(() => assert.equal(document.activeElement === trigger, true));
+  assert.equal(ui.queryByRole('dialog'), null);
+});
+
+test('provider filter closes before the picker and restricts same-id results to the chosen provider', async t => {
+  const { ui, click, calls } = await screen(t, true, [{ ...second, models: connected.models }]);
+  click(/切换模型/);
+  const filter = ui.getByRole('combobox', { name: '按服务商筛选' });
+  filter.focus();
+  fireEvent.keyDown(filter, { key: 'ArrowDown' });
+  const option = await ui.findByRole('option', { name: 'DeepSeek' });
+  fireEvent.keyDown(option, { key: 'Escape' });
+  await waitFor(() => assert.equal(filter.getAttribute('aria-expanded'), 'false'));
+  assert.ok(ui.getByRole('dialog'));
+  fireEvent.keyDown(filter, { key: 'ArrowDown' });
+  const provider = await ui.findByRole('option', { name: 'DeepSeek' });
+  fireEvent.pointerDown(provider, { pointerType: 'mouse' });
+  fireEvent.click(provider);
+  await waitFor(() => assert.equal(filter.textContent, 'DeepSeek'));
+  assert.deepEqual(ui.getAllByRole('option').map(row => row.dataset.provider), ['deepseek', 'deepseek']);
+  const input = ui.getByLabelText('搜索模型');
+  fireEvent.change(input, { target: { value: 'absent' } });
+  assert.match(ui.getByRole('status').textContent, /没有匹配的模型/);
+  click('清空搜索');
+  assert.equal(input.value, '');
+  assert.ok(document.activeElement === input);
+  assert.equal(filter.textContent, 'DeepSeek');
+  assert.deepEqual(ui.getAllByRole('option').map(row => row.dataset.provider), ['deepseek', 'deepseek']);
+  assert.equal(calls.length, 1);
+});
 
 test('refresh in an old panel cannot report success in another provider or block its own refresh', async t => {
   const { ui, click, gate, calls } = await screen(t, true, [second]);
@@ -116,7 +185,7 @@ test('two providers may refresh independently while double-clicking each starts 
 test('an old selection finishing cannot dismiss a newer provider panel', async t => {
   const { ui, click, gate } = await screen(t, true, [second]);
   click(/切换模型/);
-  click(/DeepSeek Flash/);
+  fireEvent.click(ui.getByRole('option', { name: /DeepSeek Flash/ }));
   click('关闭');
   click(/当前默认/);
   await act(async () => gate.resolve());
@@ -150,6 +219,7 @@ for (const partial of [true, false]) test('disconnect reconciles the open dialog
     await gate.promise;
     return partial ? { kind: 'error', error: 'storage' } : send(command);
   };
+  ui.getByRole('button', { name: /当前默认/ }).focus();
   click(/当前默认/);
   click('断开连接');
   click('确认断开');
@@ -161,6 +231,7 @@ for (const partial of [true, false]) test('disconnect reconciles the open dialog
   update({ saving: false, selection: partial ? selection : null, status: partial ? 'reconnect' : 'setup', providers: [provider] });
   await act(async () => gate.resolve());
   assert.equal(!!ui.queryByRole('dialog'), false);
+  await waitFor(() => assert.equal(document.activeElement?.hasAttribute('data-default'), true));
   assert.doesNotMatch(document.body.textContent, /确认断开|账号登录 · 0/);
   if (partial) {
     assert.equal(ui.getAllByRole('alert').length, 1);
@@ -189,7 +260,7 @@ test('cancelling disconnect retains selection, save failure restores radio and a
   assert.ok(!calls.some(c => c.type === 'disconnect'));
   fireEvent.click(ui.getByRole('radio', { name: '高' }));
   await waitFor(() => assert.match(ui.getByRole('alert').textContent, /保存/));
-  assert.equal(ui.getByRole('radio', { name: '中' }).checked, true);
+  assert.equal(ui.getByRole('radio', { name: '中' }).getAttribute('aria-checked'), 'true');
   assert.equal(ui.queryByRole('radio', { name: '默认' }), null);
   const button = ui.getByRole('button', { name: '测试连接' });
   fireEvent.click(button);
@@ -226,14 +297,14 @@ test('provider detail toggles available models and protects the default', async 
   assert.equal(save().disabled, false);
   click('关闭');
   click(/当前默认/);
-  assert.equal(check('GPT-4.1').checked, true);
+  assert.equal(check('GPT-4.1').getAttribute('aria-checked'), 'true');
   fireEvent.click(check('GPT-4.1'));
   await act(async () => click('保存'));
   assert.equal(ui.queryByRole('dialog'), null);
   assert.deepEqual(calls.at(-1), { type: 'save-models', providerId: 'openai', changes: [{ modelId: 'gpt-4.1', enabled: false }] });
   update({ providers: [{ ...connected, models: connected.models.slice(0, 1), disabledModels: connected.models.slice(1) }] });
   click(/当前默认/);
-  assert.equal(check('GPT-4.1').checked, false);
+  assert.equal(check('GPT-4.1').getAttribute('aria-checked'), 'false');
   fireEvent.click(check('GPT-4.1'));
   await act(async () => click('保存'));
   assert.deepEqual(calls.at(-1), { type: 'save-models', providerId: 'openai', changes: [{ modelId: 'gpt-4.1', enabled: true }] });
@@ -257,6 +328,14 @@ test('provider detail separates catalog refresh from account actions', async t =
   assert.deepEqual([...actions.querySelectorAll('button')].map(b => b.textContent), ['断开连接', '保存']);
   const refresh = ui.getByRole('button', { name: '刷新模型目录' });
   assert.ok(refresh.compareDocumentPosition(ui.getByRole('group', { name: '启用模型' })) & Node.DOCUMENT_POSITION_FOLLOWING);
+  await waitFor(() => assert.equal(document.activeElement?.getAttribute('aria-label'), '关闭'));
+  fireEvent.keyDown(document.activeElement, { key: 'Tab' });
+  act(() => {
+    document.activeElement.blur();
+    refresh.focus();
+  });
+  assert.ok(document.activeElement === refresh);
+  assert.equal((await ui.findByRole('tooltip')).textContent, '刷新模型目录');
 });
 
 test('catalog refresh stays icon-only during loading, success and failure', async t => {
@@ -283,12 +362,15 @@ test('catalog refresh stays icon-only during loading, success and failure', asyn
 test('compact model actions keep accessible names, status icons and cost disclosure', async t => {
   const { ui, update, click } = await screen(t, true);
   const card = ui.getByRole('button', { name: /切换模型/ });
-  assert.equal(card.title, '切换模型');
+  fireEvent.keyDown(document.body, { key: 'Tab' });
+  act(() => card.focus());
+  assert.equal((await ui.findByRole('tooltip')).textContent, '切换模型');
+  act(() => card.blur());
   assert.ok(card.querySelector('svg'));
   const row = ui.getByRole('button', { name: /当前默认.*已连接/ });
-  assert.ok(row.querySelector('[title="已连接"] svg'));
+  assert.ok(row.querySelector('[aria-label="已连接"] svg'));
   update({ refreshing: ['openai'], test: 'running' });
-  assert.ok(row.querySelector('[title="刷新中…"] svg'));
+  assert.ok(row.querySelector('[aria-label="刷新中…"] svg'));
   assert.ok(ui.getByRole('status').querySelector('svg'));
   update({ refreshing: [], test: 'passed' });
   assert.ok(ui.getByRole('status').querySelector('svg'));
@@ -303,12 +385,17 @@ test('compact model actions keep accessible names, status icons and cost disclos
 test('provider search goes directly to results and retains the empty state', async t => {
   const { ui, click } = await screen(t);
   click(/连接第一个服务商/);
-  const search = ui.getByRole('searchbox');
+  const search = ui.getByRole('combobox', { name: '搜索服务商' });
   fireEvent.change(search, { target: { value: 'openai' } });
   assert.doesNotMatch(ui.getByRole('dialog').textContent, /搜索结果/);
-  assert.ok(ui.getByRole('button', { name: /OpenAI/ }));
+  assert.ok(ui.getByRole('option', { name: /OpenAI/ }));
   fireEvent.change(search, { target: { value: 'absent' } });
   assert.match(ui.getByRole('dialog').textContent, /没有匹配/);
+  assert.match(ui.getByRole('status').textContent, /没有匹配/);
+  click('清空搜索');
+  assert.equal(search.value, '');
+  assert.ok(document.activeElement === search);
+  assert.ok(ui.getByRole('option', { name: /OpenAI/ }));
 });
 
 test('failed batch save keeps all edits and allows retry', async t => {

@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import { Box, ChevronLeft, CloseCircle, Search } from 'reicon-react';
+import { useEffect } from 'react';
+import { Box } from 'reicon-react';
+import { Modal, type ModalProps } from './ui/dialog.tsx';
 import type { AuthMethod, Failure, ModelCommand, ModelSnapshot } from '../core/model.ts';
 import logos from './settings-logos.svg?no-inline';
 
@@ -41,60 +42,13 @@ export function Logo({ id }: { id?: string }) {
     : id ? <strong>{id.charAt(0).toUpperCase()}</strong> : <Box />}</span>;
 }
 
-type DialogProps = {
-  title: string; icon?: ReactNode; children: ReactNode; close(): void; back?: () => void; error?: Failure; step?: string;
-};
-
-export function Dialog({ title, icon, children, close, back, error, step }: DialogProps) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => {
-      dialog.close();
-      queueMicrotask(() => {
-        if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-default]')?.focus();
-      });
-    };
-  }, []);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    const target = dialog.querySelector<HTMLElement>('[data-focus]:not(:disabled)')
-      ?? dialog.querySelector<HTMLElement>('[aria-label="关闭"]');
-    target?.focus();
-  }, [step, title]);
-  return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e => { e.preventDefault(); close(); }}
-    onKeyDown={event => {
-      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-        event.preventDefault();
-        close();
-      }
-    }}
-    onClick={event => {
-      if (event.target !== event.currentTarget) return;
-      const box = event.currentTarget.getBoundingClientRect();
-      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
-    }}>
-    <div className="head">
-      {back && <button aria-label="返回" className="icon" onClick={back}><ChevronLeft /></button>}
-      {icon}
-      <h2 id="dialog-title" className="grow">{title}</h2>
-      <button aria-label="关闭" className="icon" onClick={close}><CloseCircle /></button>
-    </div>
+export function Dialog({ error, children, ...props }: ModalProps & { error?: Failure }) {
+  // 断开服务商时，打开弹窗的那一行会同时消失。
+  useEffect(() => () => queueMicrotask(() => {
+    if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-default]')?.focus();
+  }), []);
+  return <Modal {...props}>
     {error && <p className="note danger" role="alert">{messages[error]}</p>}
     {children}
-  </dialog>;
-}
-
-export function SearchField({ label, value, update }: { label: string; value: string; update(value: string): void }) {
-  return <label className="search">
-    <Search aria-hidden="true" />
-    <input data-focus type="search" aria-label={label} placeholder={label} value={value} onChange={e => update(e.target.value)}
-      onKeyDown={event => {
-        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          event.currentTarget.closest('dialog')?.querySelector<HTMLButtonElement>('.results button.row:not(:disabled)')?.click();
-        }
-      }} />
-  </label>;
+  </Modal>;
 }

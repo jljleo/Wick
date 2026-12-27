@@ -1,0 +1,69 @@
+@import './neutral.css';
+
+button { display: inline-flex; align-items: center; justify-content: center; text-align: left; gap: 8px; border-radius: 8px; }
+button:where(:hover:not(:disabled)) { background: var(--hover); }
+button:disabled, [aria-disabled="true"] { opacity: .5; cursor: default; }
+button.row:focus-visible { outline-offset: -2px; }
+.primary, .save-models, .reconnect, .plain, .destructive {
+  min-height: 36px; padding: 0 12px; font-weight: 500;
+}
+.primary, .save-models, .reconnect { color: var(--on-primary); background: var(--primary); }
+:is(.primary, .save-models, .reconnect):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 90%, var(--surface));
+}
+.plain { border: 1px solid var(--line); box-shadow: 0 1px 2px #0001; }
+.destructive { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 20%, transparent); }
+.link { color: var(--primary); font-size: 13px; font-weight: 550; padding: 4px 8px; gap: 4px; }
+.link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 4px; }
+.icon { color: var(--sub); width: 28px; height: 28px; }
+
+.segments { display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 4px; border-radius: 12px; background: var(--hover); }
+.segment {
+  cursor: pointer; flex: auto; text-align: center; min-width: 36px; padding: 0 8px;
+  line-height: 28px; font-size: 13px; color: var(--sub); border-radius: 8px;
+}
+.segment:hover { color: var(--ink); }
+.segment[aria-checked="true"] {
+  color: var(--primary); background: light-dark(#fff, #303030); font-weight: 600; box-shadow: 0 1px 3px #0002;
+}
+.checkbox {
+  flex: none; display: grid; place-items: center; width: 16px; height: 16px; cursor: inherit;
+  border: 1px solid light-dark(#858585, #969696); border-radius: 4px; box-shadow: 0 1px 2px #0001;
+}
+.checkbox[aria-checked="true"] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.checkbox svg { width: 14px; height: 14px; }
+.dialog-backdrop { position: fixed; inset: 0; background: light-dark(#00000016, #00000030); }
+.dialog {
+  position: fixed; top: 50%; left: 50%; translate: -50% -50%; overflow: auto;
+  width: min(432px, 94vw); max-height: 94dvh; padding: 24px; border-radius: 16px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); box-shadow: 0 8px 28px #00000014;
+}
+.dialog:focus { outline: none; }
+.dialog .head { gap: 8px; margin: 0 0 16px; }
+.dialog h2 { font-size: 18px; }
+.dialog .head .icon:first-child { margin-left: -4px; }
+.dialog .head .icon:last-child { margin-right: -4px; }
+.search, .field input, .select-trigger {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 12px;
+  background: light-dark(#fff, #ffffff08); border: 1px solid light-dark(#e5e5e5, #ffffff26);
+  border-radius: 8px; font-size: 14px; color: var(--ink); box-shadow: 0 1px 2px #0000000d;
+}
+.search:focus-within, .field input:focus, .select-trigger:focus-visible {
+  outline: none; border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+.search input { min-width: 0; flex: 1; padding: 0; border: 0; background: none; outline: none; }
+.search input::-webkit-search-cancel-button { filter: grayscale(1); cursor: pointer; }
+.search svg, .select-trigger svg { color: var(--sub); width: 16px; height: 16px; }
+.select-trigger { margin-top: 12px; justify-content: space-between; }
+.select-positioner { z-index: 1; }
+.select-popup {
+  width: var(--anchor-width); max-height: var(--available-height); overflow-y: auto;
+  background: var(--surface); padding: 4px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 4px 12px #0002;
+}
+.select-item { display: flex; align-items: center; padding: 8px; gap: 8px; cursor: pointer; border-radius: 8px; }
+.select-indicator { margin-left: auto; }
+.select-item[data-selected], .results [aria-current="true"] { background: var(--hover); font-weight: 550; }
+[role="option"][data-highlighted] {
+  background: var(--tint); outline: 2px solid var(--ring); outline-offset: -2px;
+}

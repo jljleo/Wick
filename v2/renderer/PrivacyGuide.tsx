@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Accessibility, Check, Mic, Monitor } from 'reicon-react';
 import type { PrivacyId, PrivacyRow } from '../core/island.ts';
+import { Button } from './ui/basic.tsx';
 
 const permissions = {
   accessibility: { title: '辅助功能', Icon: Accessibility },
@@ -36,15 +37,17 @@ export function PrivacyGuide({ rows, refresh }: Props) {
           const { title, Icon } = permissions[id];
           const granted = status === 'granted';
           const request = id === 'microphone' && status === 'not-determined';
+          const action = opening === id ? '等待中…' : failed === id ? '重试' : status === 'restricted' ? '查看' : '开启';
+          const target = request ? '请求麦克风权限' : `打开${title}设置`;
           return <li key={id}>
             <Icon size={21} aria-hidden="true" />{title}
             {!granted && (failed === id ? <span role="alert">无法打开</span> :
               status === 'restricted' ? <span>受限制</span> : status === 'unknown' ? <span>无法读取</span> : null)}
             {granted ? <span className="granted"><Check size={17} aria-hidden="true" />已开启</span> :
-              <button aria-label={request ? '请求麦克风权限' : `打开${title}设置`}
+              <Button aria-label={`${action}，${target}`}
                 aria-disabled={opening !== undefined} onClick={() => open(id)}>
-                {opening === id ? '等待中…' : failed === id ? '重试' : status === 'restricted' ? '查看' : '开启'}
-              </button>}
+                {action}
+              </Button>}
           </li>;
         })}
       </ul>}

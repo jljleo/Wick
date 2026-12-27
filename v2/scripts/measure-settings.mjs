@@ -28,7 +28,7 @@ for (let i = 0; i < 5; i++) {
     assert.equal(await button.isEnabled(), true);
     const open = Math.round(performance.now() - start);
     await button.click();
-    const field = page.getByRole('searchbox');
+    const field = page.getByRole('combobox');
     await field.waitFor();
     const searchable = Math.round(performance.now() - start);
     const input = performance.now();

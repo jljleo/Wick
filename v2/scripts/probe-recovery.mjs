@@ -87,7 +87,7 @@ for (const theme of ['light', 'dark']) {
     await expect(page.getByText(/这一步已失效|正在结束/)).toHaveCount(0);
     assert.equal(await count(), 0);
     await retry.click();
-    await expect(page.getByTitle('文字测试通过').locator('svg')).toBeVisible();
+    await expect(page.getByRole('img', { name: '文字测试通过', exact: true }).locator('svg')).toBeVisible();
     assert.equal(await count(), 1);
     await shot('39-retried');
     await app.evaluate(() => { globalThis.fixture.fault.catalog = 401; });

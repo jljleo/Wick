@@ -4,6 +4,9 @@ import { Box, ChevronRight, ChevronUp } from 'reicon-react';
 import { modelAction, nextMode, type IslandBridge, type Mode, type Point, type PrivacyRow } from '../core/island.ts';
 import type { ModelStatus } from '../core/model.ts';
 import { PrivacyGuide } from './PrivacyGuide.tsx';
+import { Button, Input } from './ui/basic.tsx';
+import { Hint } from './ui/hint.tsx';
+import './ui/embedded-font.ts';
 import './island.css';
 
 declare global { interface Window { island: IslandBridge } }
@@ -83,25 +86,27 @@ function renderIsland() {
   const action = failed ? '重试打开设置' : status && modelAction(status);
   flushSync(() => root.render(
     <main aria-label="Wick 灵动岛" data-mode={mode} data-locked={!active} data-setup={active && setup}>
-      <button id="trigger" aria-label="展开 Wick" hidden={open} />
+      <Button id="trigger" aria-label="展开 Wick" hidden={open} />
       <section inert={!open || checking}>
-        <button id="collapse" aria-label="收起 Wick" title="收起 (Esc)"><ChevronUp size={18} /></button>
+        <Hint text={open ? '收起 (Esc)' : undefined} side="left">
+          <Button id="collapse" aria-label="收起 Wick"><ChevronUp size={18} /></Button>
+        </Hint>
         {active ? <>
           <header>Wick <small>V2 预览</small>
-            {showDraft && <button id="models" disabled={opening}>
+            {showDraft && <Button id="models" disabled={opening}>
               <Box size={18} />{action}<ChevronRight size={16} />
-            </button>}
+            </Button>}
           </header>
           {setup && <div className="setup">
             {status === 'unavailable'
               ? <div><strong>默认模型暂不可用</strong><p>请检查服务商连接和模型选择。</p></div>
               : <div><strong>尚未选择默认模型</strong><p>先连接服务商，再选择默认模型。</p></div>}
-            <button id="setup-model" disabled={opening}>
+            <Button id="setup-model" disabled={opening}>
               {action}<ChevronRight aria-hidden="true" size={16} />
-            </button>
+            </Button>
           </div>}
           {showDraft && <EmptyChat />}
-          {showDraft && <input aria-label="本地草稿" autoComplete="off" spellCheck={false} placeholder="写下草稿…"
+          {showDraft && <Input aria-label="本地草稿" autoComplete="off" spellCheck={false} placeholder="写下草稿…"
             defaultValue={draft} onChange={event => { draft = event.currentTarget.value; }} />}
         </> : <PrivacyGuide rows={rows} refresh={refresh} />}
       </section>

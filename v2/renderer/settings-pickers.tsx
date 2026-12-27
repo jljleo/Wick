@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight } from 'reicon-react';
 import type { Failure, ModelSnapshot, ProviderInfo, Selection } from '../core/model.ts';
-import { common, Dialog, Logo, catalogMessages, methodName, SearchField, type Run } from './settings-common.tsx';
+import { common, Dialog, Logo, catalogMessages, methodName, type Run } from './settings-common.tsx';
+import { Button } from './ui/basic.tsx';
+import { NoMatches, Option, Options, SearchList, Select } from './ui/pickers.tsx';
 
 export type Browse = { query: string; expanded: boolean; scroll: number };
 type Props = { model: ModelSnapshot; close(): void; error?: Failure };
@@ -10,9 +12,13 @@ export function Providers({ model, browse, close, connect }: Props & {
   browse: Browse; connect(p: ProviderInfo, previous: Browse): void;
 }) {
   const [query, setQuery] = useState(browse.query);
+  const search = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState(browse.expanded);
   const box = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { box.current!.scrollTop = browse.scroll; }, []);
+  const restore = useCallback((node: HTMLDivElement | null) => {
+    box.current = node;
+    if (node) node.scrollTop = browse.scroll;
+  }, [browse.scroll]);
   const q = query.trim().toLowerCase();
   const matches = model.providers.filter(p => !p.method && (p.name + ' ' + p.id).toLowerCase().includes(q));
   const list = q || expanded ? matches : matches.toSorted((a, b) => {
@@ -20,18 +26,22 @@ export function Providers({ model, browse, close, connect }: Props & {
     return rank(a.id) - rank(b.id);
   }).slice(0, 5);
   return <Dialog title="添加服务商" close={close}>
-    <SearchField label="搜索服务商" value={query} update={v => { setQuery(v); box.current!.scrollTop = 0; }} />
-    <div className="results" ref={box}>
-      {!q && !expanded && <p className="caption">常用服务商</p>}
-      {list.map(p => <button key={p.id} className="row provider" data-provider={p.id}
-        onClick={() => connect(p, { query, expanded, scroll: box.current!.scrollTop })}>
-        <Logo id={p.id} /><span className="grow">{p.name}</span>
-        <small>{p.methods.map(methodName).join(' / ')}</small><ChevronRight />
-      </button>)}
-      {!list.length && <p className="note">没有匹配的未连接服务商。</p>}
-      {list.length < matches.length && <button className="link all" onClick={() => setExpanded(true)}>
-        查看全部 {matches.length} 个服务商 <ChevronDown /></button>}
-    </div>
+    <SearchList inputRef={search} label="搜索服务商" query={query} items={list} update={v => { setQuery(v); box.current!.scrollTop = 0; }}
+      choose={p => connect(p, { query, expanded, scroll: box.current!.scrollTop })}>
+      <div className="results" ref={restore}>
+        {list.length > 0 && !q && !expanded && <p className="caption">常用服务商</p>}
+        <Options>
+          {list.map(p => <Option key={p.id} value={p} className="row provider" data-provider={p.id}>
+            <Logo id={p.id} /><span className="grow">{p.name}</span>
+            <small>{p.methods.map(methodName).join(' / ')}</small><ChevronRight />
+          </Option>)}
+        </Options>
+        {!list.length && (q ? <NoMatches>没有匹配的未连接服务商。</NoMatches>
+          : <p className="note" role="status">暂无可添加的服务商。</p>)}
+        {list.length < matches.length && <Button className="link all" onClick={() => { setExpanded(true); search.current?.focus(); }}>
+          查看全部 {matches.length} 个服务商 <ChevronDown /></Button>}
+      </div>
+    </SearchList>
   </Dialog>;
 }
 
@@ -51,28 +61,29 @@ export function Picker({ model, error, close, run, filter, add }: Props & { run:
     if (await run({ type: 'select', selection })) close();
   }
   return <Dialog title={model.selection ? '切换模型' : '选择默认模型'} close={close} error={error}>
-    <SearchField value={query} label="搜索模型" update={v => { setQuery(v); box.current!.scrollTop = 0; }} />
-    <select aria-label="按服务商筛选" value={source} onChange={e => { setSource(e.target.value); box.current!.scrollTop = 0; }}>
-      <option value="">全部已连接服务商</option>
-      {connected.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-    </select>
-    <div className="results" ref={box}>
-      {rows.map(({ p, m, current }) => <button key={p.id + ':' + m.id} className="row" data-model={m.id}
-        data-provider={p.id} aria-current={current || undefined} disabled={model.saving}
-        onClick={() => choose({ providerId: p.id, modelId: m.id })}>
-        <Logo id={p.id} /><span className="grow">{m.name}<small>{p.name} · {m.id}</small></span>
-        {current && <Check aria-label="已选" />}
-      </button>)}
-      {!rows.length && <>
-        <p className="note">{q ? '没有匹配的模型' : loading ? '正在获取可用模型…' :
-          !provider?.issue && (provider ? provider.disabledModels?.length : connected.some(p => p.disabledModels?.length))
-            ? '请在服务商详情中启用模型。' : catalogMessages[provider?.issue ?? 'empty']}</p>
-        {!q && <div className="actions">
-          {provider && <button className="link" disabled={loading}
-            onClick={() => run({ type: 'refresh', providerId: provider.id })}>刷新模型目录</button>}
-          <button className="link" onClick={add}>添加服务商</button>
-        </div>}
-      </>}
-    </div>
+    <SearchList label="搜索模型" query={query} items={rows} update={v => { setQuery(v); box.current!.scrollTop = 0; }}
+      choose={({ p, m }) => choose({ providerId: p.id, modelId: m.id })}>
+      <Select label="按服务商筛选" value={source} update={id => { setSource(id); box.current!.scrollTop = 0; }}
+        options={[{ value: '', label: '全部已连接服务商' }, ...connected.map(p => ({ value: p.id, label: p.name }))]} />
+      <div className="results" ref={box}>
+        <Options>
+          {rows.map(row => <Option key={row.p.id + ':' + row.m.id} value={row} className="row" data-model={row.m.id}
+            data-provider={row.p.id} aria-current={row.current || undefined} disabled={model.saving}>
+            <Logo id={row.p.id} /><span className="grow">{row.m.name}<small>{row.p.name} · {row.m.id}</small></span>
+            {row.current && <Check aria-label="已选" />}
+          </Option>)}
+        </Options>
+        {!rows.length && (q ? <NoMatches>没有匹配的模型</NoMatches> : <>
+          <p className="note" role="status">{loading ? '正在获取可用模型…' :
+            !provider?.issue && (provider ? provider.disabledModels?.length : connected.some(p => p.disabledModels?.length))
+              ? '请在服务商详情中启用模型。' : catalogMessages[provider?.issue ?? 'empty']}</p>
+          <div className="actions">
+            {provider && <Button className="link" disabled={loading}
+              onClick={() => run({ type: 'refresh', providerId: provider.id })}>刷新模型目录</Button>}
+            <Button className="link" onClick={add}>添加服务商</Button>
+          </div>
+        </>)}
+      </div>
+    </SearchList>
   </Dialog>;
 }

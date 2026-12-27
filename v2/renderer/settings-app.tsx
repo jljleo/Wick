@@ -5,6 +5,9 @@ import type { SettingsBridge, SettingsView } from '../core/settings.ts';
 import { Dialog, Logo, catalogMessages, messages, methodName, type Run } from './settings-common.tsx';
 import { Connect } from './settings-connect.tsx';
 import { Picker, Providers, type Browse } from './settings-pickers.tsx';
+import { Button } from './ui/basic.tsx';
+import { Hint } from './ui/hint.tsx';
+import { Checkbox, IconButton, Segments } from './ui/controls.tsx';
 
 declare global { interface Window { settings: SettingsBridge } }
 const names: Record<Level, string> = { off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
@@ -16,9 +19,11 @@ type Panel =
 
 function StatusIcon({ label, busy = false }: { label: string; busy?: boolean }) {
   const Icon = busy ? Loader : CheckCircle;
-  return <span className={busy ? 'status-icon loading' : 'status-icon success'} title={label}>
-    <Icon aria-hidden="true" /><span className="sr-only">{label}</span>
-  </span>;
+  return <Hint text={label}>
+    <span className={busy ? 'status-icon loading' : 'status-icon success'} role="img" aria-label={label}>
+      <Icon aria-hidden="true" /><span className="sr-only">{label}</span>
+    </span>
+  </Hint>;
 }
 
 function ProviderDetail({ provider, model, run, close, remove }: {
@@ -52,12 +57,12 @@ function ProviderDetail({ provider, model, run, close, remove }: {
     <div className="catalog-tools">
       <span>{methodName(provider.method!)}</span>
       {choices.length > 0 && <span className="grow" role="status">已选 {count} / {choices.length} 个模型</span>}
-      <button aria-label="刷新模型目录" title="刷新模型目录" aria-busy={refreshing}
+      <IconButton label="刷新模型目录" aria-busy={refreshing}
         className={refreshed ? 'success' : undefined} disabled={refreshing || locked} onClick={async () => {
           setRefreshed(false);
           const result = await run({ type: 'refresh', providerId: provider.id });
           if (result?.providers.some(p => p.id === provider.id && p.method && !p.issue)) setRefreshed(true);
-        }}><RefreshIcon aria-hidden="true" /></button>
+        }}><RefreshIcon aria-hidden="true" /></IconButton>
       <span className="sr-only" role="status">{refreshing ? '正在刷新模型目录' : refreshed ? '目录已刷新' : ''}</span>
     </div>
     {provider.issue && !refreshing && <p className={provider.issue === 'reconnect' ? 'note danger' : 'note warning'} role="alert">{catalogMessages[provider.issue]}</p>}
@@ -65,13 +70,13 @@ function ProviderDetail({ provider, model, run, close, remove }: {
       {choices.map(item => <label key={item.id}>
         <span>{item.name}</span>
         {item.id === current && <small>当前默认</small>}
-        <input type="checkbox" checked={draft.get(item.id) ?? item.enabled} disabled={item.id === current || locked}
-          onChange={event => setDraft(new Map(draft).set(item.id, event.currentTarget.checked))} />
+        <Checkbox checked={draft.get(item.id) ?? item.enabled} disabled={item.id === current || locked}
+          onCheckedChange={checked => setDraft(new Map(draft).set(item.id, checked))} />
       </label>)}
     </div>}
     <div className="connection-actions" role="group" aria-label="连接管理">
-      <button className="danger" disabled={connectionLocked} onClick={remove}>断开连接</button>
-      <button className="save-models" disabled={locked || refreshing || !changes.length} onClick={save}>保存</button>
+      <Button className="danger" disabled={connectionLocked} onClick={remove}>断开连接</Button>
+      <Button className="save-models" disabled={locked || refreshing || !changes.length} onClick={save}>保存</Button>
     </div>
   </>;
 }
@@ -110,29 +115,27 @@ function ModelPage({ model, run, error, clear, testPending }: {
         {test === 'running' ? <span role="status"><StatusIcon busy label="正在测试…" /></span>
           : testPending && (!test || test === 'cancelled') && <span role="status">正在结束上次测试…</span>}
         {test === 'running'
-          ? <button className="link" onClick={() => run({ type: 'stop-test' })}>取消测试</button>
-          : <button className="link" disabled={testPending || saving || !!model.auth} onClick={() => run({ type: 'test' })}>
-            {test ? '重新测试' : '测试连接'}</button>}
+          ? <Button className="link" onClick={() => run({ type: 'stop-test' })}>取消测试</Button>
+          : <Button className="link" disabled={testPending || saving || !!model.auth} onClick={() => run({ type: 'test' })}>
+            {test ? '重新测试' : '测试连接'}</Button>}
       </div>}
     </div>
     <div className="group">
-      <button className="row hero" title={selection && connected.length ? '切换模型' : undefined} data-default disabled={saving} onClick={() => connected.length ? pick() : add()}>
-        <Logo id={source?.id} />
-        <span className="grow">
-          <strong>{selected?.name ?? selection?.modelId ?? (connected.length ? '选择默认模型' : '连接第一个服务商')}</strong>
-          {selection && <small>{source?.name ?? selection.providerId}{!available && ' · 暂不可用'}</small>}
-        </span>
-        {selection && connected.length ? <><span className="sr-only">切换模型</span><ChevronDown aria-hidden="true" /></> : <ChevronRight />}
-      </button>
+      <Hint text={selection && connected.length ? '切换模型' : undefined}>
+        <Button className="row hero" data-default disabled={saving} onClick={() => connected.length ? pick() : add()}>
+          <Logo id={source?.id} />
+          <span className="grow">
+            <strong>{selected?.name ?? selection?.modelId ?? (connected.length ? '选择默认模型' : '连接第一个服务商')}</strong>
+            {selection && <small>{source?.name ?? selection.providerId}{!available && ' · 暂不可用'}</small>}
+          </span>
+          {selection && connected.length ? <><span className="sr-only">切换模型</span><ChevronDown aria-hidden="true" /></> : <ChevronRight />}
+        </Button>
+      </Hint>
       {available && selected.levels.length > 1 && <div className="row reason">
         <span id="strength">推理强度</span>
-        <div className="segments" role="radiogroup" aria-labelledby="strength">
-          {selected.levels.map(level => <label key={level}>
-            <input type="radio" name="strength" value={level} disabled={saving} checked={selection.thinkingLevel === level}
-              onChange={() => run({ type: 'select', selection: { ...selection, thinkingLevel: level } })} />
-            <span>{names[level]}</span>
-          </label>)}
-        </div>
+        <Segments<Level> options={selected.levels} label={level => names[level]} aria-labelledby="strength"
+          name="strength" disabled={saving} value={selection.thinkingLevel}
+          onValueChange={thinkingLevel => run({ type: 'select', selection: { ...selection, thinkingLevel } })} />
       </div>}
     </div>
     {available && <p className="note">测试仅发短文本。推理和回复可能消耗额度，限额因模型而异。</p>}
@@ -147,14 +150,14 @@ function ModelPage({ model, run, error, clear, testPending }: {
     {error && !panel && !(disconnected && error === 'storage') && <p className="note danger" role="alert">{messages[error]}</p>}
     {connected.length > 0 && <>
       <div className="head"><h2>服务商</h2>
-        {connected.length < model.providers.length && <button className="link" onClick={add}><Plus />添加服务商</button>}
+        {connected.length < model.providers.length && <Button className="link" onClick={add}><Plus />添加服务商</Button>}
       </div>
       <div className="group">{connected.map(p => {
         const refreshing = model.refreshing.includes(p.id);
         const expired = p.issue === 'reconnect';
         const failedTest = selection?.providerId === p.id && (test === 'offline' || test === 'timeout' || test === 'limited');
         return <div key={p.id} className="connection-row">
-          <button className="row" data-detail={p.id} onClick={() => open({ page: 'detail', id: p.id })}>
+          <Button className="row" data-detail={p.id} onClick={() => open({ page: 'detail', id: p.id })}>
             <Logo id={p.id} />
             <span className="grow" id={'connection-' + p.id}>{p.name}<small>{methodName(p.method!)}{selection?.providerId === p.id && ' · 当前默认'}</small>
               {p.issue && !expired && !refreshing && <small className="warning">{catalogMessages[p.issue]}{(p.issue === 'offline' || p.issue === 'timeout') && !!p.models.length && ' 已保留本机目录。'}</small>}
@@ -164,9 +167,9 @@ function ModelPage({ model, run, error, clear, testPending }: {
               : p.issue || failedTest ? <><AlertTriangle className="warning" aria-hidden="true" /><span className="sr-only">已连接</span></>
               : <StatusIcon label="已连接" />}
             <ChevronRight />
-          </button>
-          {expired && !refreshing && <button className="reconnect" aria-describedby={'connection-' + p.id}
-            disabled={saving || !!model.auth} onClick={() => connect(p)}>重新连接</button>}
+          </Button>
+          {expired && !refreshing && <Button className="reconnect" aria-describedby={'connection-' + p.id}
+            disabled={saving || !!model.auth} onClick={() => connect(p)}>重新连接</Button>}
         </div>;
       })}</div>
     </>}
@@ -184,8 +187,8 @@ function ModelPage({ model, run, error, clear, testPending }: {
       <p>此设备上的连接凭据和模型目录将被清除。{selection?.providerId === provider.id
         ? '当前默认模型将被清空，请重新选择。' : '其他服务商和默认选择不受影响。'}</p>
       <div className="actions">
-        <button data-focus className="plain" disabled={saving} onClick={close}>取消</button>
-        <button className="destructive" disabled={saving} onClick={() => disconnect(provider.id)}>确认断开</button>
+        <Button data-focus className="plain" disabled={saving} onClick={close}>取消</Button>
+        <Button className="destructive" disabled={saving} onClick={() => disconnect(provider.id)}>确认断开</Button>
       </div>
     </Dialog>}
   </>;
@@ -242,8 +245,8 @@ export function Settings() {
         <path d="M3 13v4M9 7v16M15 3v24M21 9v12M27 13v4" /></svg>Wick</div>
       <div className="active" aria-current="page"><Box />模型</div>
       <div className="grow" />
-      <button onClick={() => setDark(!dark)}>{dark ? <Sun /> : <Moon />}{dark ? '浅色外观' : '深色外观'}</button>
-      <button onClick={() => window.settings.run({ type: 'quit' }).catch(() => setError('closing'))}><Power />退出 Wick V2</button>
+      <Button onClick={() => setDark(!dark)}>{dark ? <Sun /> : <Moon />}{dark ? '浅色外观' : '深色外观'}</Button>
+      <Button onClick={() => window.settings.run({ type: 'quit' }).catch(() => setError('closing'))}><Power />退出 Wick V2</Button>
     </aside>
     <main>
       <h1>模型</h1>
@@ -251,7 +254,7 @@ export function Settings() {
         clear={() => { panel.current++; setError(undefined); }} />
         : view?.kind === 'unreadable' || error ? <div className="notice">
           <p role="alert">无法读取本地配置。为保护原有内容，已停止修改。</p>
-          <button className="link" onClick={() => run({ type: 'read' })}>重新读取</button>
+          <Button className="link" onClick={() => run({ type: 'read' })}>重新读取</Button>
         </div> : <p className="notice" role="status">正在读取本机配置…</p>}
     </main>
   </div>;

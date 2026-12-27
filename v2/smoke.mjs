@@ -18,6 +18,11 @@ const app = await electron.launch({
   args: [...(packaged ? [] : [resolve('v2/dist/main/index.mjs')]), '--wick-v2-smoke'],
   timeout: 15000,
 });
+async function expectGeist(page) {
+  await expect.poll(() => page.evaluate(() =>
+    [...document.fonts].some(face => face.family === 'Geist' && face.status === 'loaded'))).toBe(true);
+}
+
 const shots = [], consoleErrors = [], pageErrors = [];
 let profile, baseline;
 try {
@@ -113,7 +118,7 @@ try {
   await expect(checklist.locator('h1')).toHaveText('开启以下权限以使用 Wick');
   assert.equal(app.windows().length, 1);
   await expect(checklist).toContainText('屏幕录制');
-  const requestMic = page.getByRole('button', { name: '请求麦克风权限' });
+  const requestMic = page.getByRole('button', { name: '开启，请求麦克风权限' });
   await expect(requestMic).toBeVisible();
   assert.deepEqual(await privacy.evaluate(s => s.requests), []);
   await expect(page.getByText(/稍后|查看权限|完成/)).toHaveCount(0);
@@ -123,7 +128,7 @@ try {
   await expect(page.locator('.activation button svg')).toHaveCount(0);
   await shot('activation');
   await requestMic.click();
-  await expect(page.getByRole('button', { name: '打开麦克风设置' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '开启，打开麦克风设置' })).toBeVisible();
   await expect(input).toHaveCount(0);
   assert.deepEqual(await privacy.evaluate(s => s.requests), ['microphone']);
   await privacy.evaluate(s => { s.mic = 'restricted'; });
@@ -133,6 +138,7 @@ try {
   await mode('hover');
   await expect(settings).toBeVisible();
   await expect(checklist).toContainText('受限制');
+  await expect(checklist.getByRole('button', { name: '查看，打开麦克风设置' })).toHaveText('查看');
   await expect(input).toHaveCount(0);
   await move(-330, 150);
   await mode('idle');
@@ -152,6 +158,7 @@ try {
   await move(Math.ceil(layout.width / 2) + 2, 14);
   await page.waitForTimeout(140);
   await mode('idle');
+  await expectGeist(page);
   await shot('idle');
   for (const theme of ['dark', 'light']) {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'no-preference' });
@@ -169,6 +176,7 @@ try {
     await expect(page.getByRole('button', { name: '设置模型' })).toBeVisible();
     await expect(page.locator('section')).not.toContainText('草稿');
     await expect(input).toHaveCount(0);
+    await expect(page.locator('#setup-model')).toHaveCSS('background-color', 'rgb(144, 188, 255)');
     await shot('hover-' + theme);
     await page.locator('#collapse').click();
     await expect.poll(width).toBe(layout.width);
@@ -221,6 +229,9 @@ try {
   await island.click({ position: { x: 200, y: layout.height + 12 } });
   await mode('pinned');
   await expect(page.locator('input')).toBeFocused();
+  await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await mode('pinned');
+  await expect(input).toBeFocused();
   await page.keyboard.type('wick-v2');
   await move(-330, 150);
   await page.waitForTimeout(180);
@@ -276,11 +287,13 @@ try {
   await settings.focus();
   await page.keyboard.press('Enter');
   await expect(settings).toBeDisabled();
+  await expect(checklist.getByRole('button', { name: '等待中…，打开辅助功能设置' })).toHaveText('等待中…');
   await page.keyboard.press('Enter');
   await shot('waiting');
   await privacy.evaluate(s => s.reject(new Error('Settings unavailable')));
   await expect(checklist.getByRole('alert')).toContainText('无法打开');
   await expect(settings).toBeFocused();
+  await expect(checklist.getByRole('button', { name: '重试，打开辅助功能设置' })).toHaveText('重试');
   await shot('retry');
   const nextPanel = app.waitForEvent('window', { timeout: 4000 });
   await page.keyboard.press('Enter');
@@ -291,9 +304,10 @@ try {
   assert.deepEqual(await privacy.evaluate(s => s.visits), [accessibility, accessibility]);
   await guide.emulateMedia({ colorScheme: 'light' });
   await expect(guide.locator('header')).toContainText('辅助功能');
-  await expect(guide.getByText('在访达中显示')).toHaveCount(0);
+  await expect(guide.getByRole('button', { name: '在访达中显示', exact: true })).toHaveCount(0);
   await expect(guide.locator('canvas')).toBeVisible();
   await expect(guide.locator('strong')).toHaveText(name);
+  await expectGeist(guide);
   assert.equal(await guide.evaluate(() => typeof window.island), 'undefined');
   assert.equal(await guide.evaluate(() => typeof window.settings), 'undefined');
   const drag = await app.evaluateHandle(({ BrowserWindow, shell }) => {
@@ -317,6 +331,7 @@ try {
   assert.ok(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every(w => w.isVisible())));
   await expect(island).toHaveAttribute('data-mode', /^(idle|suppressed)$/);
   const source = guide.locator('[draggable=true]');
+  await expect(source.getByText('单击或回车在访达中显示')).toBeVisible();
   const box = await source.boundingBox();
   assert.ok(box.width >= 400 && box.height >= 44);
   await source.hover();
@@ -338,13 +353,18 @@ try {
   assert.deepEqual(await drag.evaluate(s => s.reveals), []);
   await source.dispatchEvent('dragstart');
   await expect.poll(() => drag.evaluate(s => s.files.length)).toBe(2);
-  await source.click();
+  await source.dispatchEvent('click', { detail: 1 });
   assert.deepEqual(await drag.evaluate(s => s.reveals), []);
+  await source.click();
+  await expect.poll(() => drag.evaluate(s => s.reveals)).toEqual([file]);
   await source.focus();
   await guide.keyboard.press('Enter');
-  await expect.poll(() => drag.evaluate(s => s.reveals)).toEqual([file]);
+  await expect.poll(() => drag.evaluate(s => s.reveals)).toEqual([file, file]);
   await expect(input).toHaveCount(0);
-  await guide.getByRole('button', { name: '关闭引导' }).click();
+  const closeGuide = guide.getByRole('button', { name: '关闭引导' });
+  await closeGuide.hover();
+  await expect(guide.getByRole('tooltip')).toHaveText('关闭引导 (Esc)');
+  await closeGuide.click();
   await expect(settings).toBeEnabled();
   await expect(input).toHaveCount(0);
   const screenPanel = app.waitForEvent('window', { timeout: 4000 });

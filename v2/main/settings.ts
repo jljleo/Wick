@@ -40,7 +40,7 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
     const win = new BrowserWindow({
       width: 900, height: 640, minWidth: 420, minHeight: 460, show: false, fullscreenable: false,
       title: 'Wick · 模型设置', titleBarStyle: 'hiddenInset',
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#202125' : '#ffffff',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#202020' : '#fafafa',
       webPreferences: {
         preload: join(import.meta.dirname, '../preload/settings.cjs'),
         sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, spellcheck: false,

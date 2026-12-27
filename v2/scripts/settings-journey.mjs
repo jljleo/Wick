@@ -9,7 +9,7 @@ export function capture({ page, output, theme, results }) {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
     const safe = await page.evaluate(() => {
-      const surfaces = document.querySelectorAll('html, main, dialog[open], .row, .results');
+      const surfaces = document.querySelectorAll('html, main, [role="dialog"], .select-popup, .row, .results');
       return Array.from(surfaces).every(el => el.scrollWidth <= el.clientWidth + 1) &&
         !document.querySelector('.device-code') && ![...document.querySelectorAll('input[type=password]')].some(el => el.value) &&
         !/fixture-|client_id|code_challenge/.test(document.body.innerText);
@@ -25,13 +25,14 @@ export async function verifySettings({ app, page, island, driver, theme, results
   page.setDefaultTimeout(4500);
   const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
   const dialog = page.getByRole('dialog');
-  const search = label => page.getByRole('searchbox', { name: label });
+  const search = label => page.getByRole('combobox', { name: label });
   const shot = capture({ page, output, theme, results });
   await expect(page.getByRole('heading', { name: '默认模型' })).toBeVisible();
   if (await page.locator('.settings').getAttribute('data-theme') !== theme) {
     await button(theme === 'dark' ? '深色外观' : '浅色外观').click();
   }
   await expect(page.locator('.settings')).toHaveAttribute('data-theme', theme);
+  await expect(page.locator('.group').first()).toHaveCSS('background-color', theme === 'dark' ? 'rgb(41, 41, 41)' : 'rgb(244, 244, 244)');
   const win = await app.browserWindow(page);
   const prefs = await win.evaluate(w => {
     const { sandbox, contextIsolation, webSecurity, nodeIntegration } = w.webContents.getLastWebPreferences();
@@ -54,8 +55,24 @@ export async function verifySettings({ app, page, island, driver, theme, results
   assert.equal(await page.evaluate(() => [...document.fonts].some(f => f.family === 'Geist' && f.status === 'loaded')), true);
   await hero.click();
   await expect(search('搜索服务商')).toBeFocused();
+  await expect(page.locator('aside')).toHaveCSS('height', (await page.evaluate(() => innerHeight)) + 'px');
+  const searchY = (await search('搜索服务商').boundingBox()).y;
   await shot('02-providers');
+  await page.keyboard.press('Tab');
+  await expect(button(/查看全部/)).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(search('搜索服务商')).toBeFocused();
+  await search('搜索服务商').fill('不存在的服务商');
+  await expect(dialog.getByText('没有匹配的未连接服务商。')).toBeVisible();
+  await shot('02a-no-match');
+  assert.equal((await search('搜索服务商').boundingBox()).y, searchY);
+  await page.keyboard.press('Tab');
+  await expect(button('清空搜索')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(search('搜索服务商')).toHaveValue('');
+  await expect(search('搜索服务商')).toBeFocused();
   await button(/查看全部/).click();
+  await expect(search('搜索服务商')).toBeFocused();
   await expect(dialog.locator('[data-provider]')).toHaveCount(39);
   const marks = dialog.locator('[data-provider] .logo use');
   await expect(marks).toHaveCount(38);
@@ -64,8 +81,13 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await shot('02b-provider-logos');
   await search('搜索服务商').fill('openai');
   await expect(dialog.locator('[data-provider]')).toHaveCount(1);
+  for (const key of ['Enter', 'Escape']) {
+    await search('搜索服务商').dispatchEvent('keydown', { key, isComposing: true });
+    await expect(search('搜索服务商')).toBeFocused();
+  }
   await page.keyboard.press('Enter');
-  await expect(button('账号登录')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('radio', { name: '账号登录' })).toBeChecked();
+  await expect(button('继续登录')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(144, 188, 255)' : 'rgb(18, 94, 209)');
   assert.equal(await app.evaluate(() => globalThis.fixture.pages.length), 0);
   await shot('03-methods');
   await button('返回').click();
@@ -82,7 +104,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
     await app.evaluate((_, action) => { globalThis.fixture.browser = action; }, action);
     await button('继续登录').click();
   };
-  const passed = page.getByTitle('文字测试通过').locator('svg');
+  const passed = page.getByRole('img', { name: '文字测试通过', exact: true }).locator('svg');
   const probe = async (name, effort) => {
     const before = await count();
     await button(name).click();
@@ -93,8 +115,14 @@ export async function verifySettings({ app, page, island, driver, theme, results
     assert.ok(call.authMatched && call.isolated);
   };
   await hero.click();
-  await page.keyboard.press('Tab');
-  await expect(provider('openai')).toBeFocused();
+  await expect(search('搜索服务商')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(search('搜索服务商')).toBeFocused();
+  await expect(dialog.locator('[role="option"][data-highlighted]')).toHaveCount(1);
+  await page.keyboard.press('Home');
+  await expect(provider('openai')).toHaveAttribute('data-highlighted', '');
+  await expect(provider('openai')).toHaveCSS('outline-style', 'solid');
+  await shot('02c-keyboard');
   await page.keyboard.press('Enter');
   await login('hold');
   await expect(page.getByText('等待浏览器授权')).toBeVisible();
@@ -160,9 +188,9 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await app.evaluate(() => { globalThis.fixture.hold = undefined; globalThis.fixture.release(); });
   await expect(passed).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: '文字测试通过' })).toHaveText('文字测试通过');
-  await expect(page.getByTitle('文字测试通过').locator('.sr-only')).toHaveCSS('clip-path', 'inset(50%)');
+  await expect(page.getByRole('img', { name: '文字测试通过', exact: true }).locator('.sr-only')).toHaveCSS('clip-path', 'inset(50%)');
   await shot('11-text-passed');
-  await radio('高').locator('..').click();
+  await radio('高').click();
   await expect(radio('高')).toBeChecked();
   await expect(passed).toHaveCount(0);
   await app.evaluate(() => { globalThis.fixture.fault.inference = 429; });
@@ -172,7 +200,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
   await probe('重新测试', 'high');
   await shot('13-retry-high');
-  await radio('关闭').locator('..').click();
+  await radio('关闭').click();
   await expect(radio('关闭')).toBeChecked();
   await probe('测试连接', 'none');
   await shot('14-off');
@@ -231,7 +259,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await button('完成').click();
   await expect(detail('openai')).toContainText('当前默认');
   await expect(detail('deepseek')).not.toContainText('当前默认');
-  await expect(page.getByTitle('已连接', { exact: true }).locator('svg')).toHaveCount(2);
+  await expect(page.getByRole('img', { name: '已连接', exact: true }).locator('svg')).toHaveCount(2);
   await shot('21-two-providers');
   await detail('openai').click();
   const optionalModel = dialog.getByRole('checkbox', { name: /4\.1/ });
@@ -269,7 +297,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(choices.getByRole('checkbox')).toHaveCount(7);
   assert.ok(await choices.evaluate(list => {
     const box = list.getBoundingClientRect();
-    return list.scrollHeight <= list.clientHeight && [...list.querySelectorAll('input')].every(input => {
+    return list.scrollHeight <= list.clientHeight && [...list.querySelectorAll('[role="checkbox"]')].every(input => {
       const rect = input.getBoundingClientRect();
       return rect.left < box.left + 40 && rect.top >= box.top && rect.bottom <= box.bottom;
     });
@@ -282,6 +310,8 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await choices.getByRole('checkbox').first().click();
   await choices.getByRole('checkbox').nth(1).click();
   await expect(dialog).toContainText('已选 5 / 7');
+  await expect(choices.getByRole('checkbox').first()).toHaveCSS('border-top-color',
+    theme === 'dark' ? 'rgb(150, 150, 150)' : 'rgb(133, 133, 133)');
   await shot('21c-unsaved');
   await choices.getByRole('checkbox').first().click();
   await choices.getByRole('checkbox').nth(1).click();
@@ -324,10 +354,29 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await button('取消').click();
   await expect(detail('openai')).toContainText('当前默认');
   await button(/切换模型/).click();
-  await page.getByLabel('按服务商筛选').selectOption('deepseek');
+  const filter = page.getByRole('combobox', { name: '按服务商筛选' });
+  await filter.click();
+  const deepseek = page.getByRole('option', { name: 'DeepSeek', exact: true });
+  await expect(deepseek).toBeVisible();
+  await shot('22b-filter');
+  await page.keyboard.press('Escape');
+  await expect(filter).toBeFocused();
+  await filter.click();
+  await deepseek.click();
   await expect(model('gpt-5.4')).toHaveCount(0);
   await expect(model('deepseek-v4-pro')).toHaveCount(0);
   await shot('23-filtered');
+  const modelSearch = search('搜索模型');
+  const modelSearchY = (await modelSearch.boundingBox()).y;
+  await modelSearch.fill('不存在的模型');
+  await expect(dialog.getByRole('status')).toHaveText('没有匹配的模型');
+  assert.equal((await modelSearch.boundingBox()).y, modelSearchY);
+  await shot('23a-no-match');
+  await button('清空搜索').click();
+  await expect(modelSearch).toBeFocused();
+  await expect(modelSearch).toHaveValue('');
+  await expect(filter).toHaveText('DeepSeek');
+  await expect(model('gpt-5.4')).toHaveCount(0);
   await model('deepseek-flash').click();
   await expect(radio('高')).toBeChecked();
   await expect(radio('中')).toHaveCount(0);
@@ -366,7 +415,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(guide).toHaveCount(0);
   await expect(island.locator('input')).toHaveCount(denied ? 0 : 1);
   if (!denied) await expect(island.locator('input')).toHaveValue('切换模型后继续编辑');
-  await radio('高').locator('..').click();
+  await radio('高').click();
   await expect(radio('高')).toBeChecked();
   await detail('openai').click();
   await app.evaluate(() => { globalThis.fixture.fault.visible = 'offline'; });
