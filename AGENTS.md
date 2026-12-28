@@ -18,7 +18,7 @@
 
 ## pstack 工作流
 
-开发、排障、重构和审查用 `poteto-mode`，按当前宿主映射执行。先从仓库根目录运行 `node ~/.agents/skills/poteto-mode/scripts/check-playbooks.mjs`。安装位置不同时使用当前技能目录的同名脚本。校验失败时逐条报告失配，别猜上游步骤。没有安装 pstack 的环境仍遵守下方项目约定。
+任务路由遵循 pstack。使用 Wick playbook 前，从仓库根目录运行当前 `poteto-mode` 技能的 `node <技能目录>/scripts/check-playbooks.mjs`。校验失败时逐条报告失配，别猜上游步骤。没有安装 pstack 的环境仍遵守下方项目约定。
 
 - **开发和修复**　按任务选原生 playbook，叠加 [Wick 开发](.agents/playbooks/wick-development.md)。只排查原因时走只读 Investigation。
 - **GitHub 工单**　仅在用户指定工单或明确要求拟定、拆分工单时用 [Wick 工单流程](.agents/playbooks/wick-issues.md)。普通开发直接按当前请求进行。
@@ -46,6 +46,15 @@
 - 重大结构或安全面改动先征求确认（Ask first）：引入新的第三方运行时依赖、放宽 [src/electron/csp.mjs](src/electron/csp.mjs)，或执行 SQLite schema 迁移。
 - 保留用户原有工作区与配置。未获明确授权不执行破坏性重置，不为隔离任务而暂存、隐藏或清理无关改动。
 - 修改前检索全部调用者。命令与沙箱测试见 [README](README.md)。
+
+## V2 交互取舍
+
+改界面前按 [操作与反馈](DESIGN.md#v2-操作与反馈)走一遍主流程和反悔路径。审阅新增常驻操作时，说明去掉它会让用户在哪一步遇到什么困难。
+
+| 规则 | 如何核对 |
+| --- | --- |
+| 同一目的优先复用已有动作。编辑过程中，普通操作与破坏性操作不换位 | [设置测试](v2/test/settings-ui.test.mjs)检查提交、关闭与取消断开。[窗口回归](v2/scripts/settings-journey.mjs)检查位置与焦点 |
+| 阅读时让正文优先，按需显示的操作须能用键盘完成，显隐不挤动内容 | [双轮对话](v2/scripts/reading-journey.mjs)检查默认、悬停、Tab 和复制反馈。[Home 回归](v2/scripts/home-journey.mjs)检查停止与焦点 |
 
 ## 验证与交付
 

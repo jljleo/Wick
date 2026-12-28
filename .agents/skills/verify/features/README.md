@@ -6,6 +6,9 @@ Choose the app generation before driving. Use the V2 paths below for current dev
 
 Use the [V2 launch and evidence steps](../SKILL.md#v2-preview-and-standalone-package). Pick the affected journeys and start at the entry point a user sees. A seeded state or direct IPC call can arrange a scenario. Show the visible action and its effect before marking the path covered.
 
+- **Continue from where the previous step left the user.** Avoid resetting scroll position, focus or selection in the test between actions. Check active input and passive updates separately. For example, send a follow-up from the first screen of a long answer without scrolling to the bottom. Separately, check that an incoming answer preserves the reader’s place while they browse history.
+- **Check overlapping states.** Verify which turn each message belongs to, which notice takes priority and which actions remain available. For example, if a new request fails during playback of an earlier answer, users should see the new failure and still be able to stop the earlier audio. Test both orders of completion and check that ending one state leaves the other intact.
+
 | Journey | What to observe |
 | --- | --- |
 | Island → settings → provider | Reach the requested control from the island. For model availability, change a checkbox, save, inspect the picker, then reopen. Separately dismiss an uncommitted edit and verify the prior choice survives. |
@@ -14,6 +17,23 @@ Use the [V2 launch and evidence steps](../SKILL.md#v2-preview-and-standalone-pac
 | Settings → exit → reopen | Reuse only the test profile for this journey. Verify persisted choices through the reopened UI and distinguish them from transient drafts. |
 
 Review full-window captures against [Wick design guidance](../../../../DESIGN.md#v2-操作与反馈). At the intended size, identify the primary action, flag duplicate instructions or competing controls, and inspect crowded lists with scrolling active. Compare idle, busy and result states for obscured targets or layout shifts. Check keyboard access and preserve essential cost, privacy and recovery cues.
+
+### Visual and interaction review
+
+- **Compare one visual change at a time.** When judging alternatives, keep the content, window size and UI state identical. For example, compare bubble fills with the same conversation and spacing. If several details changed together, record the preference for the whole variant and leave the cause open.
+- **Check what each status implies.** Read success, warning and error cues together before hovering. Compare what a user could infer with what the app actually verified. Flag reused symbols that suggest a stronger result, such as a saved connection appearing to prove that a model answered.
+- **Follow the next step through to completion.** At each step, use the visible cues to decide what to do next. Flag any point where the route requires guessing. If the picker says all models are disabled, follow its guidance to enable one, return and select it.
+
+### Model call evidence
+
+Report each layer separately as passed, failed or untested. Link the observation for each result and identify any substitutions. Leave unauthorized calls untested. A local-only run must stay on loopback with synthetic credentials.
+
+| Layer | Evidence for a pass |
+| --- | --- |
+| Request contract | Inspect the SDK payload for the selected model and reasoning level. Distinguish the reply allowance from any shared reasoning and output limit. Record which responses the test supplied. |
+| Network transport | Keep Electron’s real network send. Verify that the receiving server observed the intended request and that Pi consumed its streamed response. A stub at the send boundary skips this check. |
+| Local inference | For changes to model requests, streaming or restart recovery, run [the local inference check](../../../../v2/README.md#本地真实模型回归) on the target package with `npm run test:local-model:v2` when local weights are available. Identify the actual model and any substituted provider or model ID. Check the generated text and Wick’s visible result. |
+| Live provider | With explicit authorization for the account and any cost, verify a reply from the selected provider and model. Record the authentication method. For restart coverage, quit normally, reopen the same isolated profile and test again. Report the second result separately. |
 
 ## V1 regression map
 

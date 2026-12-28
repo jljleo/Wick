@@ -18,6 +18,12 @@ From the repository root, follow the [V2 isolated regression commands](../../../
 
 Record the app path and SHA-256 of its `Contents/Resources/app.asar` with the run. Match the delivered archive against it. Label older timings, screenshots and probes by their original build, even when the version string is unchanged. For signing or permission changes also verify the app signature and identify any real OS checks still pending.
 
+### V2 evidence and conclusions
+
+- For each affected risk, link the evidence that tests it. State what the check proves and what remains untested. A count of request variants cannot establish a provider success rate. For model calls, use the [model evidence checklist](features/README.md#model-call-evidence).
+- If you change the failure trigger, preserve the original steps, expected and observed behavior, and redacted logs. Report the substitute separately. A retry after HTTP 503 leaves an extra request after a socket reset unexplained. Keep the original finding open until you identify the cause and recheck the original trigger.
+- For performance results, record the workload, sample count and which components started cold or stayed warm. Restarting Wick can leave the model loaded. Time service launch to readiness, request to first text received, and click to visible result separately. Measure generation throughput in tokens per second on sustained output. A one-word reply is too short.
+
 ## V1 regression only
 
 The remaining sections apply to V1. Read [features/README.md](features/README.md) and the matching feature file before driving.
