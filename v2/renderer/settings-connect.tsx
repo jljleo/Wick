@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle, Loader } from 'reicon-react';
+import { AlertTriangle, Loader } from 'reicon-react';
 import type { AuthMethod, AuthState, Failure, ModelSnapshot, ProviderInfo } from '../core/model.ts';
-import { Dialog, Logo, catalogMessages, messages, methodName, type Run } from './settings-common.tsx';
+import { Dialog, Logo, canRetryCatalog, catalogMessages, messages, methodName, type Run } from './settings-common.tsx';
 import { Button, Input } from './ui/basic.tsx';
 import { Segments } from './ui/controls.tsx';
 
@@ -95,28 +95,32 @@ export function Connect({ provider, model, method, error, run, switchTo, close, 
   const refreshing = model.refreshing.includes(id);
   const issue = provider.issue;
   const selectable = provider.models.length > 0 && issue !== 'reconnect';
-  const retryable = issue === 'offline' || issue === 'timeout' || issue === 'limited' || issue === 'empty';
+  const finish = useRef<HTMLButtonElement>(null);
   return <Dialog title={saved ? '连接完成' : '连接服务商'} close={close} back={saved ? undefined : back}
     step={auth?.step.id ?? result?.state ?? method} error={error}>
-    <div className="identity"><Logo id={id} /><strong>{provider.name}</strong></div>
+    <div className="identity"><Logo id={id} /><div>
+      <strong>{provider.name}</strong>
+      {saved && <small role="status">{issue === 'reconnect' ? '凭据已失效' : '已连接'} · {methodName(method)}</small>}
+    </div></div>
     {showMethods && provider.methods.length > 1 && <Segments<AuthMethod> className="segments methods"
       aria-label="连接方式" options={provider.methods} label={methodName} value={method}
       disabled={starting} onValueChange={switchTo} />}
     {saved ? <>
-      <p className="success" role="status"><CheckCircle />已连接 · {methodName(method)}</p>
       {refreshing ? <p className="catalog-state" role="status"><Loader aria-hidden="true" />正在获取可用模型…</p>
-        : issue && <div className="catalog-state warning">
+        : issue ? <div className="catalog-state warning">
           <AlertTriangle aria-hidden="true" />
           <span role="alert">{issue === 'offline' || issue === 'timeout'
             ? selectable ? '暂时无法更新模型列表' : '暂时无法获取模型列表'
             : catalogMessages[issue]}</span>
-          {retryable && <Button className="link" onClick={() => run({ type: 'refresh', providerId: id })}>重试</Button>}
-        </div>}
+          {canRetryCatalog(issue) && <Button className="link" onClick={() => {
+            finish.current?.focus();
+            void run({ type: 'refresh', providerId: id });
+          }}>重试获取模型</Button>}
+        </div> : <p className="catalog-state" role="status">{provider.models.length} 个可用模型</p>}
       <div className="actions">
-        {selectable && <Button data-focus className={model.selection ? 'link' : 'primary'} onClick={choose}>
-          {model.selection ? '查看模型' : '选择默认模型'}</Button>}
-        {(model.selection || !selectable || refreshing || issue) && <Button data-focus
-          className={selectable && !model.selection ? 'link' : 'primary'} onClick={close}>完成</Button>}
+        <Button data-focus ref={finish} className="plain" onClick={close}>完成</Button>
+        <Button className="primary" disabled={!selectable} onClick={choose}>
+          {model.selection ? '查看模型' : '选择默认模型'}</Button>
       </div>
     </> : failed ? <>
       <p className="danger" role="alert">{key ? '密钥未保存' : '授权未完成'}</p>

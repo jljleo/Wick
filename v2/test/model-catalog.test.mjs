@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { observeRenewals } from '../pi/renewal.ts';
 import { openModels } from '../main/models.ts';
 
 async function profile(t) {
@@ -66,7 +67,7 @@ test('a stale image catalog cannot re-enable a known text-only model on restart'
     host.directory.model({ providerId: 'deepseek', modelId: 'deepseek-flash' });
   const item = { id, name, api, baseUrl, reasoning, maxTokens, contextWindow };
   const stale = { providerId: 'deepseek', modelId: 'deepseek-v4-pro' };
-  account.catalog = [item, { ...item, id: stale.modelId }];
+  account.catalog = [item, { ...item, id: stale.modelId }, { ...item, id: 'unknown-same-endpoint' }];
   await writeFile(path, JSON.stringify(account));
   await writeFile(join(dir, 'pi/selection.json'), JSON.stringify(stale));
   const restored = await openModels(dir);
@@ -208,23 +209,28 @@ test('OpenRouter cannot substitute the public catalog for an unauthorized or emp
   let status = 401;
   let data = [];
   let personal = 0;
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
+  t.mock.method(globalThis, 'fetch', observeRenewals(async (url, init) => {
     if (String(url).startsWith('https://pi.dev/')) return Response.json([]);
     assert.equal(String(url), 'https://openrouter.ai/api/v1/models/user');
     assert.ok(new Headers(init.headers).get('authorization') === 'Bearer ' + key);
     personal++;
     return Response.json({ data }, { status });
-  });
+  }));
   await connect(host, 'openrouter');
   await assert.rejects(host.directory.refresh('openrouter', signal), /401/);
   assert.equal(find(host, 'openrouter').models.length, 0);
   status = 200;
   await host.directory.refresh('openrouter', signal);
   assert.equal(find(host, 'openrouter').issue, 'empty');
-  data = [{ id: 'openai/gpt-5.4' }, { id: 'unknown' }];
+  data = [{ id: 'openai/gpt-5.4', top_provider: { context_length: 9000, max_completion_tokens: 3010 },
+    pricing: { prompt: '0.000007', completion: '0.000012' } }, { id: 'unknown' }];
   await host.directory.refresh('openrouter', signal);
   assert.deepEqual(find(host, 'openrouter').models.map(m => m.id), ['openai/gpt-5.4']);
   assert.equal(personal, 3);
+  const model = (await openModels(dir)).directory.model({ providerId: 'openrouter', modelId: 'openai/gpt-5.4' });
+  assert.equal(model.contextWindow, 9000);
+  assert.equal(model.maxTokens, 3010);
+  assert.equal(model.cost.input, 7);
   await connect(host, 'openrouter');
   assert.equal(find(await openModels(dir), 'openrouter').models.length, 0);
 });

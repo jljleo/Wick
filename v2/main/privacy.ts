@@ -11,7 +11,12 @@ export function privacyHandlers(
   host: Electron.WebContents,
   system: Pick<Electron.SystemPreferences, 'isTrustedAccessibilityClient' | 'getMediaAccessStatus' | 'askForMediaAccess'>,
   openExternal: (url: string) => Promise<void>,
+  options?: { cacheMs?: number; now?: () => number },
 ) {
+  const cacheMs = options?.cacheMs ?? 0;
+  const now = options?.now ?? (() => performance.now());
+  const grantedAt = new Map<PrivacyId, number>();
+
   function check(event: Electron.IpcMainInvokeEvent, valid: boolean) {
     if (!valid || event.sender !== host || !event.senderFrame || event.senderFrame !== host.mainFrame) {
       throw new Error('无效的权限请求');
@@ -19,18 +24,30 @@ export function privacyHandlers(
   }
 
   function read({ id }: { id: PrivacyId }): PrivacyRow {
+    let status: PrivacyRow['status'];
     try {
-      if (id === 'accessibility') {
-        return { id, status: system.isTrustedAccessibilityClient(false) ? 'granted' : 'denied' };
-      }
-      return { id, status: system.getMediaAccessStatus(id) };
+      status = id === 'accessibility'
+        ? (system.isTrustedAccessibilityClient(false) ? 'granted' : 'denied')
+        : system.getMediaAccessStatus(id);
     } catch {
-      return { id, status: 'unknown' };
+      status = 'unknown';
     }
+    if (cacheMs > 0) {
+      if (status === 'granted') grantedAt.set(id, now());
+      else grantedAt.delete(id);
+    }
+    return { id, status };
   }
 
   return {
-    granted(id: PrivacyId) { return read({ id }).status === 'granted'; },
+    granted(id: PrivacyId, probe?: { fresh?: boolean }) {
+      if (cacheMs > 0 && !probe?.fresh) {
+        const at = grantedAt.get(id);
+        if (at !== undefined && now() - at < cacheMs) return true;
+      }
+      return read({ id }).status === 'granted';
+    },
+    invalidate() { grantedAt.clear(); },
     list(event: Electron.IpcMainInvokeEvent, ...args: unknown[]) {
       check(event, args.length === 0);
       return panes.map(read);
@@ -40,11 +57,14 @@ export function privacyHandlers(
       const pane = panes.find(({ id }) => id === args[0]);
       if (!pane) throw new Error('未知的权限类型');
       const micStatus = pane.id === 'microphone' ? read(pane).status : undefined;
+      grantedAt.delete(pane.id);
       if (micStatus === 'not-determined') {
         await system.askForMediaAccess('microphone');
+        grantedAt.delete('microphone');
         return;
       }
       await openExternal(pane.url);
+      grantedAt.delete(pane.id);
       return { id: pane.id, restricted: micStatus === 'restricted' };
     },
   };

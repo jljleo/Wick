@@ -3,6 +3,7 @@ import { Button } from './basic.tsx';
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox';
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
+import { Switch as BaseSwitch } from '@base-ui/react/switch';
 import { Hint } from './hint.tsx';
 import { Check } from 'reicon-react';
 
@@ -14,6 +15,10 @@ export function Checkbox(props: BaseCheckbox.Root.Props) {
   return <BaseCheckbox.Root className="checkbox" {...props}>
     <BaseCheckbox.Indicator><Check aria-hidden="true" /></BaseCheckbox.Indicator>
   </BaseCheckbox.Root>;
+}
+
+export function Switch(props: BaseSwitch.Root.Props) {
+  return <BaseSwitch.Root className="switch" {...props}><BaseSwitch.Thumb /></BaseSwitch.Root>;
 }
 
 export function Segments<T extends string>({ options, label, className, ...props }: RadioGroup.Props<T> & {

@@ -1,27 +1,34 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Box, ChevronRight, ChevronUp } from 'reicon-react';
+import { Box, ChevronRight, ChevronUp, Gear, VolumeX } from 'reicon-react';
 import { modelAction, nextMode, type IslandBridge, type Mode, type Point, type PrivacyRow } from '../core/island.ts';
 import type { ModelStatus } from '../core/model.ts';
 import { PrivacyGuide } from './PrivacyGuide.tsx';
-import { Button, Input } from './ui/basic.tsx';
+import { Button } from './ui/basic.tsx';
+import { IconButton } from './ui/controls.tsx';
+import { conversation } from './conversation.ts';
+import { Composer, History, compactResult, compactState, ReadError, StopExecution, preserveReadingPosition } from './home.tsx';
+import type { HomeBridge } from '../core/home.ts';
+import type { Surface } from '../core/voice.ts';
 import { Hint } from './ui/hint.tsx';
 import './ui/embedded-font.ts';
 import './island.css';
 
-declare global { interface Window { island: IslandBridge } }
+declare global { interface Window { island: IslandBridge; home: HomeBridge } }
 
 const root = createRoot(document.getElementById('root')!);
 let mode: Mode = 'idle';
 let rows: readonly PrivacyRow[] | null | undefined;
-let draft = '';
+const isOpen = () => mode === 'hover' || mode === 'pinned';
+const chat = conversation(window.home, renderIsland, isOpen);
 let revision = 0;
 let checking = false;
 let status: ModelStatus | undefined;
 let modelRevision = 0;
 let opening = false;
 let failed = false;
-const input = () => document.querySelector('input');
+let lastSurface: Surface | undefined;
+const input = () => document.querySelector('textarea');
 
 async function readModel() {
   const request = ++modelRevision;
@@ -31,9 +38,20 @@ async function readModel() {
   renderIsland();
 }
 
+async function readPermissions() {
+  if (checking && ready() && (mode === 'hover' || mode === 'pinned') && lastSurface !== mode) {
+    const opening = mode;
+    lastSurface = opening;
+    const result = await window.home.run({ type: 'surface', mode: opening }).catch(() => undefined);
+    if (result?.kind === 'ok') return rows;
+    if (lastSurface === opening) lastSurface = undefined;
+  }
+  return window.island.permissions().catch(() => null);
+}
+
 async function refresh() {
   const request = ++revision;
-  const result = await window.island.permissions().catch(() => null);
+  const result = await readPermissions();
   if (request !== revision) return;
   const unchanged = rows === result || (rows && result && rows.length === result.length &&
     rows.every((row, i) => row.id === result[i]?.id && row.status === result[i]?.status));
@@ -45,7 +63,11 @@ async function refresh() {
   if (!ready()) {
     modelRevision++;
     status = undefined;
-  } else if (mode === 'hover' || mode === 'pinned') void readModel();
+    chat.lock();
+  } else {
+    void chat.refresh();
+    void readModel();
+  }
   renderIsland();
 }
 
@@ -79,39 +101,71 @@ function EmptyChat() {
 }
 
 function renderIsland() {
-  const open = mode === 'hover' || mode === 'pinned';
+  const open = isOpen();
   const active = ready();
-  const setup = status === 'setup' || status === 'unavailable';
-  const showDraft = status !== undefined && !setup;
+  const setup = status !== undefined && status !== 'ready';
+  const showDraft = status === 'ready';
+  const history = active && !!chat.items.length;
+  const result = active && !open && compactResult(chat);
+  const playback = active && chat.state?.speech.playback;
+  const caption = !open && playback && playback.caption;
+  const earlierCaption = caption && playback.answerId !== chat.items.at(-1)?.id;
+  const vocal = playback && playback.phase !== 'captions';
+  const notice = active && !open && (!result || vocal) ? compactState(chat) : undefined;
+  const message = caption || notice?.text;
+  const description = [message && 'island-status', result && 'island-result'].filter(Boolean).join(' ');
+  const surface: Surface = !active ? 'locked' : mode === 'hover' || mode === 'pinned' ? mode : 'closed';
+  const error = chat.readError ?? chat.state?.blocked;
+  const restore = preserveReadingPosition(open);
   const action = failed ? '重试打开设置' : status && modelAction(status);
   flushSync(() => root.render(
-    <main aria-label="Wick 灵动岛" data-mode={mode} data-locked={!active} data-setup={active && setup}>
-      <Button id="trigger" aria-label="展开 Wick" hidden={open} />
+    <><main aria-label="Wick 灵动岛" data-mode={mode} data-locked={!active} data-setup={active && setup}
+      data-chat={active && (!setup || history || !!error)} data-caption={!!caption}>
+      <Button id="trigger" aria-label="展开 Wick" aria-describedby={description || undefined} hidden={open}>
+        {message && <span id="island-status" role="status" aria-label={caption ? undefined : notice?.label}
+          className={caption ? 'subtitle' : undefined}
+          data-marker={caption || vocal ? undefined : notice?.marker}>
+          {earlierCaption && <small>旧回答</small>}{message}
+        </span>}
+      </Button>
+      {vocal && !open && <IconButton className="silence" label="停止播报" onClick={chat.silence}>
+        <VolumeX size={17} aria-hidden="true" />
+      </IconButton>}
       <section inert={!open || checking}>
         <Hint text={open ? '收起 (Esc)' : undefined} side="left">
           <Button id="collapse" aria-label="收起 Wick"><ChevronUp size={18} /></Button>
         </Hint>
         {active ? <>
-          <header>Wick <small>V2 预览</small>
-            {showDraft && <Button id="models" disabled={opening}>
-              <Box size={18} />{action}<ChevronRight size={16} />
+          <header>Wick
+            {chat.state?.recovering && <small role="status">正在恢复…</small>}
+            {!showDraft && <StopExecution chat={chat} />}
+            {showDraft && <Button id="models" aria-label={action} disabled={opening}>
+              <Gear aria-hidden="true" size={16} />{action}
             </Button>}
           </header>
-          {setup && <div className="setup">
-            {status === 'unavailable'
+          {history ? <History chat={chat} visible={open && !checking} /> : error ? <div />
+            : (!status || !chat.state) ? <div className="model-loading" role="status" aria-label="正在读取对话"><Box size={20} /></div>
+            : showDraft && <EmptyChat />}
+          {setup && <div><ReadError chat={chat} /><div className="setup">
+            {status === 'reconnect'
+              ? <div><strong>服务商连接已失效</strong><p>重新登录或更新密钥后继续。</p></div>
+              : status === 'unavailable'
               ? <div><strong>默认模型暂不可用</strong><p>请检查服务商连接和模型选择。</p></div>
               : <div><strong>尚未选择默认模型</strong><p>先连接服务商，再选择默认模型。</p></div>}
             <Button id="setup-model" disabled={opening}>
               {action}<ChevronRight aria-hidden="true" size={16} />
             </Button>
-          </div>}
-          {showDraft && <EmptyChat />}
-          {showDraft && <Input aria-label="本地草稿" autoComplete="off" spellCheck={false} placeholder="写下草稿…"
-            defaultValue={draft} onChange={event => { draft = event.currentTarget.value; }} />}
+          </div></div>}
+          {showDraft && <Composer chat={chat} />}
         </> : <PrivacyGuide rows={rows} refresh={refresh} />}
       </section>
-    </main>,
+    </main>{result}</>,
   ));
+  restore(open && !checking && history ? chat.takeReveal() : undefined);
+  if (lastSurface !== surface) {
+    lastSurface = surface;
+    void window.home.run({ type: 'surface', mode: surface }).catch(() => {});
+  }
 }
 renderIsland();
 const island = document.querySelector('main')!;
@@ -122,23 +176,28 @@ let leaveTimer: number | undefined;
 function transition(action: Parameters<typeof nextMode>[1]) {
   const next = nextMode(mode, action);
   if (mode === next) return;
-  if ((mode === 'idle' || mode === 'suppressed') && (next === 'hover' || next === 'pinned')) {
+  const entering = !isOpen() && (next === 'hover' || next === 'pinned');
+  mode = next;
+  if (entering) {
+    chat.clearNotice();
     checking = ready();
     void refresh();
   }
-  mode = next;
+  if (next !== 'pinned') chat.requestReveal(undefined);
   renderIsland();
 }
 
 let guideVisible = false;
-function checkPointer() {
-  const inside = !guideVisible && !!point && island.contains(document.elementFromPoint(point.x, point.y));
+function checkPointer(allowHover = false) {
+  const target = !guideVisible && point ? document.elementFromPoint(point.x, point.y) : null;
+  const inside = !!target && island.contains(target);
+  if (allowHover && inside && mode === 'idle' && !target.closest('.silence')) transition('enter');
   if (inside === hit) return;
   hit = inside;
   window.island.hit(hit);
   clearTimeout(leaveTimer);
-  if (hit) transition('enter');
-  else if (mode === 'suppressed') transition('leave');
+  if (hit) return;
+  if (mode === 'suppressed') transition('leave');
   else leaveTimer = window.setTimeout(() => transition('leave'), 125);
 }
 
@@ -150,8 +209,10 @@ function dismiss() {
 }
 
 island.addEventListener('click', event => {
-  if ((event.target as Element).closest('#collapse')) return dismiss();
-  if ((event.target as Element).closest('#models, #setup-model')) {
+  const target = event.target as Element;
+  if (target.closest('#collapse')) return dismiss();
+  if (target.closest('#thread, .composer button, .silence, .stop-run')) return;
+  if (target.closest('#models, #setup-model')) {
     if (opening || !ready() || checking) return;
     opening = true;
     failed = false;
@@ -172,17 +233,18 @@ window.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !event.isComposing) dismiss();
 });
 window.addEventListener('blur', dismiss);
-new ResizeObserver(checkPointer).observe(island);
+new ResizeObserver(() => checkPointer()).observe(island);
 window.island.subscribe(layout => {
   island.dataset.form = layout.notch ? 'notch' : 'pill';
   island.style.setProperty('--rest', layout.width + 'px');
   island.style.setProperty('--safe', layout.height + 'px');
 }, value => {
+  const moved = value?.x !== point?.x || value?.y !== point?.y;
   point = value;
-  checkPointer();
+  checkPointer(moved);
 }, state => {
   guideVisible = state === 'visible';
-  checkPointer();
+  checkPointer(state === 'paused');
   if (state !== 'closed') dismiss();
   else {
     transition('pin');
@@ -196,8 +258,16 @@ window.island.subscribe(layout => {
 });
 
 window.addEventListener('focus', refresh);
+window.home.subscribe(() => { if (ready()) void chat.refresh(); }, event => {
+  if (event.type === 'pulse') {
+    if (ready() && (mode === 'idle' || mode === 'suppressed')) chat.pulseFailure(event.runId);
+  } else if (mode === 'pinned' && (rows === undefined || ready())) {
+    chat.requestReveal(event.runId);
+    if (ready() && !checking) void chat.refresh();
+  }
+});
 void refresh();
 // System Settings can change while the island stays visible without becoming key.
 window.setInterval(() => {
-  if (mode === 'hover' || mode === 'pinned') void refresh();
+  if (mode === 'hover' || mode === 'pinned' || chat.state?.speech.playback) void refresh();
 }, 1500);

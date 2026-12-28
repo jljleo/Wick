@@ -2,7 +2,21 @@
 
 **2026-12-27　M1 整体验收通过。** 用户在验收结束后明确确认。M1 交付到选好默认模型、主动测试和重启恢复。灵动岛可以写草稿，退出后草稿清空。正式对话、语音和历史续聊留在后续阶段。
 
-[独立开发包](release/mac-arm64/Wick%20V2.app) · [最后一轮实拍与日志](../work/verify-evidence/m1-row-reconnect-20261227/README.md) · [交互图册（阶段版）](acceptance/m1/index.html) · [实施规格](M1.md)
+[独立开发包](release/mac-arm64/Wick%20V2.app) · [原验收版实拍与日志](../work/verify-evidence/m1-row-reconnect-20261227/README.md) · [交互图册（阶段版）](acceptance/m1/index.html) · [实施规格](M1.md)
+
+## 本地加固复验
+
+2026-12-28　以 `01c5d41f` 为基线，包含已接入的 Vega 与 Base UI。开发包 `0.2.0-m1.0`，摘要 `eae3b88c7844`。本轮由当前会话自查，尚无独立复审或新增人工验收。[复验记录和命令](../work/verify-evidence/m1-hardening-20261228/README.md)
+
+| 用户操作 | 现在如何处理 | 核对 |
+| --- | --- | --- |
+| 取消登录后立刻换服务商 | 等旧登录结束，已关闭窗口的请求不能重开认证。过期续期结果不能覆盖新账号 | [宿主状态测试](test/model-host.tear.ts) · [凭据状态测试](test/accounts.tear.ts) |
+| 凭据失效，或勾选后想反悔 | 岛上显示重新连接，保留本次草稿。服务商详情可撤销未保存的勾选 | [重连](../work/verify-evidence/m1-hardening-20261228/verified/island-reconnect.png) · [撤销](../work/verify-evidence/m1-hardening-20261228/verified/21c-unsaved-dark.png) |
+| 登录后刷新目录 | OpenRouter 只展示个人清单与受支持目录的交集，缓存匹配具体型号及其价格、限额。未知型号待 SDK 确认 | [目录回归](test/model-catalog.test.mjs) |
+| 用高推理档测试 | 共享限额接口为推理和文字一起预留最多 2,176 token，截断有独立提示。ChatGPT 订阅不传此上限 | [预算说明](README.md#文字测试的限额) |
+| 正常退出再打开 | 真实开发包使用合成连接，借用 DeepSeek 的兼容协议，由本机 Qwen3-4B 实际生成两次 OK。无公网请求，未接入产品自定义地址 | [首次](../work/verify-evidence/m1-hardening-20261228/local-0.png) · [重开](../work/verify-evidence/m1-hardening-20261228/local-1.png) · [请求记录](../work/verify-evidence/m1-hardening-20261228/local.json) |
+
+223 项 Node 测试和 6 个 TEAR 状态模型各 300 轮通过。独立包主流程和恢复演练共 154 张实拍，另有 2 张本机推理实拍。真实账号分项和系统权限保留仍待本人核验。
 
 ## 一次配置，三条路径
 
@@ -46,14 +60,14 @@ flowchart TB
 
 重新认证成功会清掉上一连接的目录和停用名单。普通刷新和令牌续期保留名单。凭据在本机以明文存放，文件权限为 `0600`，请勿分享资料目录。
 
-## 交付基线
+## 2026-12-27 原验收版交付基线
 
 2026-12-26 至 27 日的 Git 记录覆盖 V1 封板、V2 权限预览和迁移盘点。M1 基于 `4a4346b3` 开发。独立包版本 `0.2.0-m1.0`，Apple Silicon，Apple Development 开发签名，未公证。以 [app.asar SHA-256](../work/verify-evidence/m1-row-reconnect-20261227/app.sha256) 前 12 位 `5a91901f97b9` 区分同版本的多次打包。
 
-| 最后一轮记录 | 结果 |
+| 原验收版记录 | 结果 |
 | --- | --- |
 | [工程检查](../work/verify-evidence/m1-row-reconnect-20261227/check.log) · [回归](../work/verify-evidence/m1-row-reconnect-20261227/tests.log) · [构建](../work/verify-evidence/m1-row-reconnect-20261227/build.log) | 215 项通过，0 失败，0 跳过 |
 | [独立包主流程](../work/verify-evidence/m1-row-reconnect-20261227/verified.log) · [异常恢复](../work/verify-evidence/m1-row-reconnect-20261227/recovery.log) | 隔离资料、受控服务响应，分别 133 和 12 张实拍，两组页面与控制台错误均为 0 |
 | [切换记录](../work/verify-evidence/m1-row-reconnect-20261227/switch.log) | 收尾时重新核对当前包摘要、签名、截图清单和 V1 封板检查 |
 
-**证据边界**　整体通过按本人确认记录。T5 真实账号与密钥的两种连接方式下可能计费的文字测试、重启复测和 macOS 跨包授权保留未逐项确认。旧包的独立 Pi 探针和五轮性能计时保留在[迁移记录](MIGRATION.md#v2-验证依据)，最后一包未重测这两项。最后一轮由本会话自查，未另派独立审阅。M1 现有控件保留，Vega 与 Base UI 尚未接入。
+**证据边界**　整体通过按本人确认记录。T5 真实账号与密钥的两种连接方式下可能计费的文字测试、重启复测和 macOS 跨包授权保留未逐项确认。旧包的独立 Pi 探针和五轮性能计时保留在[迁移记录](MIGRATION.md#v2-验证依据)，最后一包未重测这两项。最后一轮由本会话自查，未另派独立审阅。此后 `ddb7c694` 已接入 Vega 与 Base UI，`01c5d41f` 已接入 TEAR。

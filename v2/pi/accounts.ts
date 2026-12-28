@@ -1,47 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { z } from 'zod';
 import { ModelsError, type CredentialStore, type Model, type Api } from '@earendil-works/pi-ai';
-import { level, modelId, type AuthMethod } from '../core/model.ts';
-import { credential, validateCredential } from './admission.ts';
+import type { AuthMethod } from '../core/model.ts';
+import { accountSchema, cachedModel, readAccount, type Account } from './account-schema.ts';
+import { validateCredential } from './admission.ts';
 import { readJson, saveJson } from './files.ts';
 import { renewal, type Renewal } from './renewal.ts';
 
-const cachedModel = z.object({
-  id: modelId, name: z.string().min(1).max(300), api: z.string(), baseUrl: z.string(),
-  reasoning: z.boolean(), thinkingLevelMap: z.partialRecord(level, z.string().nullable()).optional(),
-  maxTokens: z.number().positive(), contextWindow: z.number().positive(),
-}).strict();
 export function cacheModels(models: readonly Model<Api>[]) {
   return models.filter(model => model.input.includes('image')).map(
-    ({ id, name, api, baseUrl, reasoning, thinkingLevelMap, maxTokens, contextWindow }) =>
-      cachedModel.parse({ id, name, api, baseUrl, reasoning, thinkingLevelMap, maxTokens, contextWindow }),
+    ({ id, name, api, baseUrl, reasoning, thinkingLevelMap, cost, maxTokens, contextWindow }) =>
+      cachedModel.parse({ id, name, api, baseUrl, reasoning, thinkingLevelMap, cost, maxTokens, contextWindow }),
   );
 }
 
-const accountSchema = z.object({
-  version: z.uuid(), credential, disabledModelIds: z.array(modelId).optional(), catalog: z.array(cachedModel).optional(), reconnect: z.literal(true).optional(),
-}).strict();
-export type Account = z.infer<typeof accountSchema>;
+export type { Account };
 
 export class Accounts {
   writeFailed = false;
   private folder: string;
   private data = new Map<string, Account>();
   private writes = new Map<string, Promise<unknown>>();
+  private authorizations = new Map<string, number>();
 
   constructor(folder: string) { this.folder = folder; }
 
   private path(id: string) { return join(this.folder, 'connections', id + '.json'); }
 
   async load(id: string, allowed: AuthMethod[]) {
-    const stored = await readJson(this.path(id), accountSchema.nullable());
-    if (!stored) return;
-    try {
-      if (!allowed.includes(stored.credential.type)) throw new Error('unsupported');
-      validateCredential(id, stored.credential);
-    } catch { throw new Error('corrupt'); }
-    this.data.set(id, stored);
+    const stored = await readAccount(this.path(id), id, allowed);
+    if (stored) this.data.set(id, stored);
   }
 
   get(id: string) { return this.data.get(id); }
@@ -79,8 +67,14 @@ export class Accounts {
   // A runtime owns exactly one connection. Never let a missing key reach Pi's ambient fallback.
   store(id: string, login = false): CredentialStore {
     let version = this.get(id)?.version;
+    let authorization = this.authorizations.get(id) ?? 0;
     const check = (provider: string, current: Account | undefined) => {
-      if (provider !== id || version !== current?.version) throw new Error('cancelled');
+      if (provider !== id || version !== current?.version ||
+          authorization !== (this.authorizations.get(id) ?? 0)) throw new Error('cancelled');
+    };
+    const replace = (provider: string) => {
+      check(provider, this.get(id));
+      this.authorizations.set(id, ++authorization);
     };
     return {
       read: async (provider, options) => {
@@ -95,6 +89,8 @@ export class Accounts {
         return current ? [{ providerId: id, type: current.credential.type }] : [];
       },
       modify: async (provider, fn, options) => {
+        options?.signal?.throwIfAborted();
+        if (login) replace(provider);
         const saved = await this.update(id, async old => {
           check(provider, old);
           options?.signal?.throwIfAborted();
@@ -107,6 +103,7 @@ export class Accounts {
             }
             throw error;
           });
+          check(provider, old);
           if (!result) return undefined;
           const credential = validateCredential(id, result);
           if (!login && old) return { ...old, credential };
@@ -118,6 +115,8 @@ export class Accounts {
         return saved?.credential;
       },
       delete: async (provider, options) => {
+        options?.signal?.throwIfAborted();
+        replace(provider);
         await this.update(id, async old => {
           check(provider, old);
           options?.signal?.throwIfAborted();

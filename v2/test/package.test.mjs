@@ -123,3 +123,15 @@ for (const [name, fail, expected] of [
     assert.equal(await readFile(join(bundle, 'version'), 'utf8'), 'old');
   });
 }
+
+test('M2 ships the verified local voice and both native modules outside asar without packaging user files', async t => {
+  await pack(t, development);
+  const resources = config.extraResources.map(entry => entry.to);
+  assert.ok(resources.includes('voice/model'));
+  assert.ok(resources.includes('voice/notices'));
+  assert.ok(resources.includes('voice/node_modules/sherpa-onnx-node'));
+  assert.ok(resources.includes('voice/node_modules/sherpa-onnx-darwin-' + process.arch));
+  assert.ok(config.extraResources.every(r => !/profile|evidence|auth\.json/.test(r.from)));
+  assert.equal(typeof config.afterPack, 'function');
+  await assert.rejects(config.afterPack({ appOutDir: resolve('v2/empty') }), /语音资源/);
+});

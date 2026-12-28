@@ -66,7 +66,7 @@ async function islandShot(page, output, theme, results, name) {
   const main = page.locator('main');
   const box = await main.boundingBox();
   assert.ok(box && box.width >= 390);
-  assert.equal(await main.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
+  assert.equal(await main.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(18, 19, 21)');
   const file = name + '-' + theme + '.png';
   await page.screenshot({ path: join(output, file), omitBackground: true, clip: {
     x: box.x - 24, y: 0, width: box.width + 48, height: box.y + box.height + 28,
@@ -83,7 +83,7 @@ export async function setAppearance(page, theme) {
 }
 
 async function permissions({ app, driver, island, theme, results, output }) {
-  const input = island.locator('input');
+  const input = island.locator('input, textarea');
   await driver.expand();
   await expect(island.locator('.activation')).toBeVisible();
   await islandShot(island, output, theme, results, '00a-activation');
@@ -91,7 +91,7 @@ async function permissions({ app, driver, island, theme, results, output }) {
   await expect(island.locator('section button:not(#collapse)')).toHaveCount(3);
   await driver.permission('granted');
   await expect(island.locator('#setup-model')).toHaveText('设置模型');
-  await expect(island.locator('#models, input')).toHaveCount(0);
+  await expect(island.locator('#models, input, textarea')).toHaveCount(0);
   await expect(island.locator('main')).not.toContainText('图片输入');
   await islandShot(island, output, theme, results, '00b-first-guide');
   await island.locator('header').click();
@@ -116,6 +116,15 @@ async function permissions({ app, driver, island, theme, results, output }) {
   assert.equal(app.windows().length, 2);
   assert.ok(await (await app.browserWindow(first)).evaluate(w => w.isVisible() && w.isFocused()));
   const existing = await app.browserWindow(first);
+  await first.getByRole('button', { name: '对话', exact: true }).click();
+  await expect(first.getByRole('switch')).toHaveCount(2);
+  await existing.evaluate(w => w.hide());
+  await driver.expand();
+  await island.locator('#setup-model').click();
+  await driver.away();
+  await expect(first.getByRole('button', { name: '模型', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
+  assert.equal(app.windows().length, 2);
   for (const event of ['activate', 'second-instance']) {
     await existing.evaluate(w => w.hide());
     await app.evaluate(({ app }, event) => { app.emit(event); }, event);
@@ -157,10 +166,10 @@ async function permissions({ app, driver, island, theme, results, output }) {
 
 async function restart({ app, driver, island, theme, results, output, stage }) {
   await driver.expand();
-  await expect(island.locator('#models')).toHaveText('模型设置');
+  await expect(island.locator('#models')).toHaveText('设置');
   await expect(island.locator('#setup-model')).toHaveCount(0);
   await islandShot(island, output, theme, results, stage === 1 ? '31-configured' : '35-key-configured');
-  const draft = island.locator('input');
+  const draft = island.getByRole('textbox', { name: '给 Wick 发消息' });
   await expect(draft).toHaveValue('');
   await draft.click();
   await draft.fill('草稿保留在这里');
@@ -174,8 +183,20 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
   await setAppearance(page, theme);
   const snap = capture({ page, theme, results, output });
   const ui = (name) => page.getByRole('button', { name, exact: typeof name === 'string' });
+  await ui('对话').click();
+  await expect(page.getByRole('switch')).toHaveCount(2);
+  await (await app.browserWindow(page)).evaluate(w => w.hide());
+  await driver.expand();
+  await island.locator('#models').click();
+  await driver.away();
+  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
+  await expect(ui('对话')).toHaveAttribute('aria-current', 'page');
+  assert.equal(app.windows().length, 2);
+  await ui('模型').click();
   const provider = page.locator('[data-detail="openai"]');
   await expect(provider).toContainText(stage === 1 ? '账号登录' : 'API Key');
+  await expect(provider.getByText('已连接')).toBeVisible();
+  await expect(provider.locator('.success')).toHaveCount(0);
   await expect(page.getByRole('radio', { name: '高', exact: true })).toBeChecked();
   await expect(page.locator('.hero')).toContainText('GPT-5.4');
   await expect(page.getByText('文字测试通过')).toHaveCount(0);
@@ -193,6 +214,8 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await expect(ui('重新连接')).toBeVisible();
     await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
     await expect(provider.getByRole('img', { name: '已连接', exact: true })).toHaveCount(0);
+    await expect(provider).not.toContainText('已连接');
+    await expect(provider).toContainText('凭据已失效');
     await expect(page.getByRole('alert')).toContainText('凭据已失效');
     if (stage === 1 && await provider.getByText(/账号登录/).count()) {
       await snap('33a-reconnect');
@@ -221,13 +244,16 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await connectKey();
     await expect(page.getByRole('heading', { name: '连接完成' })).toBeVisible();
     await expect(page.getByText('正在获取可用模型…')).toBeVisible();
-    await ui('完成').click();
+    await expect(ui('完成')).toBeFocused();
+    await ui('完成').press('Enter');
+    await expect(page.getByRole('dialog')).not.toBeVisible();
     await expect(provider).toContainText('刷新中…');
     await expect(provider.getByRole('img', { name: '刷新中…', exact: true }).locator('svg')).toBeVisible();
     await expect.poll(() => app.evaluate(() => !!globalThis.fixture.release)).toBe(true);
     await snap('33b-background');
     await app.evaluate(() => { globalThis.fixture.hold = undefined; globalThis.fixture.release(); });
     await expect(provider).toContainText('已连接');
+    await expect(page.getByRole('dialog')).not.toBeVisible();
     await expect(provider).toContainText('API Key');
     await expect(page.getByText('文字测试通过')).toHaveCount(0);
     await ui('测试连接').click();
@@ -300,7 +326,7 @@ async function lifecycle({ theme, output, packaged, results }) {
           results.journeys.push(journey);
           lastToken = journey.calls.findIndex(c => c.kind === 'token') + 1;
           assert.ok(lastToken > 0);
-          await expect(island.locator('#models')).toHaveText('模型设置');
+          await expect(island.locator('#models')).toHaveText('设置');
           if (theme === 'light') {
             const radio = value => panel.getByRole('radio', { name: value, exact: true });
             await radio('中').click();

@@ -1,17 +1,19 @@
+import { isDeepStrictEqual } from 'node:util';
+import { catalogTrace, type CatalogTrace } from './renewal.ts';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { clampThinkingLevel, getSupportedThinkingLevels, type Api, type AuthInteraction, type Model } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AuthMethod, ProviderInfo, ProviderIssue, Selection } from '../core/model.ts';
+import { isPersonalCatalog, matchesModelTemplate } from './account-schema.ts';
 import { Accounts, cacheModels } from './accounts.ts';
 import { methods, requireLocalAuth } from './admission.ts';
 import { readJson, saveJson } from './files.ts';
-import { createRuntime } from './sdk.ts';
+import { createRuntime, withPi } from './sdk.ts';
 
 type Source = { id: string; name: string; methods: AuthMethod[]; models: Model<Api>[]; byId: Map<string, Model<Api>> };
 const chatGPT = z.object({ models: z.array(z.object({ slug: z.string(), visibility: z.string(), display_name: z.string() })) });
-const openRouter = z.object({ data: z.array(z.object({ id: z.string() })) });
 
 async function personalList(runtime: ModelRuntime, id: string, url: string, signal: AbortSignal) {
   const token = (await runtime.getAuth(id, { signal }))?.auth.apiKey;
@@ -26,7 +28,7 @@ export async function openDirectory(profile: string, folder: string) {
   const accounts = new Accounts(folder);
   const sources = new Map<string, Source>();
   const problems = new Map<string, ProviderIssue>();
-  const builtin = await createRuntime(profile);
+  const builtin = await withPi(() => createRuntime(profile));
   try {
     for (const provider of builtin.getProviders()) {
       const { id, name } = provider;
@@ -50,11 +52,11 @@ export async function openDirectory(profile: string, folder: string) {
     const provider = source(id);
     const account = accounts.get(id);
     if (!account) return [];
-    const personal = id === 'openrouter' || id === 'radius' || (id === 'openai' && account.credential.type === 'oauth');
+    const personal = isPersonalCatalog(id, account.credential.type);
     if (!account.catalog) return personal ? [] : provider.models;
     return account.catalog.flatMap(item => {
-      const template = provider.byId.get(item.id) ?? provider.models.find(m => m.api === item.api && m.baseUrl === item.baseUrl);
-      if (!template?.input.includes('image') || template.api !== item.api || template.baseUrl !== item.baseUrl) return [];
+      const template = provider.byId.get(item.id);
+      if (!template?.input.includes('image') || !matchesModelTemplate(template, item)) return [];
       return [{ ...template, ...item, provider: id }];
     });
   }
@@ -105,12 +107,14 @@ export async function openDirectory(profile: string, folder: string) {
     if (!login) requireAccount(id);
     const credentials = accounts.store(id, login);
     if (!login) await accounts.verify(id);
-    const runtime = await createRuntime(profile, credentials);
-    try { return await action(runtime); }
-    finally {
-      await runtime.settleCredentialWrites();
-      await runtime.dispose();
-    }
+    return withPi(async () => {
+      const runtime = await createRuntime(profile, credentials);
+      try { return await action(runtime); }
+      finally {
+        try { await runtime.settleCredentialWrites(); }
+        finally { await runtime.dispose(); }
+      }
+    });
   }
 
   async function login(id: string, method: AuthMethod, interaction: AuthInteraction) {
@@ -150,21 +154,29 @@ export async function openDirectory(profile: string, folder: string) {
     const { version, credential } = requireAccount(id);
     const entries = await use(id, async runtime => {
       signal.throwIfAborted();
-      // Pi 1.12 returns its public list on 401/403/404. Only an explicit match proves account access.
-      if (id === 'openrouter') {
-        const raw = await personalList(runtime, id, 'https://openrouter.ai/api/v1/models/user', signal);
-        const allowed = new Set(openRouter.parse(raw).data.map(m => m.id));
-        return cacheModels(runtime.getModels(id).filter(m => allowed.has(m.id)));
-      }
-      const result = await runtime.refresh({ allowNetwork: true, force: true, providers: [id], signal });
+      const trace: CatalogTrace = {};
+      const result = await catalogTrace.run(trace, () => runtime.refresh({
+        allowNetwork: true, force: true, providers: [id], signal,
+      }));
       signal.throwIfAborted();
+      if (trace.accountStatus && trace.accountStatus >= 400) throw new Error('HTTP ' + trace.accountStatus);
       const error = result.errors.get(id);
       if (error) {
-        if (id === 'radius' && /^Could not load Radius config from \S+: 401:/.test(error.message)) throw new Error('reconnect');
-        if (runtime.getProvider(id)?.refreshModelsAuth === 'configured' && /: (401|403)$/.test(error.message)) throw new Error('offline');
+        if (trace.publicStatus === 401 || trace.publicStatus === 403) throw new Error('offline');
         throw error;
       }
-      let list = runtime.getModels(id);
+      // Only the exact installed model can supply trusted transport and protocol options.
+      let list = runtime.getModels(id).filter(m => {
+        const known = source(id).byId.get(m.id);
+        return known?.input.includes('image') && known.api === m.api && known.baseUrl === m.baseUrl &&
+          (!m.compat || isDeepStrictEqual(m.compat, known.compat));
+      });
+      if (id === 'openrouter') {
+        // Pi can fall back to its public catalog even on an empty personal response.
+        const allowed = trace.allowed;
+        if (!allowed) throw new Error('offline');
+        list = list.filter(m => allowed.has(m.id));
+      }
       if (id === 'openai' && credential.type === 'oauth') {
         const raw = await personalList(runtime, id, 'https://api.openai.com/v1/models', signal);
         const visible = new Map(chatGPT.parse(raw).models.filter(m => m.visibility === 'list').map(m => [m.slug, m.display_name]));

@@ -35,6 +35,8 @@ jobs:
       - run: npm run build
       - run: npm run check:ui
       - run: npm run test:ui
+      - name: Check Wick V2 settings interactions
+        run: node --test v2/test/settings-ui.test.mjs
       - name: Run headless Node regression tests
         run: xvfb-run -a npm run test:headless
       - name: Run V1 and V2 TEAR models and PBT
@@ -68,3 +70,5 @@ jobs:
         run: npm run package:dir
       - name: Smoke the packaged app
         run: npm run package:smoke
+      - name: Check Wick V2 island and settings in Electron
+        run: npm run --silent smoke:v2

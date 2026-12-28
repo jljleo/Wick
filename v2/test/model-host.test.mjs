@@ -10,6 +10,8 @@ import { loginHosts } from '../pi/admission.ts';
 import { openModels } from '../main/models.ts';
 import { cacheModels } from '../pi/accounts.ts';
 import { observeRenewals } from '../pi/renewal.ts';
+import { modelSnapshot } from '../core/model.ts';
+import { modelReply } from '../core/home-protocol.ts';
 
 const current = { providerId: 'openai', modelId: 'gpt-5.4' };
 const source = (host, id = 'openai') => host.snapshot().providers.find(p => p.id === id);
@@ -109,7 +111,7 @@ test('real SDK, literal credential and exactly one bounded request per test, wit
     const call = service.calls.at(-1);
     assert.equal(call.model, modelId);
     assert.equal(call.effort, effort);
-    assert.ok(call.authMatched && call.isolated && call.maxOutput <= 128, JSON.stringify(call));
+    assert.ok(call.authMatched && call.isolated && call.maxOutput === ({ medium: 1664, high: 2176 }[effort] ?? 128), JSON.stringify(call));
   }
 });
 
@@ -147,7 +149,7 @@ test('no successful probe for empty, unfinished, oversized, rejected, throttled 
   await select();
   const keepAlive = setInterval(() => {}, 500);
   t.after(() => clearInterval(keepAlive));
-  for (const [fault, expected] of [['empty', 'model'], ['incomplete', 'model'], ['too-long', 'model'],
+  for (const [fault, expected] of [['empty', 'model'], ['incomplete', 'model'], ['truncated', 'truncated'], ['too-long', 'model'],
     [403, 'denied'], [429, 'limited'], ['offline', 'offline'], ['hang', 'timeout'], [401, 'reconnect']]) {
     const count = service.count('inference');
     service.fault.inference = fault;
@@ -158,6 +160,127 @@ test('no successful probe for empty, unfinished, oversized, rejected, throttled 
   assert.equal(host.snapshot().status, 'reconnect');
   assert.equal(source(host).method, 'api_key');
   await assert.rejects(run({ type: 'test' }), /unavailable/);
+});
+
+test('OpenCode sessions isolate probes, providers and Home connections across runs', async t => {
+  const { host, service, connect, select, open, seen } = await fixture(t);
+  const wire = [];
+  service.observe = (body, headers) => {
+    const session = headers.get('x-opencode-session');
+    wire.push({ session, affinity: headers.get('session-id'), cache: body.prompt_cache_key });
+    if (body.model === 'deepseek-v4.1-flash' && !session) service.fault.inference = 'missing-session';
+  };
+  async function send(kind, target = host) {
+    const count = wire.length;
+    if (kind === 'probe') {
+      assert.equal((await target.run(1, { type: 'test' })).test, 'passed');
+    } else {
+      const runId = crypto.randomUUID();
+      const lease = target.bind(runId, { sent() {}, usage() {} });
+      const result = await lease.call({
+        runId, requestId: crypto.randomUUID(), kind, messages: [{ role: 'user', text: '你好' }],
+        inputs: [{ id: crypto.randomUUID(), entry: 'test' }],
+      }, AbortSignal.timeout(3000));
+      lease.cancel();
+      assert.equal(result.ok, true, result.error);
+      const { session } = wire.at(-1);
+      assert.notEqual(session, runId);
+      assert.notEqual(session, lease.version);
+      assert.ok(!JSON.stringify(lease.spec).includes(session ?? 'x-opencode-session'));
+    }
+    assert.equal(wire.length, count + 1);
+    return wire.at(-1).session;
+  }
+  const modelId = 'deepseek-v4.1-flash';
+  const sessions = new Set();
+  for (const providerId of ['opencode-go', 'opencode']) {
+    await connect(providerId);
+    await select({ providerId, modelId });
+    const home = await send('handoff');
+    const probes = [await send('probe'), await send('probe')];
+    assert.equal(await send('answer'), home);
+    for (const id of [home, ...probes]) {
+      assert.match(id, /^[a-f0-9-]{36}$/);
+      assert.ok(!sessions.has(id));
+      sessions.add(id);
+    }
+  }
+  await connect();
+  await select();
+  for (const kind of ['probe', 'answer']) {
+    await send(kind);
+    assert.deepEqual(wire.at(-1), { session: null, affinity: null, cache: undefined });
+  }
+  await select({ providerId: 'opencode-go', modelId });
+  assert.equal(await send('answer'), wire[0].session);
+  await connect('opencode-go');
+  const reconnected = await send('answer');
+  assert.ok(reconnected && !sessions.has(reconnected));
+  const reopened = await open();
+  t.after(() => reopened.shutdown());
+  const restarted = await send('answer', reopened);
+  assert.ok(restarted && restarted !== reconnected && !sessions.has(restarted));
+  for (const id of [...sessions, reconnected, restarted]) assert.ok(!JSON.stringify(seen).includes(id));
+});
+
+test('probe and Home report only safe HTTP failure codes without retrying', async t => {
+  const { host, run, connect, select } = await fixture(t);
+  const providerId = 'opencode-go';
+  await connect(providerId);
+  await select({ providerId, modelId: source(host, providerId).models[0].id });
+  const runId = crypto.randomUUID();
+  const lease = host.bind(runId, { sent() {}, usage() {} });
+  const message = 'fixture-private-response Bearer secret MissingSessionID insufficient_quota 401';
+  const response = (status, fields) => () => Response.json({ type: 'error', error: { message, ...fields } }, { status });
+  for (const [expected, reply] of [
+    ['missing-session', response(400, { type: 'MissingSessionID' })],
+    ['missing-session', response(400, { code: 'MissingSessionID' })],
+    ['bad-request', response(400, { code: 'invalid_request_error' })],
+    ['bad-request', () => new Response('{"error":{"type":"MissingSessionID"', { status: 400 })],
+    ['bad-request', response(400, { type: 'MissingSessionID', padding: 'x'.repeat(65536) })],
+    ['model-not-found', response(404, { type: 'MissingSessionID' })],
+    ['quota', response(429, { code: 'insufficient_quota' })],
+    ['rate-limit', response(429, { code: 'rate_limit_exceeded' })],
+    ['rate-limit', response(429, { type: 'rate_limit_error' })],
+    ['limited', response(429, { code: 'reconnect' })],
+    ['service-error', response(503, { code: 'invalid_token' })],
+    ['denied', response(403, { type: 'MissingSessionID' })],
+  ]) {
+    await t.test(expected, async t => {
+      const fetch = t.mock.method(globalThis, 'fetch', async () => reply());
+      const tested = await run({ type: 'test' });
+      const result = await lease.call({
+        runId, requestId: crypto.randomUUID(), kind: 'answer', messages: [{ role: 'user', text: '你好' }],
+        inputs: [{ id: crypto.randomUUID(), entry: 'test' }],
+      }, new AbortController().signal);
+      assert.equal(fetch.mock.callCount(), 2);
+      assert.deepEqual([tested.test, result], [expected, { ok: false, error: expected }]);
+      assert.equal(modelSnapshot.safeParse(tested).success, true);
+      assert.equal(modelReply.safeParse(result).success, true);
+      assert.equal(tested.status, 'ready');
+    });
+  }
+});
+
+test('an unfinished or oversized HTTP error cannot block classification or expose its partial JSON', { timeout: 4000 }, async t => {
+  const { host, run, connect, select } = await fixture(t);
+  await connect();
+  await select();
+  for (const padding of ['', 'x'.repeat(65536)]) {
+    let cancelled = false;
+    let end;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from(JSON.stringify({ error: { code: 'insufficient_quota', padding } })));
+        end = setTimeout(() => controller.close(), 1500);
+      },
+      cancel() { clearTimeout(end); cancelled = true; return new Promise(() => {}); },
+    });
+    t.mock.method(globalThis, 'fetch', async () => new Response(body, { status: 429 }));
+    await run({ type: 'test' });
+    assert.equal(host.snapshot().test, 'limited');
+    assert.equal(cancelled, true);
+  }
 });
 
 test('successful auth with failed refresh keeps the new credential, old personal data cannot cross accounts', async t => {
@@ -248,11 +371,11 @@ test('a public catalog 401 cannot revoke an unrelated provider credential', asyn
 test('a Radius 401 is from the authenticated account catalog and survives restart', async t => {
   const { connect, host, open, service } = await fixture(t);
   let authenticated = 0;
-  t.mock.method(globalThis, 'fetch', async (input, init) => {
+  t.mock.method(globalThis, 'fetch', observeRenewals(async (input, init) => {
     if (String(input) === 'https://radius.pi.dev/v1/config' &&
         new Headers(init.headers).get('authorization') === 'Bearer ' + service.key) authenticated++;
     return Response.json({ error: 'unauthorized' }, { status: 401 });
-  });
+  }));
   const connection = await connect('radius');
   assert.equal(authenticated, 1);
   assert.equal(connection.state, 'saved');
@@ -288,7 +411,7 @@ test('only confirmed OAuth renewal failures require reconnect, durable OpenRoute
     ['kimi-coding', targets['kimi-coding'], 503, null, 'offline', 4],
     ['openrouter', 'openrouter.ai', 401, null, 'reconnect'],
     ['openrouter', 'openrouter.ai', 429, 'invalid_grant', 'limited'],
-    ['openrouter', 'openrouter.ai', 503, 'invalid_token', 'model'],
+    ['openrouter', 'openrouter.ai', 503, 'invalid_token', 'service-error'],
   );
   for (const [id, origin, status, error, expected, requests = 1] of cases) {
     const name = [id, id === 'openrouter' ? 'inference' : 'renewal', status, error ?? 'empty', requests + ' request(s)'];
@@ -635,4 +758,58 @@ test('model enablement during a refresh survives a late catalog response', async
   await refresh;
   assert.deepEqual(source(host).models.map(m => m.id), [current.modelId]);
   assert.deepEqual(source(host).disabledModels.map(m => m.id), [off.modelId]);
+});
+
+test('switching immediately after cancel drains the old login before admitting another', async t => {
+  const { run, start, host } = await fixture(t);
+  const first = await start();
+  const cancelled = run({ type: 'cancel', ...ids(first) });
+  const second = await start('anthropic', 'api_key');
+  await cancelled;
+  assert.equal(second.providerId, 'anthropic');
+  await assert.rejects(run(reply(first, 'fixture-stale')), /stale/);
+  assert.equal(host.snapshot().auth.operationId, second.operationId);
+});
+
+test('a provider renewal deadline is a timeout without losing the connection', async t => {
+  const { open, selection } = await expiredSession(t, 'openai');
+  t.mock.method(globalThis, 'fetch', observeRenewals(async () => {
+    throw new DOMException('deadline', 'TimeoutError');
+  }));
+  const host = await open();
+  t.after(() => host.shutdown());
+  await host.run(1, { type: 'select', selection });
+  const result = await host.run(1, { type: 'test' });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.test, 'timeout');
+});
+
+test('a pending renewal loses write permission as soon as a disconnect or replacement is requested', async t => {
+  const { Accounts } = await import('../pi/accounts.ts');
+  for (const operation of ['disconnect', 'replace']) {
+    const path = await mkdtemp(join(tmpdir(), 'wick-m2-rotate-'));
+    t.after(() => rm(path, { recursive: true, force: true }));
+    await mkdir(join(path, 'connections'));
+    const accounts = new Accounts(path);
+    const credential = { type: 'oauth', access: 'first', refresh: 'fixture', expires: 1 };
+    await accounts.store('openai', true).modify('openai', async () => credential);
+    const paused = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const rotating = accounts.store('openai').modify('openai', async () => {
+      paused.resolve();
+      await release.promise;
+      return { ...credential, access: 'rotated-too-late' };
+    });
+    await paused.promise;
+    const change = operation === 'disconnect' ? accounts.store('openai').delete('openai') :
+      accounts.store('openai', true).modify('openai', async () => ({ ...credential, access: 'replacement' }));
+    const rejected = assert.rejects(rotating, /cancelled/);
+    release.resolve();
+    await change;
+    await rejected;
+    const reopened = new Accounts(path);
+    await reopened.load('openai', ['oauth']);
+    assert.equal(reopened.get('openai')?.credential.access, operation === 'disconnect' ? undefined : 'replacement');
+    assert.equal(accounts.writeFailed, false);
+  }
 });

@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ProviderIssue } from '../core/model.ts';
 
+export const piScope = new AsyncLocalStorage<boolean>();
+export type CatalogTrace = { accountStatus?: number; publicStatus?: number; allowed?: Set<string> };
+export const catalogTrace = new AsyncLocalStorage<CatalogTrace>();
+
 export type Renewal = { provider: string; issue?: ProviderIssue };
 export const renewal = new AsyncLocalStorage<Renewal>();
 
@@ -8,9 +12,27 @@ export const renewal = new AsyncLocalStorage<Renewal>();
 export function observeRenewals(send: typeof fetch): typeof fetch {
   return async (input, init) => {
     const current = renewal.getStore();
-    if (!current) return send(input, init);
+    if (!current) {
+      const trace = catalogTrace.getStore();
+      const response = await send(input, init);
+      if (!trace) return response;
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === 'https://pi.dev') trace.publicStatus = response.status;
+      if (url.href === 'https://radius.pi.dev/v1/config') trace.accountStatus = response.status;
+      if (url.href === 'https://openrouter.ai/api/v1/models/user') {
+        trace.accountStatus = response.status;
+        if (response.ok) {
+          const body = await response.clone().json();
+          if (Array.isArray(body?.data)) trace.allowed = new Set(body.data.map((item: { id?: string }) => item?.id));
+        }
+      }
+      return response;
+    }
+    const response = await send(input, init).catch(error => {
+      current.issue = error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'offline';
+      throw error;
+    });
     current.issue = 'offline';
-    const response = await send(input, init);
     const { status } = response;
     if (response.ok) current.issue = undefined;
     else if (status === 429) current.issue = 'limited';

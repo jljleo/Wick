@@ -45,15 +45,17 @@ export function Providers({ model, browse, close, connect }: Props & {
   </Dialog>;
 }
 
-export function Picker({ model, error, close, run, filter, add }: Props & { run: Run; filter: string; add(): void }) {
+export function Picker({ model, error, close, run, filter, add, manage, connect }: Props & {
+  run: Run; filter: string; add(): void; manage(id: string): void; connect(provider: ProviderInfo): void;
+}) {
   const [query, setQuery] = useState('');
   const [source, setSource] = useState(filter);
   const connected = model.providers.filter(p => p.method);
   const box = useRef<HTMLDivElement>(null);
-  const provider = !source && connected.length === 1 ? connected[0] : connected.find(p => p.id === source);
-  const loading = source ? model.refreshing.includes(source) : model.refreshing.length > 0;
+  const search = useRef<HTMLInputElement>(null);
+  const providers = connected.filter(p => !source || p.id === source);
   const q = query.trim().toLowerCase();
-  const rows = connected.filter(p => (!source || p.id === source) && p.issue !== 'reconnect')
+  const rows = providers.filter(p => p.issue !== 'reconnect')
     .flatMap(p => p.models.filter(m => (p.name + ' ' + m.name + ' ' + m.id).toLowerCase().includes(q))
       .map(m => ({ p, m, current: model.selection?.providerId === p.id && model.selection.modelId === m.id })))
     .sort((a, b) => Number(b.current) - Number(a.current));
@@ -61,10 +63,10 @@ export function Picker({ model, error, close, run, filter, add }: Props & { run:
     if (await run({ type: 'select', selection })) close();
   }
   return <Dialog title={model.selection ? '切换模型' : '选择默认模型'} close={close} error={error}>
-    <SearchList label="搜索模型" query={query} items={rows} update={v => { setQuery(v); box.current!.scrollTop = 0; }}
+    <SearchList inputRef={search} label="搜索模型" query={query} items={rows} update={v => { setQuery(v); box.current!.scrollTop = 0; }}
       choose={({ p, m }) => choose({ providerId: p.id, modelId: m.id })}>
-      <Select label="按服务商筛选" value={source} update={id => { setSource(id); box.current!.scrollTop = 0; }}
-        options={[{ value: '', label: '全部已连接服务商' }, ...connected.map(p => ({ value: p.id, label: p.name }))]} />
+      {connected.length > 1 && <Select label="按服务商筛选" value={source} update={id => { setSource(id); box.current!.scrollTop = 0; }}
+        options={[{ value: '', label: '全部已连接服务商' }, ...connected.map(p => ({ value: p.id, label: p.name }))]} />}
       <div className="results" ref={box}>
         <Options>
           {rows.map(row => <Option key={row.p.id + ':' + row.m.id} value={row} className="row" data-model={row.m.id}
@@ -74,14 +76,26 @@ export function Picker({ model, error, close, run, filter, add }: Props & { run:
           </Option>)}
         </Options>
         {!rows.length && (q ? <NoMatches>没有匹配的模型</NoMatches> : <>
-          <p className="note" role="status">{loading ? '正在获取可用模型…' :
-            !provider?.issue && (provider ? provider.disabledModels?.length : connected.some(p => p.disabledModels?.length))
-              ? '请在服务商详情中启用模型。' : catalogMessages[provider?.issue ?? 'empty']}</p>
-          <div className="actions">
-            {provider && <Button className="link" disabled={loading}
-              onClick={() => run({ type: 'refresh', providerId: provider.id })}>刷新模型目录</Button>}
-            <Button className="link" onClick={add}>添加服务商</Button>
-          </div>
+          {providers.map(p => {
+            const loading = model.refreshing.includes(p.id);
+            const expired = p.issue === 'reconnect';
+            return <div className="empty-provider" key={p.id} role="group" aria-label={p.name}>
+              <Logo id={p.id} />
+              <div className="grow"><strong>{p.name}</strong>
+                <small role="status">{loading ? '正在获取可用模型…' : p.disabledModels?.length && !expired
+                  ? '模型均已停用' : catalogMessages[p.issue ?? 'empty']}</small>
+              </div>
+              {!loading && (expired
+                ? <Button className="link" disabled={model.saving || !!model.auth} onClick={() => connect(p)}>重新连接</Button>
+                : p.disabledModels?.length
+                  ? <Button className="link" aria-label={'管理模型 · ' + p.name} onClick={() => manage(p.id)}>管理模型</Button>
+                  : <Button className="link" disabled={model.saving} onClick={() => {
+                    search.current?.focus();
+                    void run({ type: 'refresh', providerId: p.id });
+                  }}>重试获取模型</Button>)}
+            </div>;
+          })}
+          {connected.length < model.providers.length && <Button className="link all" onClick={add}>添加服务商</Button>}
         </>)}
       </div>
     </SearchList>

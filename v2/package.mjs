@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { build, Platform } from 'electron-builder';
 import { resolveSignAsync } from '../scripts/mac-sign.mjs';
+import { verifyBundle, voiceResources } from './scripts/prepare-voice.mjs';
 
 function signingIdentity() {
   const requested = process.env.WICK_V2_SIGN_IDENTITY?.trim().toUpperCase();
@@ -52,7 +53,8 @@ try {
       forceCodeSigning: true,
       npmRebuild: false,
       files: ['dist/main/**', 'dist/renderer/**', 'dist/preload/**'],
-      extraResources: [{ from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds'] }],
+      extraResources: [{ from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds'] }, ...voiceResources],
+      afterPack: verifyBundle,
       mac: {
         icon: resolve('build/icon.png'),
         entitlements: resolve('build/entitlements.mac.plist'),

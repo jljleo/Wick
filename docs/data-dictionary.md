@@ -1,6 +1,6 @@
 # Wick 数据字典
 
-覆盖当前 SQLite v11 和宿主管理的持久化文件。`taskId` 关联内置任务，`sessionId` 标识参与会话，`runId` 标识一次执行。旧任务可以关联多个会话，发起交办和实际执行的轮次分开记录。下文用 `表.data.属性` 表示 JSON 路径。修改字段、外键、兼容读取或删除策略时，随实现同步本页并核对历史数据测试。
+覆盖 V1 任务库 v11、V2 Home 库 v1 和宿主管理的持久化文件。`taskId` 关联内置任务，`sessionId` 标识参与会话，`runId` 标识一次执行。旧任务可以关联多个会话，发起交办和实际执行的轮次分开记录。下文用 `表.data.属性` 表示 JSON 路径。修改字段、外键、兼容读取或删除策略时，随实现同步本页并核对历史数据测试。
 
 ## Wick V2 模型资料
 
@@ -11,10 +11,38 @@ M1 使用当前 V2 资料目录的 `pi/`，不读取下文 V1 的 `data/pi/` 或
 | `selection.json` | [模型宿主](../v2/main/models.ts) 保存 `null` 或联合键 `providerId`、`modelId` 和可选 `thinkingLevel`。推理档位取 Pi 支持的值，不支持推理时省略 | 首次为空。改选时替换，断开默认服务商时清空。模型失效保留原选择并提示。档位失效时按 medium 映射修复并提示 |
 | `connections/<providerId>.json` | [Pi 凭据存储](../v2/pi/accounts.ts) 保存单个连接的 `version` 随机 UUID、`credential` 和可选的 `catalog`、`disabledModelIds`（停用的模型 ID，缺省全部启用）、`reconnect: true`。文件名仅取已准入服务商 ID | 确认凭据失效时标记需重连，公共目录刷新和重启均保留标记。重新连接成功后原子更换凭据和代次，清除标记、原目录和停用名单。刷新目录和 Pi 轮换令牌均保留停用名单。断开时用 `null` 替换整份内容 |
 | `credential` | [认证准入](../v2/pi/admission.ts) 校验 Pi 原值。API Key 保存 `type=api_key`、`key`，Cloudflare 还保存 `env.CLOUDFLARE_ACCOUNT_ID` 和网关所需的 `CLOUDFLARE_GATEWAY_ID`。OAuth 保存 `type=oauth`、`access`、`refresh`、过期毫秒 `expires` 以及服务商所需的 `clientId`、`scopes`、`gateway` 或 `scope` | 仅供宿主侧 Pi 登录、刷新和调用使用。凭据为受文件权限保护的明文。禁止交给渲染层、日志和验收材料 |
-| `catalog[]` | [Pi 目录适配](../v2/pi/catalog.ts) 保存可见图片输入模型的 `id`、`name`、`api`、`baseUrl`、`reasoning`、`thinkingLevelMap`、`maxTokens` 和 `contextWindow`。地址和适配器须匹配 SDK 内置组合 | 成功刷新后写入，空数组表示无可用模型。网络失败保留同一代的目录。Pi 的原始 ModelsStore 和运行时快照仅在单次操作内存中存在 |
+| `catalog[]` | [Pi 目录适配](../v2/pi/catalog.ts) 保存可见图片输入模型的 `id`、`name`、`api`、`baseUrl`、`reasoning`、`thinkingLevelMap`、`maxTokens`、`contextWindow` 和可选的 `cost`（输入、输出、缓存读写及可选图片输出、分档价格）。旧缓存无价格时沿用 SDK 值。模型 ID、地址和适配器须匹配同一内置图片模型 | 成功刷新后写入，空数组表示无可用模型。网络失败保留同一代的目录。Pi 的原始 ModelsStore 和运行时快照仅在单次操作内存中存在 |
 | `device-id.json` | 主进程在首次 OpenAI 账号登录时生成的安装 UUID 字符串 | 仅在同一 V2 资料目录内复用，断开服务商后保留 |
 
 认证步骤、测试结果和在途操作只存于内存。重启不自动发送测试文字，也不产生 Home 记录。
+
+## Wick V2 Home
+
+M2 在同一份 V2 资料目录内分别保存产品记录和 Pi 上下文。两处都有明文，包含未发布一轮的原话。请勿分享真实资料目录。仅主进程的 [HomeStore](../v2/main/home-store.ts) 写 `home.sqlite`。首次在同目录独占创建权限为 0600 的临时文件，在事务内建表并设 `PRAGMA user_version=1`，提交并关闭后再改名为正式库。初始化中被强制终止可能留下 `.new` 文件，重启不会使用该文件。已有库只接受版本 1，不迁移、不自动重建。外键限制删除，无级联。重启、换模、断开账号、停止执行和压缩均保留历史与用量。M2 没有删除入口。
+
+| 表 | 列、关联和写入时机 |
+| --- | --- |
+| `home` | 唯一行 `singleton=1`，`id` 为本资料的 Home UUID，也用作 Pi 会话 ID。`has_file` 表示重开时必须找到对应文件。整数开关 `voice`、`captions` 分别控制自动朗读和回答字幕，初值为 1、0。旧库如有 `keep_warm` 列则原样保留，应用忽略其值 |
+| `executions` | `id` 为执行 UUID。`selection` 固定本轮选择的 JSON，字段同上文 `selection.json`，不可为空。`connection_version` 为连接代次，不含凭据。`status` 为 running、completed、failed、stopped 或 interrupted。部分唯一索引 `one_home_run` 只允许一个 running。异常重开时遗留的 running 转为 interrupted。`error` 为可空的[错误分类](../v2/core/home.ts)，不保存服务商原始错误。为兼容旧版，新增细分类在 SQLite 中仍记为 `model`、`limited` 或 `offline`。当前 HomeStore 按执行 ID 在内存中保留最近 40 次细分类，关闭后清空 |
+| `executions` 的恢复与覆盖 | `start_position` 在投递前写入。SQL NULL 代表尚未记下位置，JSON 的 `kind` 为 unwritten（尚无文件）、empty（无叶）或 leaf（另有 `entry` 指向条目）。`restored=1` 表示无需回退或回退已核实，`restore_entry` 是对应 Pi 恢复标记 ID，可空。`covered` 为正式回答覆盖的有序输入数量，发布前为 0 |
+| `messages` | `seq` 为全局递增的整数主键和历史分页游标，`id` 是消息 UUID，`run_id` 外键指向执行。`text` 为原文，`time` 为宿主写入的 Unix 毫秒。`role=user`、`source=text` 的消息用唯一 `operation_id` 防止重复提交，`ordinal` 从 1 起按执行递增。相同文字的新提交有自己的标识。正式回答为 assistant、home，操作标识为空，序号为 0。`(run_id, ordinal)` 唯一，限制每轮只有一个回答 |
+| `messages` 的 Pi 关联 | `entry_id` 对应实际 Pi 消息条目，非空值唯一。待投递时为空，恢复时也可补记。`requested` 标识该输入已进入正式推理请求，摘要不置位。发出回答请求前，在同一事务核对末条输入序号并置位。没有新增输入时，即使换一个请求 ID 也拒绝重复推理。主进程核对磁盘回答和有序输入，再在同一事务中写回答、覆盖数与完成状态。用户消息在历史中沿用所属执行的状态 |
+| `usage_records` | `request_id` 为模型调用 UUID 主键，重复回报只计一次。`run_id` 外键指向执行。新请求的 `kind` 为 `answer`（含插话续推）或 `handoff`（摘要）。原库中历史 `cache_warm` 用量保留，不再新增。`time` 为记账的 Unix 毫秒。失败或停止不回滚已收到的用量。M1 连接测试不写入此表 |
+| `usage_records.usage` | [用量 JSON](../v2/core/home-protocol.ts) 含 input、output、cacheRead、cacheWrite、totalTokens，可选 reasoning、imageOutput、cacheWrite1h。`cost` 记录 input、output、cacheRead、cacheWrite、total 及可选 totalFromProvider。费用可能由 SDK 按目录估算，结算以供应商为准 |
+
+### 回答失败通知
+
+签名开发包的[主进程](../v2/main/failure-notice.ts)在首次收到通知显示事件后，在 V2 资料目录创建空文件 `failure-notifications`（0600），随资料保留。该标记仅用于决定重开时是否尝试恢复通知点击，不能证明当前已授权。macOS 管理通知的保留和清除。通知标识为 `wick-v2-failure:<runId>`，标题和正文固定，不含提问、模型或原始报错。Wick 不另存通知列表。
+
+### Pi 会话文件
+
+仅 [Home 进程](../v2/pi/home.ts) 通过 Pi 1.12.0 写 `home/<时间>_<Home UUID>.jsonl`。文件头 `type=session`、`version=3`，`id` 和 `cwd` 必须分别匹配本库与所属目录。每行条目以 `id`、`parentId` 形成分支，保留时间戳。主进程在发布前只读核对磁盘上的末条有效回答。错配、多文件、缺失必要文件或无法证明恢复位置时保留原件，停止续聊。规则见[分支校验](../v2/pi/transcript.ts)和[尾记录校验](../v2/pi/session-file.ts)。
+
+- `message` 保存 Pi 消息，含用户输入、助手候选和用量。失败候选的 `errorMessage` 可包含 Wick 识别的错误分类，不写入服务商原始报错。模型、思考档位变更分别使用 `model_change`、`thinking_level_change`。Pi 可保留一次成功执行中的旧候选，界面和播报只认 SQLite 正式回答。
+- `custom` 的 `customType=wick.delivery` 时，`data` 含 `runId` 和用户消息 `id`，在本分支按顺序关联实际用户条目。`wick.restore` 保存 `runId` 和 `before`（同执行前位置），使分支回退在重开后仍然有效。这两种标记不进入模型正文。
+- `compaction` 保存交接摘要 `summary`、首条保留记录 `firstKeptEntryId`、压缩前估算 `tokensBefore`、`details.runId` 和摘要用量。旧文件中已有的 Pi `usage` 条目原样保留。正式记账只走主进程。旧分支和原文仍在文件中，后续请求只取有效路径。
+
+输入草稿、渲染确认、播放队列、字幕展示状态和音频只在内存中保存。重开时不重发历史，不续播。
 
 ## 数据库与迁移
 

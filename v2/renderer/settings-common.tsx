@@ -1,16 +1,17 @@
 import { useEffect } from 'react';
 import { Box } from 'reicon-react';
 import { Modal, type ModalProps } from './ui/dialog.tsx';
-import type { AuthMethod, Failure, ModelCommand, ModelSnapshot } from '../core/model.ts';
+import { modelReasons } from './model-errors.tsx';
+import type { AuthMethod, Failure, ModelCommand, ModelSnapshot, ProviderIssue } from '../core/model.ts';
 import logos from './settings-logos.svg?no-inline';
 
 export type Run = (command: ModelCommand) => Promise<ModelSnapshot | undefined>;
 export const methodName = (method: AuthMethod) => method === 'api_key' ? 'API Key' : '账号登录';
 export const common = ['openai', 'anthropic', 'google', 'github-copilot', 'openrouter', 'deepseek', 'kimi-coding', 'xai'];
 export const messages: Record<Failure, string> = {
+  ...modelReasons,
   offline: '服务暂不可用，请稍后重试或检查网络和代理。',
   reconnect: '凭据已失效，请重新连接服务商。',
-  denied: '服务商拒绝了请求，请检查账号权限。',
   limited: '请求受限，请检查额度或稍后重试。',
   empty: '没有支持图片输入的模型，请刷新或改选服务商。',
   timeout: '等待超时，请重试。', storage: '无法读取或保存本机配置，请检查文件权限和磁盘空间。',
@@ -18,10 +19,11 @@ export const messages: Record<Failure, string> = {
   busy: '操作进行中，请稍后重试。', unsupported: '此连接方式暂不可用。', stale: '这一步已失效，请重新开始。',
   cancelled: '已取消。', unavailable: '模型已不可用，请刷新目录或重新选择。',
   auth: '授权未完成，请检查浏览器授权或回调后重试。',
-  model: '未收到有效的文字回复，请重试或切换模型。',
+  truncated: '测试输出已达上限，请降低推理强度或更换模型。',
   closing: '正在退出 Wick V2。',
 };
 export const catalogMessages = { ...messages, timeout: "模型目录刷新超时，请稍后重试。" };
+export const canRetryCatalog = (issue?: ProviderIssue) => !!issue && issue !== 'reconnect';
 
 const providerIcons = new Map<string, string>();
 for (const group of [

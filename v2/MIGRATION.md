@@ -2,14 +2,30 @@
 
 ## 迁移总览
 
-2026-12-26 首次盘点。V1 封板基线为 `9e393d049f5ff3be81174ab618499679f6877e6c`，2026-12-27 更新至 `37f26856` 上的 M1 界面改动，开发包版本 `0.2.0-m1.0`。
+2026-12-26 首次盘点。V1 封板基线为 `9e393d049f5ff3be81174ab618499679f6877e6c`。2026-12-28 更新至 `01c5d41f`、未提交的 M1 加固与本地 M2 开发包 `0.2.0-m2.0`。
 
-- **当前阶段**　点击顶部菜单栏图标或 Dock 图标优先恢复已有设置窗，没有设置窗时唤起灵动岛，从岛上完成激活、编辑本页草稿、连接服务商、选择多模态模型和主动测试文字连接。三项权限已齐但未选模型时，只显示「设置模型」主操作，选好后显示空会话插画、底部草稿框和右上角设置入口。用户确认的银蓝曲线已打入独立开发包（682624e99d81）。登录保存后立即展示已连接，模型列表后台加载，可单独重试。权限页只保留原三项引导，已打开的模型设置不因撤权中断。三项权限均有引导，麦克风通过系统开关授权，原宽引导条只放在设置窗口外。草稿不会发送，尚未接入正式对话、看屏、录音、任务或工作台。
-- **V2 状态回归**　2026-12-27 在 `ddb7c694` 上接入 [TEAR](README.md#隔离回归)。[本地验证](../work/verify-evidence/v2-tear-1798382134637/README.md)通过 218 项 Node 测试和 4 个模型各 300 轮，共 21,600 步。[V2 全量探索](../work/verify-evidence/tear-full-20261227-225537/V2.md)每个模型 10,000 轮，合计 40,000 轮、720,000 步，未发现反例。外部服务、系统权限和窗口使用模拟接口，人工验收状态不变。
-- **V30 模型启停**　开发包 `5a91901f97b9`，215 项测试通过。[行内重连](../work/verify-evidence/m1-row-reconnect-20261227/README.md)只在服务商凭据失效时显示，目录与网络故障保留警告，不触发授权。[保存选择](../work/verify-evidence/m1-save-models-20261227/README.md)取代服务商模型勾选的即时保存，关闭或 Esc 放弃修改。默认模型和推理档位仍即时保存。[设置页精简](../work/verify-evidence/m1-less-copy-20261227/README.md)保留操作名称和费用说明，模型切换使用箭头，服务商状态与测试反馈使用图标。[刷新反馈](../work/verify-evidence/m1-refresh-icon-20261227/README.md)使用原位图标与读屏播报，成功不再增加提示行。[详情布局](../work/verify-evidence/m1-provider-layout-20261227/README.md)将刷新目录移至列表上方，勾选框靠左，原登录方式旁的重连入口已移除。[后端与测试](../work/verify-evidence/m1-enabled-20261227/README.md)已支持按服务商连接启停模型。新增模型默认启用，当前默认模型需先切换再停用。[服务商详情](../work/verify-evidence/m1-model-choices-20261227/README.md)原先使用原生复选框，本轮统一接入 Wick 的 Base UI 复选框。
+- **当前阶段**　[M2 文字对话与语音播报](M2-SUMMARY.md)已接入一个长期 Home。灵动岛可以发消息、插话、停止、回看和复制。已发布的完整回答默认由本地 MeloTTS 朗读。重开后沿用已完成的上下文。未发布一轮只留在可见历史和原始文件中。空闲时不向模型服务商重发上下文。没有接入看屏、录音、工具、后台任务或工作台。M2 待人工验收。
+- **M1 阶段回顾**　点击顶部菜单栏图标或 Dock 图标优先恢复已有设置窗，没有设置窗时唤起灵动岛，从岛上完成激活、编辑本页草稿、连接服务商、选择多模态模型和主动测试文字连接。三项权限已齐但未选模型时，只显示「设置模型」主操作，选好后显示空会话插画、底部草稿框和右上角设置入口。用户确认的银蓝曲线已打入独立开发包（682624e99d81）。登录保存后立即展示已连接，模型列表后台加载，可单独重试。权限页只保留原三项引导，已打开的模型设置不因撤权中断。三项权限均有引导，麦克风通过系统开关授权，原宽引导条只放在设置窗口外。M1 仅支持草稿，M2 已接入发送。
+- **V02、V03、V06、V08、V09、V15、V30、V31、V47 启动、权限与长历史性能优化**　独立签名包 `v2/release/wick-perf-10x/Wick V2.app`（`e967acacdf40`）。启动查模型状态改为纯 JSON + 静态索引快路径（由 `check-pi-sdk` 校验一致性并含 OAuth `requireLocalAuth`），首次 `send` 按需加载宿主；`wick-helper` 屏幕查询与建窗并行并在首次定位前 `await` 避免跳变；权限校验采用 300 ms 仅正向突发缓存（主动交互 `hover`/`pinned`/`send`/`copy`/`read-aloud`/`stop` 仍强制实时探测，切焦与辅助功能通知立即失效）；`diskAnswer()` 改尾部定长深度校验、`prepare()` 改单次 JOIN、每轮使用静态资源加载器配全新 `createExtensionRuntime()` 并记忆化消息项；保留 MeloTTS 女声，空闲回收延至 10 分钟。最终交替对照中，`island:model-status` 从 135.7 降至 1.89 ms（71.8x，签名包 0.5 ms），启动阶段主进程停顿从 135 降至 0 ms，启动到首次悬停可输入从 559 降至 392 ms（-30%），热态单轮媒体权限探测从 24 次（263.6 ms）降至 6 次（86.6 ms）、出字从 105 降至 41 ms（-61%），1,000 轮尾部验盘 0.34 ms（27.4x）。双轴独立审阅 7 项问题及复审（`PASS+NOTES`）建议均已闭环；442 项 Node 测试、9 组 TEAR 各 300 轮、8 项预览 Electron 回归及独立签名包冷启/Pi/语音验证全部通过，待人工验收。[测量与验证记录](../work/verify-evidence/wick-perf-10x-20261229/README.md)
+- **V02、V03、V06、V08、V09、V10、V15、V30、V45 石墨灰与 B 版对话**　独立签名开发包 `ddba136b877f`。完整回答保留阅读起点，思考和失败就地反馈。设置区分凭据与文字测试，模型目录可单独重试，全停用后可直接恢复。最终串行回归 435 项通过，9 个 TEAR 模型各 300 轮通过。签名包留存 241 张截图，外部编辑器插入点一次偏移，连续两轮复测通过，原因待查。[本轮验证](../work/verify-evidence/wick-native-20261228/README.md) · [全窗口对照](../work/verify-evidence/wick-native-20261228/compare.html)，待人工验收。
+- **V03、V08、V09、V15、V30 首次展开与输入**　开发包 `6f8811a63c3a` 在权限齐全后读取本地模型状态，已配置空对话一次展开到位。输入时只刷新输入区，发送和播报减少重复读取。五组新进程对照中，启动至可输入中位数从 1046 降到 766 ms。首次运行和个别长帧仍需关注。该包使用单行输入框，待人工验收。[版本、测量与验证](../work/verify-evidence/wick-perf-7f48xt/README.md)
+- **V09、V11、V30、V45 设置分类和消息气泡**　开发包 `fdd620f4368a`。应用设置导航使用「模型」「对话」两个分类，窄窗顶部横排。服务商归模型页，文字操作悬停只变底色。恢复左右双侧气泡，保留多行编辑。替代上一版的服务商侧栏与无边框回答，OpenCode 请求逻辑不变。[隔离验证](../work/verify-evidence/wick-nav-1798466075150/README.md)，本轮待人工验收。
+- **V09、V30 对话与模型设置重构（上一版）**　开发包 `8cac8725c6b0`。宽窗使用服务商列表和默认模型双栏，窄窗和首次连接使用单栏。回答可用整行，多行草稿支持 Shift + Enter。OpenCode Go 和 OpenCode 通过 Pi 携带随机会话标识。每次连接测试单独生成，Home 按服务商、连接版本隔离。已验证 [Pi 请求头与窗口交互](../work/verify-evidence/wick-vibe-1798464351721/README.md)，真实 OpenCode 复测和本轮人工验收待完成。
+- **V09、V30 模型错误**　开发包 `0.2.0-m2.0`（`3e2154abe9e3`）在设置、灵动岛和对话记录说明失败原因与处理方法。设置和对话可展开查看已识别的错误码。文字测试失败时当前服务商显示警告。该版保留 OpenCode Go 原请求方式，后由上方重构版替代。摘要请求遇到 HTTP 400 或 404 时，原文仍能放入就继续回答，否则提示上下文超限。[隔离验证](../work/verify-evidence/wick-errors-31UlV1/README.md)使用模拟响应，待人工验收。
+- **V09、V15 展开对话**　开发包 `0.2.0-m2.0`（`f4b1c9914272`）移除展开时的播报提示和停播按钮，以及所有回答旁的朗读、复制按钮。保留自动播报、收起时的停播和用户消息的复制入口。回答可选中文字复制。预览和签名包窗口回归、Home、中断和 36 项语音检查通过，待人工验收。[隔离验证](../work/verify-evidence/wick-quiet-WRtMaX/README.md)
+- **V02、V03、V09、V10 结束提示**　开发包 `0.2.0-m2.0`（`8c7c082c0323`）。收起时仅进行中的状态持续显示。结束提示共用 3.5 秒计时，报错在刘海或胶囊下方显示原因，保留静音系统通知。替代上一版刘海两侧的失败提示。已用模拟产物验证文件名与剩余数量。真实产物、后台任务和人工验收待完成。[隔离验证](../work/verify-evidence/wick-results-3zVzvt/README.md)。
+- **V03、V09、V30 操作精简**　开发包 `0.2.0-m2.0`（`2bb7c1da3718`）移除单独的图钉和「撤销更改」。点击输入框或标题栏空白处保持展开，历史消息操作按需出现。关闭模型详情丢弃未保存的勾选，取消断开保留草稿。380 项 Node 测试、9 组 TEAR 各 300 轮、预览和签名包窗口回归通过。[隔离验证与审阅](../work/verify-evidence/ux-fZCP2k/README.md)。本次改动待人工验收。
+- **V02、V03、V09 收起状态**　开发包 `0.2.0-m2.0`（`457aeaf8cb1d`）按用户确认的方案，用[3.5 秒提示和静音系统通知](../work/verify-evidence/home-failure-20261228-4KL5z3/README.md)替换[此前的常驻失败短线](../work/verify-evidence/compact-state-20261228-OrJMP5/README.md)。两侧不拦截鼠标，点通知可定位到失败轮次。379 项 Node 测试、9 个 TEAR 模型各 300 轮通过。真实通知授权、投递、冷启动点击及跨屏菜单操作待人工验收。
+- **V30 模型批量勾选**　根据用户反馈，[单按钮](../work/verify-evidence/provider-toggle-20261228-HlkamQ/README.md)取代[原双按钮](../work/verify-evidence/provider-bulk-20261228-Wob6oB/README.md)。可编辑项都已勾选时显示「全部停用」，否则显示「全部启用」。当前默认模型不参与判断和批量更改。当时沿用保存与撤销，后续由关闭详情取代单独撤销。366 项 Node 测试及 8 个 TEAR 模型各 300 轮通过。开发包 `0.2.0-m2.0`（`da46270e766a`）待人工验收。
+- **V30 本地模型回归**　[独立测试命令](README.md#本地真实模型回归)已接入模型链路验收，复用 M1 加固包。默认目录和显式路径均已用同一款本地模型验证。[记录](#本地模型回归)
+- **M1 加固**　开发包 `eae3b88c7844`。223 项 Node 测试和 6 个状态模型各 300 轮通过。新增宿主与凭据轮换回归。独立包已用本机 Qwen3-4B 实测文字及重启。原有 M1 验收记录保留，本轮待人工验收。[复验依据](#m1-本地加固)
+- **V2 状态回归（接入时）**　2026-12-27 在 `ddb7c694` 上接入 [TEAR](README.md#隔离回归)。[本地验证](../work/verify-evidence/v2-tear-1798382134637/README.md)通过 218 项 Node 测试和 4 个模型各 300 轮，共 21,600 步。[V2 全量探索](../work/verify-evidence/tear-full-20261227-225537/V2.md)每个模型 10,000 轮，合计 40,000 轮、720,000 步，未发现反例。外部服务、系统权限和窗口使用模拟接口，人工验收状态不变。
+- **V30 模型启停（原验收版）**　开发包 `5a91901f97b9`，215 项测试通过。[行内重连](../work/verify-evidence/m1-row-reconnect-20261227/README.md)只在服务商凭据失效时显示，目录与网络故障保留警告，不触发授权。[保存选择](../work/verify-evidence/m1-save-models-20261227/README.md)取代服务商模型勾选的即时保存，关闭或 Esc 放弃修改。默认模型和推理档位仍即时保存。[设置页精简](../work/verify-evidence/m1-less-copy-20261227/README.md)保留操作名称和费用说明，模型切换使用箭头，服务商状态与测试反馈使用图标。[刷新反馈](../work/verify-evidence/m1-refresh-icon-20261227/README.md)使用原位图标与读屏播报，成功不再增加提示行。[详情布局](../work/verify-evidence/m1-provider-layout-20261227/README.md)将刷新目录移至列表上方，勾选框靠左，原登录方式旁的重连入口已移除。[后端与测试](../work/verify-evidence/m1-enabled-20261227/README.md)已支持按服务商连接启停模型。新增模型默认启用，当前默认模型需先切换再停用。[服务商详情](../work/verify-evidence/m1-model-choices-20261227/README.md)原先使用原生复选框，本轮统一接入 Wick 的 Base UI 复选框。
+- **M2 确认范围**　2026-12-28 用户取消上下文保温，取代此前允许全局开启 Pi `idle` 的决定。保留正常请求的前缀缓存和历史用量。2026-12-28 根据 Astra 和 Carbon 的独立审阅及用户确认修订。成功轮沿用 Pi 原生插话历史，Home 仅发布最终回答。取消原定的失败和中断消息重试入口。[实施规格](M2.md)已整理。已确认未发布的执行保留可见历史，Pi 从执行前的分支位置续聊。[应用实测](#m2-home)单列临时探针与正式执行结果。
+- **M2 设计预览**　[灵动岛交互原型](design/home.html) 使用预设问答和本地合成语音，已选定 B「连续对话」。模拟重启只保留页内状态，开发与验收进度不变。
 - **界面组件**　已选定 shadcn/ui Vega + Neutral，恢复 Wick 蓝色交互强调。新增或重做通用控件时，凡 Base UI 已覆盖的都通过 Wick 组件层使用，见[组件选用规则](../DESIGN.md#v2-界面组件)。M1 已接入 [Wick 组件层](renderer/ui/)，保留柔和灰阶，[搜索和权限引导打磨](../work/verify-evidence/m1-polish-1798380322814/compare.html)已获用户整体认可，专项验收范围见 [M1 Vega 界面](#m1-vega-界面)。
-- **盘点进度**　V1 共 48 项，已完成 4 项，部分完成 3 项，未开始 41 项。另有 3 项 V2 新增能力，均已实现。每行按一个可核对的功能范围计数，工作量不同，不折算工期或完成百分比。
-- **当前工作**　按 [V2 交互与执行规格](SPEC.md) 分期推进。[M1 模型接入与设置](M1.md) 的 00 至 04 已在本地实现，2026-12-27 用户明确确认 [M1 整体验收通过](M1-SUMMARY.md)。T5 真实账号路径未逐项确认。M2 包含文字对话、语音播报、历史回看和重启续聊，暂不清除主会话历史。Home 默认朗读正式回答，全文留在会话中，不弹出临时回答卡片。M3 接入语音输入、识别和语音截图。V2 不导入 V1 数据。首版从 Pi 原生目录选择一个全局多模态模型，插话按批处理，完整生成后统一回复。已确认会话保留原则和 Pi 原生 JSONL 与 Wick SQLite 的分工。Agent 采用原方案 C，Home 独立运行，后台任务共享一个进程。Home 按模型窗口比例分层压缩，整体压缩生成结构化交接摘要（Handoff），语音截图与消息关联，模型按需查看。产物仅在生成它的 Home 会话或后台任务内查看。上述会话与执行设计尚未接入。开发包默认使用 Apple Development 签名。首次授权和升级后的权限保留仍待实机验收。
+- **盘点进度**　V1 共 48 项，已完成 6 项，部分完成 8 项，未开始 34 项。另有 3 项 V2 新增能力，均已实现。每行按一个可核对的功能范围计数，工作量不同，不折算工期或完成百分比。
+- **验收边界**　2026-12-27 用户明确确认 [M1 整体验收通过](M1-SUMMARY.md)，真实账号路径未逐项确认。M1 加固、M2 以及首次授权和升级保权仍须分别确认。语音输入、识别和语音截图留在 M3。后台共享进程和产物范围沿用[已定方案](SPEC.md)，这两项留待后续实施。V2 不导入 V1 数据。开发包默认使用 Apple Development 签名。
 
 ## V1 逐步退出
 
@@ -29,17 +45,17 @@
 
 | 编号 | 模块 | 功能 | 迁移策略 | 开发状态 | 自动验证 | 人工验收 | 备注与依据 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| V01 | 应用 | 冷启动、Dock 激活、二次启动与菜单唤起灵动岛 | 复用改造 | 部分完成 | 部分 | 待验收 | [V1 窗口](../src/electron/window-shell.ts) · [V2 唤起入口](main/wake.ts)支持 Dock、菜单栏图标和二次启动，优先恢复已有设置窗，否则复用原岛并保留草稿。应用菜单命令未接入，系统图标实点待验。[验证记录](../work/verify-evidence/m1-dock-20261227-164358/README.md) |
-| V02 | 灵动岛 | 透明顶层窗口、刘海与无刘海布局、显示器变化时定位 | 复用改造 | 已完成 | 部分 | 待验收 | [布局与屏幕事件](main/index.ts)复用原生助手与布局计算，跨屏实机待验 |
-| V03 | 灵动岛 | 悬停展开、点击固定、收起、焦点释放与透明区穿透 | 重建 | 已完成 | 通过 | 待验收 | [状态机](core/island.ts) · [回归](../test/wick-v2.test.ts)覆盖收起后抑制重开。打开模型设置即收起，加载失败留在原处重试 · [Vega 岛面](#m1-vega-界面) · [灵动岛状态转换](test/island.tear.ts) |
+| V01 | 应用 | 冷启动、Dock 激活、二次启动与菜单唤起灵动岛 | 复用改造 | 已完成 | 部分 | 待验收 | [V1 窗口](../src/electron/window-shell.ts) · [V2 唤起入口](main/wake.ts)支持 Dock、菜单栏图标和二次启动，优先恢复已有设置窗，否则复用原岛并保留草稿。应用菜单和托盘右键菜单支持显示与退出。[菜单测试](test/wake.test.mjs)覆盖命令接线，系统图标实点待验。[验证记录](../work/verify-evidence/m1-dock-20261227-164358/README.md) |
+| V02 | 灵动岛 | 透明顶层窗口、刘海与无刘海布局、显示器变化时定位 | 复用改造 | 已完成 | 部分 | 待验收 | [布局与屏幕事件](main/index.ts)复用原生助手与布局计算，一般状态沿用静息尺寸，错误和产物提示向下延展，不扩大点击区域，跨屏实机待验。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　收起保持黑色，展开过渡到石墨灰。 |
+| V03 | 灵动岛 | 悬停展开、点击固定、收起、焦点释放与透明区穿透 | 重建 | 已完成 | 通过 | 待验收 | [状态机](core/island.ts) · [回归](../test/wick-v2.test.ts)覆盖收起后抑制重开。点击输入框或标题栏空白处保持展开，Esc 或箭头收起。[失败态回归](scripts/home-journey.mjs)检查菜单与提示区穿透、焦点、超时恢复和展开后不再提示。打开模型设置即收起，加载失败留在原处重试 · [Vega 岛面](#m1-vega-界面) · [灵动岛状态转换](test/island.tear.ts) · [静止时降频](#m1-本地加固) · [首次展开耗时](../work/verify-evidence/wick-perf-7f48xt/README.md)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　悬停与固定展开共用新岛面，减少动态效果时停用过渡。 |
 | V04 | 灵动岛 | 全局文字唤起、语音与听写快捷键录制、冲突处理 | 待评估 | 未开始 | — | — | [快捷键设置](../src/renderer/settings/HotkeyCompanionSection.tsx) · [按键仲裁](../src/electron/hotkey-arbiter.ts) |
 | V05 | 灵动岛 | 专注或投屏时隐藏灵动岛 | 待评估 | 未开始 | — | — | [隐身开关](../src/renderer/settings/HotkeyCompanionSection.tsx)与语音响应模式分开 |
-| V06 | 首次使用 | 辅助功能、屏幕录制、麦克风状态与授权引导 | 重新设计 | 已完成 | 部分 | 局部认可 | [V1 按需判断](../test/permission-readiness.test.ts)改为[草稿页三项激活](renderer/PrivacyGuide.tsx)，麦克风首次主动请求，后续显示开关引导，权限受限制时单独提示。真实授权待验 · [Vega 权限](#m1-vega-界面) · [权限读取与请求隔离](test/privacy.tear.ts) |
+| V06 | 首次使用 | 辅助功能、屏幕录制、麦克风状态与授权引导 | 重新设计 | 已完成 | 部分 | 局部认可 | [V1 按需判断](../test/permission-readiness.test.ts)改为[草稿页三项激活](renderer/PrivacyGuide.tsx)，麦克风首次主动请求，后续显示开关引导，权限受限制时单独提示。真实授权待验 · [Vega 权限](#m1-vega-界面) · [权限读取与请求隔离](test/privacy.tear.ts)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　临时拖动条弱化访达快捷键，三项权限页及策略不变。 |
 | V07 | 首次使用 | 录屏注册、提示重启与应用重启 | 待评估 | 未开始 | — | — | [V1 原生注册](../src/electron/main.ts)使用 `triggerMacScreenRegistration`，V2 只读状态并引导用户操作 |
-| V08 | 灵动岛 | 编辑文字、按会话切换草稿与发送 | 重建 | 部分完成 | 部分 | 待验收 | [V1 草稿](../src/renderer/companion/use-island-drafts.ts) · [V2 输入](renderer/index.tsx)在空会话页（[银蓝曲线开发包](../work/verify-evidence/m1-silk-package-20261227/README.md) · [旧版](../work/verify-evidence/m1-empty-20261227/README.md)）底部只保留本页一份草稿，未选模型时隐藏，重新选好后恢复，打开或关闭模型设置不丢失，重载或退出即丢弃。V2 悬停直接查看 Home，主动编辑才取焦点 · [Vega 草稿](#m1-vega-界面) |
-| V09 | 灵动岛 | 抽屉、悬停速览、运行状态、切换关注任务与待处理队列 | 待评估 | 未开始 | — | — | [岛内组件](../src/renderer/companion/) · [状态投影](../src/electron/island-projector.ts)。V2 显示真实执行状态，聚合后台进度，阅读历史不抢滚动位置 |
-| V10 | 灵动岛 | 岛内审批、交付卡、查看结果与确认收到 | 待评估 | 未开始 | — | — | [审批卡](../src/renderer/companion/IslandApprovalCard.tsx) · [交付卡](../src/renderer/companion/IslandDeliveryCard.tsx)。V2 不弹出临时回答卡片。灵动岛收起时不抢焦点，展开 Home 可看全文。审批和阻塞问题保留独立入口 |
-| V11 | 工作台 | 从岛打开工作台或设置，传递目标与草稿并确认接收 | 重新设计 | 部分完成 | 部分 | 待验收 | V2 已可从岛打开单个[模型设置窗](main/settings.ts)。未接入工作台或草稿交接。 [岛内交接与回执](../src/renderer/companion/IslandDrawer.tsx) · [工作台](../src/renderer/workbench/WorkbenchView.tsx) · [Vega 首次设置](#m1-vega-界面) |
+| V08 | 灵动岛 | 编辑文字、按会话切换草稿与发送 | 重建 | 部分完成 | 部分 | 待验收 | [V1 草稿](../src/renderer/companion/use-island-drafts.ts) · [V2 输入](renderer/index.tsx)在空会话页（[银蓝曲线开发包](../work/verify-evidence/m1-silk-package-20261227/README.md) · [旧版](../work/verify-evidence/m1-empty-20261227/README.md)）底部保留本页一份草稿，未选模型时隐藏，重新选好后恢复，打开或关闭模型设置不丢失，重载或退出即丢弃。V2 悬停直接查看 Home，主动编辑才取焦点 · [Vega 草稿](#m1-vega-界面)。[M2 输入与历史](renderer/conversation.ts)已接入发送、插话和停止，保存失败保留原文。没有多会话草稿切换 · [长历史输入](../work/verify-evidence/wick-perf-7f48xt/README.md)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　插话按轮次分组，多行编辑保留阅读位置。 |
+| V09 | 灵动岛 | 抽屉、悬停速览、运行状态、切换关注任务与待处理队列 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 岛内组件](../src/renderer/companion/) · [Home 状态与历史](renderer/home.tsx) · [双侧气泡、多行编辑与回看](scripts/reading-journey.mjs)。已接入思考、停止、失败、中断和播报反馈。可展开查看本次运行中[模型错误](renderer/model-errors.tsx)的诊断信息。[结束提示](../work/verify-evidence/wick-results-3zVzvt/README.md)在 3.5 秒后消失，历史不重播。失败原因向下显示，并沿用[静音通知](../work/verify-evidence/home-failure-20261228-4KL5z3/README.md)。已用模拟通知验证跨页定位，系统投递待验。[阅读时](scripts/reading-journey.mjs)可选中回答文字复制，仅用户消息按需显示复制按钮，悬停回看和分页保持阅读位置。未接入多任务与待处理队列 · [状态刷新](../work/verify-evidence/wick-perf-7f48xt/README.md)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　采用 B 版填充气泡。思考在回答处显示，长答首行可见，主动追问时跟随新一轮。保留历史回看和失败定位。 |
+| V10 | 灵动岛 | 岛内审批、交付卡、查看结果与确认收到 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 审批](../src/renderer/companion/IslandApprovalCard.tsx) · [V1 交付](../src/renderer/companion/IslandDeliveryCard.tsx)。[M2](#m2-home)普通回答保持紧凑。[产物摘要](../work/verify-evidence/wick-results-3zVzvt/README.md)已用模拟的文件名验证展示和超时。实际文件生成、打开、审批和任务交付留待后续。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　交付摘要仍用模拟文件名，保留后缀和剩余件数。 |
+| V11 | 工作台 | 从岛打开工作台或设置，传递目标与草稿并确认接收 | 重新设计 | 部分完成 | 部分 | 待验收 | V2 已可从岛打开单个[应用设置窗](main/settings.ts)，首次打开「模型」页。复用窗口时普通设置保留分类，设置、重连或重选模型回到模型页。未接入工作台或草稿交接。 [岛内交接与回执](../src/renderer/companion/IslandDrawer.tsx) · [工作台](../src/renderer/workbench/WorkbenchView.tsx) · [Vega 首次设置](#m1-vega-界面) |
 | N01 | 开发环境 | 终端预览、独立 Wick V2.app 与烟测资料隔离 | 新增 | 已完成 | 通过 | 待验收 | [打包](package.mjs) · [启动说明](README.md)，原 M1 包已在 Apple Silicon 验签和启动。开发签名变更见[复测](../work/verify-evidence/m1-signing-20261227-60270/README.md)，未公证 |
 | N02 | 激活 | 草稿页启动锁定、展开复查、撤权或读取失败重新锁定，恢复后保留草稿 | 新增 | 已完成 | 部分 | 待验收 | [页面状态](renderer/index.tsx) · [权限处理](main/privacy.ts) · [设置来源校验](main/settings-ipc.ts)。按用户新决定，设备权限变化影响灵动岛入口，不锁已打开的模型设置。旧版撤权锁定设置的证据不再适用 |
 | N03 | 激活 | 系统设置旁的授权引导、拖动预览与单击或回车定位访达 | 新增 | 已完成 | 部分 | 待验收 | [拖动](main/drag.ts) · [定位](main/placement.ts) · [原生跟随](native/settings.swift)。辅助功能与录屏提供拖放，麦克风仅显示图标、应用名与开关提示。[授权验证](../work/verify-evidence/m1-mic-guide-20261227-1798362271665/README.md) · [遮挡修复](../work/verify-evidence/m1-mic-placement-20261227-sidebar/README.md)，麦克风引导保持 350 点原宽，窗口外放不下时隐藏，腾出空间后恢复 · [Vega 引导浮窗](#m1-vega-界面) |
@@ -51,7 +67,7 @@
 | V12 | 语音 | 按住说话、松开识别、取消、复核草稿或直接发送 | 待评估 | 未开始 | — | — | [语音协调](../test/voice-coordinator.test.ts)区分岛、工作台、任务和外部提问。M3 按住说话，松开直接提交，取消不投递。输入字幕独立控制 |
 | V13 | 语音 | 本地与 Apple 识别、语言提示、原生语音识别权限 | 待评估 | 未开始 | — | — | [语音设置](../src/renderer/settings/VoiceSettingsSection.tsx)，Apple 识别另需授权。M3 语音识别本地优先，不额外调用模型润色 |
 | V14 | 听写 | 原始转写或智能整理，回填原编辑框且不发送 | 待评估 | 未开始 | — | — | [听写](../src/voice/dictation.ts) · [原生回填](../native/macos-helper/Dictation.swift) |
-| V15 | 语音 | 回答播报、回执摘要、语速、打断及正常、专注、静音口令 | 待评估 | 未开始 | — | — | [播报摘要](../src/voice/voice-summary.ts) · [语音口令](../src/electron/voice-coordinator.ts)。M2 默认朗读文字提问后的正式回答，回答字幕可单独开关。提交新文字或手动停止播报可打断朗读，不取消执行。M3 语音提问沿用相同设置，按下录音键也可打断朗读 |
+| V15 | 语音 | 回答播报、回执摘要、语速、打断及正常、专注、静音口令 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 播报摘要](../src/voice/voice-summary.ts) · [V1 语音口令](../src/electron/voice-coordinator.ts)。[M2 本地朗读](main/speech.ts)已接入随包的 MeloTTS 中英文单一女声。完整回答先发布，展开时等全文呈现，收起时可单独显示字幕。展开后隐藏播报文字和按钮。提交文字或在收起时点「停止播报」即可打断，退出不续播。语速、口令、多音色和录音键打断不在本轮 · [播报耗时](../work/verify-evidence/wick-perf-7f48xt/README.md)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　收起时区分旧回答播报与当前失败。 |
 | V16 | 语音 | 离线模型选源、下载、取消与删除 | 待评估 | 未开始 | — | — | [模型管理](../src/voice/voice-models.ts) |
 | V17 | 看屏 | 岛内发送或全局语音提交时匹配目标窗口，按需附当轮画面 | 重新设计 | 未开始 | — | — | [V1 自动上下文](../src/screen/auto-context.ts)。M3 语音截图仅存内存，支持按消息跨轮查看，已查看的图可随上下文保留至该轮被摘要。文字发送策略待定 |
 | V18 | 看屏 | 手动选窗截图、附图、撤销、随会话保存或仅当轮使用 | 待评估 | 未开始 | — | — | [捕获与暂存](../src/screen/screen-capability.ts) · [保存设置](../src/renderer/settings/ScreenSettingsSection.tsx) |
@@ -71,11 +87,11 @@
 
 | 编号 | 模块 | 功能 | 迁移策略 | 开发状态 | 自动验证 | 人工验收 | 备注与依据 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| V30 | 模型 | 首次配置、服务商认证与断开、连通测试、模型刷新和选择 | 重新设计 | 已完成 | 部分 | M1 与新版界面整体通过 | [凭据失效时行内重连](../work/verify-evidence/m1-row-reconnect-20261227/README.md) · [设置页精简](../work/verify-evidence/m1-less-copy-20261227/README.md) · [刷新反馈](../work/verify-evidence/m1-refresh-icon-20261227/README.md) · [详情布局](../work/verify-evidence/m1-provider-layout-20261227/README.md) · [模型启停](../work/verify-evidence/m1-model-choices-20261227/README.md)在服务商详情勾选后点[保存](../work/verify-evidence/m1-save-models-20261227/README.md)统一生效。关闭放弃本次编辑。停用后不可选，重新认证成功后重置。[V2 宿主](main/model-host.ts) · [独立设置窗](renderer/settings-app.tsx)。权限页不设模型入口，已打开的设置窗不复查设备权限。[单入口引导](../work/verify-evidence/m1-single-entry-20261227/README.md)取代原双入口。[首次配置与图标实拍](../work/verify-evidence/m1-setup-icons-20261227/README.md)覆盖灵动岛引导、重试及明暗主题。39 个服务商条目中 38 个使用本地品牌图标，Radius 显示 R。受控两类认证和文字测试已覆盖，真实账号待验。V1 [认证](../src/pi/pi-auth.ts) · [模型设置](../src/renderer/settings/ModelUsageSection.tsx)。V2 以独立锁定的 Pi 1.12.0 从灵动岛引导配置，按认证分支筛选 Pi 原生目录，无自定义地址入口。推理强度直接显示在默认模型下方，初始优先选中档，不设“默认”档。后续执行约定为全局多模态模型在下次新执行或续接时生效，后台共享 ModelRuntime，不提供逐任务选模。[模型设置原型](design/settings.html)方向已认可，见 [M1 实施与验收](M1.md) · [Vega 模型设置与回调](#m1-vega-界面) · [授权取消与重开](test/interaction.tear.ts) · [设置窗口过期回包](test/settings.tear.ts) |
-| V31 | 对话 | 常驻专属对话、历史、流式回复与失败反馈 | 待评估 | 未开始 | — | — | [专属对话](../src/renderer/workbench/PermanentChatView.tsx) · [会话执行](../src/pi/pi-session.ts)。V2 Home 独立常驻，使用唯一长期会话，按清理收益选择本地清理工具结果或生成 Handoff。底层接收流式事件。M2 完整回答发布后默认播报，重启可续聊，不自动重播旧消息。暂不做单条、整轮删除或清空历史。Home 可在会话内生成和查看产物 |
+| V30 | 模型 | 首次配置、服务商认证与断开、连通测试、模型刷新和选择 | 重新设计 | 已完成 | 部分 | M1 与新版界面整体通过，加固和 M2 待验 | [分类导航和模型页服务商列表](scripts/settings-journey.mjs) · [OpenCode 会话标识及测试恢复](scripts/error-journey.mjs) · [本地模型回归](#本地模型回归) · [本地加固](#m1-本地加固) · [凭据失效时行内重连](../work/verify-evidence/m1-row-reconnect-20261227/README.md) · [设置页精简](../work/verify-evidence/m1-less-copy-20261227/README.md) · [刷新反馈](../work/verify-evidence/m1-refresh-icon-20261227/README.md) · [详情布局](../work/verify-evidence/m1-provider-layout-20261227/README.md) · [模型启停](../work/verify-evidence/m1-model-choices-20261227/README.md)在服务商详情勾选后点[保存](../work/verify-evidence/m1-save-models-20261227/README.md)统一生效。[批量按钮](../work/verify-evidence/provider-toggle-20261228-HlkamQ/README.md)随可编辑项的勾选状态切换，始终跳过当前默认模型。[模型详情](scripts/settings-journey.mjs)关闭即放弃编辑，断开连接与保存位置固定。停用后不可选，重新认证成功后重置。[V2 宿主](main/model-host.ts) · [独立设置窗](renderer/settings-app.tsx)。权限页不设模型入口，已打开的设置窗不复查设备权限。[单入口引导](../work/verify-evidence/m1-single-entry-20261227/README.md)取代原双入口。[首次配置与图标实拍](../work/verify-evidence/m1-setup-icons-20261227/README.md)覆盖灵动岛引导、重试及明暗主题。39 个服务商条目中 38 个使用本地品牌图标，Radius 显示 R。受控两类认证和文字测试已覆盖，真实账号待验。V1 [认证](../src/pi/pi-auth.ts) · [模型设置](../src/renderer/settings/ModelUsageSection.tsx)。V2 以独立锁定的 Pi 1.12.0 从灵动岛引导配置，按认证分支筛选 Pi 原生目录，无自定义地址入口。推理强度直接显示在默认模型下方，初始优先选中档，不设“默认”档。[M2 模型服务](main/model-service.ts)已接入 Home，普通换模从下次新执行生效，账号变更使旧授权失效。后台任务将复用同一服务，不提供逐任务选模。[模型设置原型](design/settings.html)方向已认可，见 [M1 实施与验收](M1.md) · [Vega 模型设置与回调](#m1-vega-界面) · [授权取消与重开](test/interaction.tear.ts) · [设置窗口过期回包](test/settings.tear.ts) · [本地模型加载](../work/verify-evidence/wick-perf-7f48xt/README.md)。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　凭据与文字测试分别反馈，目录加载时固定完成与选模位置，窄窗报错时测试按钮不移动。全停用可直接进入管理。 |
+| V31 | 对话 | 常驻专属对话、历史、流式回复与失败反馈 | 重新设计 | 已完成 | 部分 | 待验收 | [V1 专属对话](../src/renderer/workbench/PermanentChatView.tsx) · [Home](main/home-host.ts) · [消息与恢复](M2-SUMMARY.md)。单个常驻 Home 使用唯一 Pi 会话。底层处理流式响应，插话按检查点消费，只发布最终回答。失败、停止和中断保留原话，下一轮排除未发布内容。按窗口自动生成交接摘要，切换模型和重启后可继续。空闲时不请求模型。暂不删除历史。工具清理和产物未接入 |
 | V32 | 编排 | 主会话批量派发、续接、改派、查询任务和接收回执 | 待评估 | 未开始 | — | — | [编排工具](../src/core/home-orchestration-tools.ts) · [改派与回执](../src/core/workbench.ts)。V2 Home 自主分派，可中途转交，成功后回执，完成后呈现结论 |
 | V33 | 任务 | 创建、搜索、筛选、改名、归档、恢复与删除 | 待评估 | 未开始 | — | — | [侧栏](../src/renderer/workbench/TaskSidebar.tsx) · [生命周期](../src/core/workbench.ts)。每个独立任务有自己的可恢复会话，可在任务内生成和查看产物。V2 详情内可直接追问，续接原任务时新增执行 |
-| V34 | 任务 | 独立模型与消息、并行运行、暂停、取消、续发与空闲回收 | 待评估 | 未开始 | — | — | [调度](../src/core/execution-scheduler.ts) · [并发回归](../test/chat-lifecycle.test.ts)，V1 后台不能操作浏览器、桌面或再派任务。V2 仅 Home 派发。内部任务共享后台进程，各自持有 AgentSession，可按授权使用独立浏览器，默认不接管日常浏览器或桌面 |
+| V34 | 任务 | 独立模型与消息、并行运行、暂停、取消、续发与空闲回收 | 待评估 | 未开始 | — | — | [调度](../src/core/execution-scheduler.ts) · [并发回归](../test/chat-lifecycle.test.ts)，V1 后台不能操作浏览器、桌面或再派任务。V2 仅 Home 派发。内部任务共享后台进程，通过主进程的模型服务调用模型。各任务独立持有 AgentSession，可按授权使用独立浏览器，默认不接管日常浏览器或桌面 |
 | V35 | 任务 | 回答追问、确认计划、批准或拒绝操作 | 待评估 | 未开始 | — | — | [干预协调](../src/core/intervention-coordinator.ts) · [处理面板](../src/renderer/workbench/InterventionPanel.tsx)。V2 普通任务不强制审批计划，关键歧义由 Home 询问，授权单独处理 |
 | V36 | 工作台 | 查看任务详情、执行时间线、提交内容、截图与产物，复核浏览器结果 | 待评估 | 未开始 | — | — | [详情](../src/renderer/workbench/TaskDetail.tsx) · [产物](../src/renderer/workbench/ArtifactGallery.tsx)。V2 详情按工作阶段展示依据与结果，容器待定 |
 | V37 | 桌面资料 | 将回答、图片或 Codex 简报放到桌面，置顶、查找、回到来源与引用 | 待评估 | 未开始 | — | — | [资料卡](../src/renderer/material/MaterialPanel.tsx) · [语音查找](../test/material-voice.test.ts) |
@@ -85,15 +101,35 @@
 | V41 | Codex | 列出会话、打开原生会话、跟进或停止跟进、追加要求与排队回执 | 待评估 | 未开始 | — | — | [会话协调](../src/codex/codex-coordinator.ts)，停止跟进后外部任务仍可能运行。V2 统一协调任务，停止跟踪不等于终止外部执行 |
 | V42 | Codex | 托管审批、回答问题、断线只读核对与用户确认重投 | 待评估 | 未开始 | — | — | [审批与重投回归](../test/m1-observation-approval.test.ts)，投递未确认时不可自动重发 |
 | V43 | Codex | 核对自报、命令记录、授权文件差异与证据缺口，生成简报 | 待评估 | 未开始 | — | — | [结果核对](../src/codex/codex-verifier.ts)，确认工作目录不授予读差异权限 |
-| V44 | 用量 | 查看模型用量，按会话记录并保留历史 | 待评估 | 未开始 | — | — | [用量界面](../src/renderer/settings/ModelUsageSection.tsx) · [用量记录](../src/storage/saved-session-usage.ts) |
-| V45 | 设置 | 主题、减弱动效、窗口及快捷键偏好持久化 | 待评估 | 未开始 | — | — | [通用设置](../src/renderer/settings/GeneralSection.tsx) · [持久化契约](../docs/data-dictionary.md)，M1 设置窗启动时跟随系统，临时切换深浅外观不持久化，尚未实施全局偏好 |
+| V44 | 用量 | 查看模型用量，按会话记录并保留历史 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 用量](../src/storage/saved-session-usage.ts) · [HomeStore](main/home-store.ts)。主进程按请求 ID 记录服务商实际返回的用量，新请求区分回答和压缩，保留旧用量。保留停止前已收到的计量。未做用量界面 |
+| V45 | 设置 | 主题、减弱动效、窗口及快捷键偏好持久化 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 通用设置](../src/renderer/settings/GeneralSection.tsx) · [持久化契约](../docs/data-dictionary.md#wick-v2-home)。M2 在「设置 → 对话」保存语音回答和回答字幕两个开关。设置窗启动时跟随系统，临时切换主题不持久化。窗口及快捷键偏好未接入。[本轮界面](../work/verify-evidence/wick-native-20261228/README.md)　对话页说明收起时显示回答字幕。 |
 | V46 | 诊断 | 定位数据与日志目录、记录错误和脱敏诊断 | 待评估 | 未开始 | — | — | [日志](../src/core/logging.ts) · [诊断回归](../test/doctor.test.js) |
-| V47 | 数据 | 会话、事件和附件持久化、启动恢复、升级、任务删除与失败回滚 | 待评估 | 未开始 | — | — | [存储](../src/storage/) · [升级回归](../test/store-upgrade.test.ts)，V2 未打开 V1 任务库。Pi 原生 JSONL 保存执行历史，Wick SQLite 保存产品记录。M2 保留 Home 历史，上下文压缩不删除原文。后台进程退出后核对所有在途任务和未确认的工具调用 |
+| V47 | 数据 | 会话、事件和附件持久化、启动恢复、升级、任务删除与失败回滚 | 重新设计 | 部分完成 | 部分 | 待验收 | [V1 存储](../src/storage/) · [V2 数据字典](../docs/data-dictionary.md#wick-v2-home)。Pi JSONL 保存执行历史，独立 SQLite 保存正式消息、执行与恢复进度。[中断恢复](M2.md#中断恢复协议)保留原始分支，通过恢复标记排除未发布内容。未打开 V1 任务库。附件、后台任务、升级和删除不在 M2 |
 | V48 | 分发 | macOS 应用打包、签名及原生工具与浏览器扩展随包交付 | 待评估 | 未开始 | — | — | [V1 打包配置](../electron-builder.yml)，N01 仅覆盖独立开发预览 |
 
 **历史兼容数据**　[数据字典](../docs/data-dictionary.md)说明旧主动提醒、认知历史表已停止读写和调度。保留表结构不计为当前产品功能，也不授权删除旧数据。V2 全新配置，不导入 V1 数据。原地保留 V1 模型配置、`data/pi/settings.json`、`data/pi/auth.json` 和 `usage_records`。
 
 ### V2 验证依据
+
+#### M2 空闲请求与偏好（V31、V44、V45）
+
+2026-12-28，移除设置入口、跨进程指令和空闲刷新请求。旧库不迁移，已有用量和对话保留。独立开发包 `0.2.0-m2.0`（`ba0d0347eb20`），362 项 Node 测试与 8 个 TEAR 模型各 300 轮通过。受控服务商在两轮对话及模拟空闲中只收到两次正式请求。[本轮验证](../work/verify-evidence/remove-idle-20261228-901868/README.md)。人工验收待完成。
+
+#### M2 Home
+
+以下为移除前的历史验证。2026-12-28，Apple Silicon 开发包 `0.2.0-m2.0`，Pi 1.12.0，Electron 44.9.0。`app.asar` 摘要 `04970a0e6cad`。374 项 Node 测试、8 个 TEAR 模型各 300 轮、预览与独立包烟测通过。[交付记录](M2-SUMMARY.md)列出 T1 至 T16 和未覆盖项。[本机证据](../work/verify-evidence/m2-home-20261228-0258/README.md)包含预览、独立包、IPC、窗口、语音、压缩和恢复测试。M2-00 同时验证 IPC 和本地 HTTP 后，只在产品使用 Electron IPC。临时验证不计入独立包验收。权限和供应商使用受控输入，本机 Qwen 实际推理另列。ChatGPT 订阅只能在本地限制输出，不能保证服务端按预留值停止。未使用私人账号，M2 无用户验收结论。
+
+#### 本地模型回归
+
+2026-12-28　V30 新增可单独运行的 `npm run test:local-model:v2`。在开发包 `eae3b88c7844` 中用合成凭据和模拟权限，从岛面打开设置并选择模型，按钮退出后重开，再测并按 ⌘Q 退出。两次均收到本机 Qwen3-4B 的真实文字回复。未发出公网请求。未将权重或运行工具纳入开发包。227 项 Node 测试和 6 个 TEAR 模型各 300 轮通过。[命令、异常退出与实拍](../work/verify-evidence/m1-local-harness-20261228/README.md)。T5 和人工验收状态不变。
+
+#### M1 本地加固
+
+2026-12-28　[开发包记录](../work/verify-evidence/m1-hardening-20261228/README.md) · [技术小结](M1-SUMMARY.md#本地加固复验)。V01、V03、V30 在 `01c5d41f` 上复验。应用菜单支持显示和退出，指针静止一秒后采样间隔从 20 ms 调至 80 ms。设置窗跟随系统外观直至手动切换。未保存的勾选可撤销。默认凭据失效时岛面改为重连引导。
+
+登录取消后可紧接着发起下一次认证。Pi 请求按异步调用范围使用 Electron 网络，凭据刷新区分超时和掉线。账号目录匹配内置型号与接口，OpenRouter 个人目录不回退到公开清单。保留账号返回的限额和价格。主动文字测试按推理档位分配共享预算，截断单独提示。新增 [ModelHost](test/model-host.tear.ts) 与 [Accounts](test/accounts.tear.ts) 状态回归。
+
+`npm run check`、`npm run test:v2`、`npm run package:v2`、包内 Pi 与模型探针、独立包主流程和异常恢复通过。5 轮启动中位 540 ms，设置打开 190 ms。系统权限和服务商使用受控输入。本地模型另跑两次真实文字推理，测试脚本仅重定向到回环地址。未用个人账号，未授予系统权限。未安排独立审阅。
 
 #### M1 Vega 界面
 
@@ -145,6 +181,8 @@
 
 ### 首次激活与外观
 
+- 2026-12-28 用户选定 B 原生版气泡和[石墨灰展开底色](../work/verify-evidence/wick-native-20261228/tones/compare.html)，替代 V2 全程纯黑与双侧描边的约定。静息和物理刘海区域仍用黑色，银蓝曲线仅用于空对话。三项权限与权限策略不变。
+
 - 2026-12-27 确认 Vega（`base-vega`）和 Neutral 中性色，替代视觉方向 A 的冷蓝控件强调与焦点配色。纯黑岛体、银蓝插画、品牌图标及语义色保持不变。该决定不改变 M1 开发和验收状态。
 - 2026-12-27 用户确认恢复此前的蓝色，替代上条的控件强调与焦点配色决定。保留 Vega、Neutral 底色和调柔后的分组、遮罩与阴影。
 
@@ -169,7 +207,9 @@
 
 2026-12-26 确认采用原方案 C。Home 独立常驻，后台任务共享一个按需启动的进程，在同一 JavaScript 主线程上异步并发。每个任务不另起进程或工作线程。
 
-- Home 和后台进程各自创建 ModelRuntime。后台任务共享模型客户端，各自持有独立的 Pi AgentSession、模型选择、上下文和 JSONL 历史。
+2026-12-28 确认保留上述进程分工，仅替代 Home 和后台进程各自直连服务商的设计。模型服务作为独立模块运行在 Electron 主进程内，统一管理服务商凭据、续期、请求和取消。M2 只接入 Home，M2-00 实测后通过 Electron utilityProcess IPC 通信。
+
+- Home 和后台任务通过模型服务调用模型，不持有服务商凭据。每个后台任务保留独立的 Pi AgentSession、模型选择、上下文和 JSONL 历史。
 - 任务空闲后释放运行对象，保留可恢复的历史。确认所有后台任务均空闲且没有待处理的操作后，退出后台进程。续接时按需重建。
 - 主进程负责调度、授权、记录任务状态和清理 Wick 启动的工具进程。避免在共享线程执行长时间同步计算。单任务先单独取消，强制结束后台进程会中断其中所有在途任务。
 - 后台异常退出时，主进程将受影响的执行标为中断。遇到已发出但没有结果的工具调用，先核实操作是否生效。结果未知时不自动重试。重开会话只恢复历史。
@@ -189,12 +229,12 @@ Home 和后台任务均可生成产物。现阶段，Home 生成的产物只在 
 
 | 关联项 | 已知事实 | 待核实 |
 | --- | --- | --- |
-| V11、V30 | 独立包已跑通回环授权、模型调用和正常重启，未使用真实账号 | M1 整体通过。[T5](M1.md#交付检查表) 两种连接方式的真实文字回复及重启复测仍缺分项记录 |
-| V08、V09、V10、V12、V15、V31 | [对话布局](SPEC.md#灵动岛)待选，原型按脚本模拟回答和插话，真实执行时序待验证 | M2 核对旧候选回答不误发或误播、收起时不弹出回答卡片且不抢焦点、播报与字幕组合、打断播报不取消执行、重启续聊及首段语音延迟。M3 补测语音提问和按录音键打断播报 |
+| V11、V30 | 独立包已跑通受控授权和正常重启，另有[本机 Qwen 真实回复](../work/verify-evidence/m1-hardening-20261228/local.json)，未使用真实账号 | M1 整体通过。[T5](M1.md#交付检查表) 两种连接方式的真实文字回复及重启复测仍缺分项记录 |
+| V08、V09、V10、V12、V15、V31 | [隔离开发包](#m2-home)已核对插话、原应用焦点、四种播报与字幕组合、打断和重启 | M2 待本人核对长期对话体验、听感、实际首声及字幕。M3 再验语音提问和按录音键打断 |
 | V32、V33、V35、V36、V40、V41 | 已明确内部调研与外部工程交办的边界 | 验证部分交办失败、并行追问、续接及停止跟踪时的真实状态。详情容器待定 |
-| V30、V31、V34、V47 | 原方案 C 已确认，V2 尚未接入 | 确定并发上限与空闲回收时间，验证长历史、认证变更、真实工具取消及清理、后台崩溃后核对执行结果与避免重复操作 |
+| V30、V31、V34、V47 | 独立 Home 和主进程模型服务已接入，受控续期、断开、换号、取消和空闲不重发均有回归 | 仍需授权账号实测服务商行为。后台任务接入时再确定并发上限和回收时间，核对崩溃后未确认的操作 |
 | V17、V31、V47 | 语音截图按需查看尚未实现 | 实施时确定去重、容量和淘汰策略，验证 Pi 工具返回的原图不会写入持久化记录，并评估上下文缓存和调用延迟 |
-| V31、V33、V47 | V2 尚未接入 Pi 会话和 Wick SQLite | 验证相同内容的多次插话能否逐条关联，异常退出后能否核对两边记录并避免重复投递。验证压缩后原文仍可追溯。Home 历史删除范围留待后续讨论 |
+| V31、V33、V47 | [Home 回归](#m2-home)覆盖相同内容的多次插话、跨存储恢复、用量去重、连续压缩和原文追溯 | 长期真实使用下的资料增长、换机与历史管理仍待确认。M2 没有删除入口 |
 | N03 | 终端版拖动时出现 `sandbox_extension_consume failed: 1 (Operation not permitted)`。录像中已有的 Electron 条目随后开启 | 独立包是否复现、具体责任进程和影响。尚无证据归因于启动终端 |
 | V06、N03 | 烟测拦截原生拖放，已有条目的录像不能证明首次添加成功 | 在列表无 Wick V2 条目时分别验证辅助功能和录屏的跨进程拖放、开关与返回状态 |
 | V06、N01、N02 | 原临时签名的代码指纹随重打包改变，系统日志确认旧授权匹配失败。开发包默认改用 Apple Development，临时签名仅可显式选择 | 从旧包切换可能需要重授。核对同一开发身份连续升级后辅助功能、录屏和麦克风的实际保留、撤权与恢复，正式签名另验 |

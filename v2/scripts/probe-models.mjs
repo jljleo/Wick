@@ -128,7 +128,7 @@ try {
   const tests = evidence.calls.filter(c => c.kind === 'inference');
   assert.deepEqual(tests.map(c => c.effort), ['medium', 'high', 'none', null, 'medium']);
   assert.ok(tests.every(c => c.isolated));
-  assert.ok(tests.slice(0, 4).every(c => c.maxOutput === 128));
+  assert.deepEqual(tests.slice(0, 4).map(c => c.maxOutput), [1664, 2176, 128, 128]);
   assert.equal(tests[4].maxOutput, undefined, 'ChatGPT subscription omits the output cap');
   assert.equal(evidence.offline, 'offline');
   assert.equal(evidence.cached, 2);

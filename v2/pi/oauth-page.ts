@@ -1,5 +1,5 @@
 // Pi 1.12 exposes no page option. Replace only its presentation module on first load.
-import { registerHooks } from 'node:module';
+import * as modules from 'node:module';
 
 function page(title: string, detail: string) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -19,10 +19,11 @@ svg{width:28px;height:28px}h1{margin:32px 0 8px;font-size:20px;font-weight:600}p
 
 export function installOAuthPage(entry: string) {
   const target = new URL('./utils/oauth-page.js', entry).href;
-  const hook = registerHooks({ load(url, context, next) {
+  const hook = modules.registerHooks({ load(url, context, next) {
     if (url !== target) return next(url, context);
     hook.deregister();
     return { format: 'module', shortCircuit: true, source: `
+      export { OAUTH_PAGE_STYLE, oauthPageHtml } from ${JSON.stringify(target + '?wick-original')};
       export const oauthSuccessHtml = () => ${JSON.stringify(page('授权成功', '可以关闭此页面，返回 Wick 查看连接状态。'))};
       export const oauthErrorHtml = () => ${JSON.stringify(page('授权未完成', '请返回 Wick 重新登录。'))};
     ` };

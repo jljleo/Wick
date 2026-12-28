@@ -24,7 +24,7 @@ test('a verified island can open settings and read model status without any syst
   assert.equal(await entry.status(event, {}), 'setup');
   assert.deepEqual(seen, []);
   assert.equal(await entry.open(event), true);
-  for (const [status, title] of [['setup', '设置模型'], ['ready', '模型设置'], ['reconnect', '重新连接模型'], ['unavailable', '重新选择模型']]) {
+  for (const [status, title] of [['setup', '设置模型'], ['ready', '设置'], ['reconnect', '重新连接模型'], ['unavailable', '重新选择模型']]) {
     state = status;
     assert.equal(modelAction(await entry.status(event)), title);
   }

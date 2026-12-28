@@ -1,4 +1,5 @@
-import { failure, modelCommand, providerIssue, type Connection, type Failure, type ModelSnapshot } from '../core/model.ts';
+import { bindHomeModel, reason, type ModelLease } from './model-service.ts';
+import { modelCommand, providerIssue, type Connection, type ModelSnapshot } from '../core/model.ts';
 import { interaction } from '../pi/interaction.ts';
 import { probe } from '../pi/probe.ts';
 import { openModels } from './models.ts';
@@ -10,28 +11,17 @@ type Options = {
   requestMs?: number;
 };
 
-function reason(error: unknown, fallback: Failure): Failure {
-  for (let e = error, i = 0; e instanceof Error && i < 6; e = e.cause, i++) {
-    const known = failure.safeParse(e.message);
-    if (known.success) return known.data;
-    if (e.message === 'corrupt' || /Credential store modify failed/.test(e.message)) return 'storage';
-    if (e.name === 'TimeoutError' || /timed? ?out|code expired/i.test(e.message)) return 'timeout';
-    if (e.message === 'HTTP 401') return 'reconnect';
-    if (/\b403\b|access_denied|authorization .*denied/.test(e.message)) return 'denied';
-    if (/\b429\b/.test(e.message)) return 'limited';
-    if (/fetch failed|network|ENOTFOUND|ECONN/i.test(e.message)) return 'offline';
-  }
-  return fallback;
-}
-
 export async function createModelHost(profile: string, options: Options) {
   const models = await openModels(profile);
   const { directory } = models;
   const pending = new Set<Promise<unknown>>();
+  const leases = new Set<ModelLease>();
   const refreshes = new Map<string, AbortController>();
   let auth: ReturnType<typeof interaction> | undefined;
   let connection: Connection | undefined;
   let test: ModelSnapshot['test'];
+  let loginSettled: Promise<void> | undefined;
+  let epoch = 0;
   let testing: AbortController | undefined;
   let closing = false;
   let storageFailure = false;
@@ -74,6 +64,10 @@ export async function createModelHost(profile: string, options: Options) {
     testing?.abort();
     testing = undefined;
     test = undefined;
+  }
+
+  function revoke(id: string) {
+    for (const lease of leases) if (lease.selection.providerId === id) lease.cancel();
   }
 
   async function refresh(id: string) {
@@ -121,7 +115,7 @@ export async function createModelHost(profile: string, options: Options) {
       connection = { ...event, state: code === 'cancelled' ? 'cancelled' : 'failed', error: code };
     }
     auth = undefined;
-    if (connection.state === 'saved' && !closing && !task.signal.aborted) {
+    if (connection.state === 'saved' && !closing) {
       const error = await refresh(providerId);
       if (connection?.operationId === operationId && error) connection = { ...connection, error };
     }
@@ -170,15 +164,21 @@ export async function createModelHost(profile: string, options: Options) {
     switch (cmd.type) {
       case 'read': break;
       case 'start': {
+        if (auth?.signal.aborted) {
+          const opened = epoch;
+          await loginSettled;
+          if (closing || opened !== epoch) throw new Error('stale');
+        }
         if (auth || writing) throw new Error('busy');
         const source = models.snapshot().providers.find(p => p.id === cmd.providerId);
         if (!source?.methods.includes(cmd.method)) throw new Error('unsupported');
+        revoke(cmd.providerId);
         refreshes.get(cmd.providerId)?.abort();
         refreshes.delete(cmd.providerId);
         invalidate(cmd.providerId);
         connection = undefined;
         auth = interaction(owner, cmd.providerId, cmd.method, options.openExternal, changed, options.authMs ?? 300_000);
-        observe(login(auth));
+        loginSettled = observe(login(auth));
         changed();
         break;
       }
@@ -220,6 +220,7 @@ export async function createModelHost(profile: string, options: Options) {
       case 'disconnect':
         if (auth || writing) throw new Error('busy');
         if (!directory.version(cmd.providerId)) throw new Error('reconnect');
+        revoke(cmd.providerId);
         refreshes.get(cmd.providerId)?.abort();
         invalidate(cmd.providerId);
         await save(async () => {
@@ -233,6 +234,7 @@ export async function createModelHost(profile: string, options: Options) {
   }
 
   function interrupt() {
+    epoch++;
     auth?.cancel();
     if (closing) for (const r of refreshes.values()) r.abort();
     if (testing) invalidate();
@@ -241,11 +243,20 @@ export async function createModelHost(profile: string, options: Options) {
 
   return {
     snapshot, interrupt,
+    bind(runId: string, effects: Omit<Parameters<typeof bindHomeModel>[2], 'changed'>) {
+      if (closing || writing || (auth && auth.state.providerId === models.snapshot().selection?.providerId)) throw new Error('busy');
+      const lease = bindHomeModel(models, runId, { ...effects, changed });
+      leases.add(lease);
+      const cancel = lease.cancel;
+      lease.cancel = () => { leases.delete(lease); cancel(); };
+      return lease;
+    },
     run(owner: number, input: unknown) {
       return observe(dispatch(owner, input).catch(error => { throw new Error(reason(error, 'invalid')); }));
     },
     async shutdown() {
       closing = true;
+      for (const lease of leases) lease.cancel();
       interrupt();
       await Promise.allSettled(pending);
       return { storageFailure: storageFailure || directory.writeFailed() };

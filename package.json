@@ -19,6 +19,7 @@
     "smoke:v2": "npm run build:v2 && node v2/smoke.mjs",
     "package:v2": "npm run build:v2 && node v2/package.mjs",
     "smoke:package:v2": "node v2/smoke.mjs --packaged",
+    "test:local-model:v2": "node v2/scripts/probe-local-model.mjs",
     "check": "npm run check:v1-freeze && tsc --noEmit && tsc -p tsconfig.scripts.json --noEmit && npm run check:contracts && npm run check:pi-sdk && npm run check:ui",
     "check:v1-freeze": "node scripts/check-v1-freeze.mjs && node --test v2/test/v1-freeze.test.mjs",
     "check:contracts": "node --test test/contracts.test.ts",

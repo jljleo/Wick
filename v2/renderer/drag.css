@@ -23,7 +23,8 @@ header button:hover { background: var(--line); }
 canvas { width: 28px; height: 28px; }
 strong { font-size: 14px; font-weight: 550; margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .source svg { opacity: .45; }
-.shortcut { flex: none; font-size: 12px; color: var(--primary); }
+.shortcut { flex: none; font-size: 12px; color: var(--sub); }
+.source:is(:hover, :focus-visible) .shortcut { color: var(--primary); }
 .source:hover { box-shadow: 0 4px 10px #00000018, inset 0 0 0 1px color-mix(in srgb, var(--primary) 38%, transparent); }
 .source:active { cursor: grabbing; background: var(--hover); opacity: .68; }
 @media (prefers-reduced-motion: no-preference) {

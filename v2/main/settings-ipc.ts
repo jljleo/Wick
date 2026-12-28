@@ -1,25 +1,30 @@
 import { failure, type ModelSnapshot, type ModelStatus } from '../core/model.ts';
 import { settingsRequest, settingsView, type SettingsResult, type SettingsView } from '../core/settings.ts';
 import type { ModelHost } from './model-host.ts';
+import type { HomeHost } from './home-host.ts';
 
-type Ports = {
+type SettingsHost = Pick<ModelHost, 'run' | 'snapshot' | 'interrupt' | 'shutdown'>;
+type Ports<H extends SettingsHost = SettingsHost> = {
   owner(): Electron.WebContents | undefined;
-  provide(changed: (state: ModelSnapshot) => void): Promise<ModelHost>;
+  home?(): Pick<HomeHost, 'readPreferences' | 'preference'> | undefined;
+  readStatus?(): Promise<ModelStatus>;
+  provide(changed: (state: ModelSnapshot) => void): Promise<H>;
   send(view: SettingsView): void;
   status(value: ModelStatus): void;
   quit(): void;
 };
 
-export function settingsSession(ports: Ports) {
-  let host: ModelHost | undefined;
-  let loading: Promise<ModelHost> | undefined;
+export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Ports<H>) {
+  let host: H | undefined;
+  let loading: Promise<H> | undefined;
   let closing = false;
   let epoch = 0;
   let sequence = 0;
 
   function view(model?: ModelSnapshot): SettingsView {
     const next = ++sequence;
-    const result = settingsView.safeParse({ kind: 'ready', sequence: next, model });
+    const preferences = ports.home?.()?.readPreferences();
+    const result = settingsView.safeParse({ kind: 'ready', sequence: next, model, preferences });
     return result.success ? result.data : { kind: 'unreadable', sequence: next };
   }
 
@@ -32,9 +37,9 @@ export function settingsSession(ports: Ports) {
 
   async function provide() {
     if (host) return host;
-    loading ??= ports.provide(changed);
-    try { host = await loading; return host; }
-    finally { loading = undefined; }
+    const pending = loading ??= ports.provide(changed);
+    try { host = await pending; return host; }
+    finally { if (loading === pending) loading = undefined; }
   }
 
   async function handle(event: Electron.IpcMainInvokeEvent, ...args: unknown[]): Promise<SettingsResult> {
@@ -54,6 +59,13 @@ export function settingsSession(ports: Ports) {
     try {
       const service = await provide();
       if (!active()) return { kind: 'error', error: 'stale' };
+      if (parsed.data.type === 'preference') {
+        const home = ports.home?.();
+        if (!home) return { kind: 'error', error: 'storage' };
+        try { home.preference(parsed.data.key, parsed.data.value); }
+        catch { return { kind: 'error', error: 'storage' }; }
+        return view(service.snapshot());
+      }
       const result = await service.run(owner.id, parsed.data);
       if (!active()) return { kind: 'error', error: 'stale' };
       const next = view(result);
@@ -66,12 +78,30 @@ export function settingsSession(ports: Ports) {
     }
   }
 
+  const current = (): H | undefined => host;
+
   return {
     handle,
+    current,
     get closing() { return closing; },
+    async prepare() {
+      if (closing) return;
+      try {
+        const service = await provide();
+        const status = service.snapshot().status;
+        if (!closing && status !== 'ready') ports.status(status);
+      } catch {
+        if (!closing) ports.status('unavailable');
+      }
+    },
     async status(): Promise<ModelStatus> {
       if (closing) return 'setup';
       try {
+        if (!host && !loading && ports.readStatus) {
+          const fast = await ports.readStatus();
+          if (closing) return 'setup';
+          return current()?.snapshot().status ?? fast;
+        }
         const service = await provide();
         return closing ? 'setup' : service.snapshot().status;
       } catch { return 'unavailable'; }

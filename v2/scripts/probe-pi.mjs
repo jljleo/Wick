@@ -39,7 +39,7 @@ try {
       await host.select({ providerId: 'openai', modelId: 'gpt-5.4', thinkingLevel: 'high' });
       const restored = (await openModels(app.getPath('userData'))).snapshot();
       return { node: process.versions.node, electron: process.versions.electron, packaged: app.isPackaged,
-        ...sdk.versions, models: runtime.getModels().length, oauthLoaded: oauthLoaded.sort(), selection: restored.selection, status: restored.status, admitted: restored.providers.length,
+        ...sdk.versions, agent: (await load(sdk.versions.paths[1])).VERSION, home: await sdk.checkHomeApi(), models: runtime.getModels().length, oauthLoaded: oauthLoaded.sort(), selection: restored.selection, status: restored.status, admitted: restored.providers.length,
         providers: runtime.getProviders().length };
     } finally {
       await runtime.dispose();
@@ -48,6 +48,7 @@ try {
   assert.equal(result.packaged, packaged);
   assert.equal(result.ai, '1.12.0');
   assert.equal(result.agent, '1.12.0');
+  assert.equal(result.home, true);
   assert.ok(result.models > 0);
   assert.deepEqual(result.oauthLoaded, ['anthropic', 'kimi-coding', 'meta', 'openai', 'openrouter', 'radius', 'xai']);
   assert.equal(result.status, 'ready');

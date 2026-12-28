@@ -52,7 +52,8 @@ export const modelCommand = z.discriminatedUnion('type', [
 ]);
 export type ModelCommand = z.infer<typeof modelCommand>;
 export const failure = z.enum([...providerIssue.options, 'invalid', 'unsafe', 'busy', 'unsupported', 'stale',
-  'cancelled', 'unavailable', 'auth', 'model', 'closing']);
+  'cancelled', 'unavailable', 'auth', 'model', 'truncated', 'closing',
+  'missing-session', 'bad-request', 'quota', 'rate-limit', 'service-error', 'model-not-found']);
 export type Failure = z.infer<typeof failure>;
 const connection = z.object({
   ...operation, state: z.enum(['saved', 'failed', 'cancelled']), error: failure.optional(),

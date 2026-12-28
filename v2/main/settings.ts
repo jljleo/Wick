@@ -2,15 +2,19 @@ import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ModelStatus } from '../core/model.ts';
+import type { ModelHost } from './model-host.ts';
+import type { HomeHost } from './home-host.ts';
+import { readModelStatus } from '../pi/model-status.ts';
 import { settingsSession } from './settings-ipc.ts';
 
-export function createSettings(profile: string, status: (value: ModelStatus) => void) {
+export function createSettings(profile: string, status: (value: ModelStatus) => void, home: () => HomeHost | undefined) {
   let window: BrowserWindow | undefined;
   const page = join(import.meta.dirname, '../renderer/settings.html');
   const trusted = pathToFileURL(page).href;
   const owner = () => window?.webContents.getURL() === trusted ? window.webContents : undefined;
-  const session = settingsSession({
-    owner, status,
+  const session = settingsSession<ModelHost>({
+    owner, status, home,
+    readStatus: () => readModelStatus(profile),
     send: view => owner()?.send('settings:view', view),
     quit: () => app.quit(),
     async provide(changed) {
@@ -36,10 +40,13 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
 
   async function open() {
     if (session.closing) return false;
-    if (reveal()) return true;
+    if (reveal()) {
+      if (session.current()?.snapshot().status !== 'ready') owner()?.send('settings:show-model');
+      return true;
+    }
     const win = new BrowserWindow({
       width: 900, height: 640, minWidth: 420, minHeight: 460, show: false, fullscreenable: false,
-      title: 'Wick · 模型设置', titleBarStyle: 'hiddenInset',
+      title: 'Wick · 设置', titleBarStyle: 'hiddenInset',
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#202020' : '#fafafa',
       webPreferences: {
         preload: join(import.meta.dirname, '../preload/settings.cjs'),
@@ -75,5 +82,5 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
     }
   }
 
-  return { open, reveal, status: session.status, shutdown: session.shutdown };
+  return { open, reveal, status: session.status, prepare: session.prepare, shutdown: session.shutdown, model: session.current };
 }

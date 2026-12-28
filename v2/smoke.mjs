@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { expect } from 'playwright/test';
+import { verifyReading } from './scripts/reading-journey.mjs';
 import { verifyLifecycles } from './scripts/settings-smoke.mjs';
 
 const out = resolve(process.argv.slice(2).find(arg => arg !== '--packaged') ?? 'work/verify-evidence/wick-v2-' + Date.now());
@@ -107,7 +108,7 @@ try {
     return state;
   });
   const checklist = page.getByRole('region', { name: '系统权限' });
-  const input = page.locator('input');
+  const input = page.locator('input, textarea');
   const settings = page.getByRole('button', { name: '打开辅助功能设置' });
   await page.reload();
   await mode('pinned');
@@ -152,7 +153,7 @@ try {
   await page.reload();
   await mode('idle');
   await expect(island).toHaveAttribute('data-locked', 'false');
-  await expect(page.locator('#models, input')).toHaveCount(0);
+  await expect(page.locator('#models, input, textarea')).toHaveCount(0);
   await expect.poll(width).toBe(layout.width);
   assert.equal(await island.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)');
   await move(Math.ceil(layout.width / 2) + 2, 14);
@@ -191,7 +192,18 @@ try {
   await move(0, 14);
   await mode('hover');
   await expect(page.locator('#setup-model')).toHaveText('重新选择模型');
-  await expect(page.locator('#models, input')).toHaveCount(0);
+  await expect(page.locator('#models, input, textarea')).toHaveCount(0);
+  await move(-330, 150);
+  await mode('idle');
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('island:model-status');
+    ipcMain.handle('island:model-status', () => 'reconnect');
+  });
+  await move(0, 14);
+  await mode('hover');
+  await expect(page.locator('#setup-model')).toHaveText('重新连接模型');
+  await expect(page.locator('#models, input, textarea')).toHaveCount(0);
+  await shot('island-reconnect');
   await move(-330, 150);
   await mode('idle');
   // The remaining shell checks exercise a configured island, including reload and permission changes.
@@ -228,7 +240,7 @@ try {
   await shot('empty-chat');
   await island.click({ position: { x: 200, y: layout.height + 12 } });
   await mode('pinned');
-  await expect(page.locator('input')).toBeFocused();
+  await expect(input).toBeFocused();
   await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
   await mode('pinned');
   await expect(input).toBeFocused();
@@ -257,7 +269,7 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await move(0, 14);
   await mode('hover');
-  await expect(page.locator('input')).toHaveValue('wick-v2');
+  await expect(input).toHaveValue('wick-v2');
   assert.equal(await island.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
   await move(-330, 150);
   await mode('idle');
@@ -448,6 +460,7 @@ try {
   if (geometry) {
     await geometry.evaluate(g => g.move(true));
     await expect.poll(visible).toBe(false);
+    await mode('suppressed');
     await move(-330, 150);
     await mode('idle');
     await move(0, 14);
@@ -498,6 +511,7 @@ try {
   }
 }
 
+shots.push(...await verifyReading(out, packaged));
 const result = await verifyLifecycles(out, packaged);
 console.log(JSON.stringify({
   ...baseline, ...result, shots: [...shots, ...result.shots.map(file => join(out, file))],

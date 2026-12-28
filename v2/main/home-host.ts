@@ -1,0 +1,238 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { homeError, submit, type HomeError, type Preference, type Submission } from '../core/home.ts';
+import type {
+  HomeEvents, HomePort, ModelRequest, Prepared, CallModel, Publication,
+} from '../core/home-protocol.ts';
+import type { HomeStore } from './home-store.ts';
+import type { ModelHost } from './model-host.ts';
+import type { ModelLease } from './model-service.ts';
+
+type Ports = {
+  model(): ModelHost | undefined;
+  open(events: HomeEvents): HomePort;
+  changed(): void;
+  accepted(): void;
+  failed(runId: string): void;
+  published(id: string, text: string): void;
+  preference?(key: Preference, value: boolean): void;
+};
+type Run = {
+  id: string;
+  model: ModelLease;
+  inputs: { id: string; text: string }[];
+  started: boolean;
+  last?: Pick<Publication, 'inputs' | 'text'>;
+};
+export type HomeHost = ReturnType<typeof createHome>;
+
+export function createHome(store: HomeStore, ports: Ports) {
+  let run: Run | undefined;
+  let blocked: HomeError | null = null;
+  let closing = false;
+  let port: HomePort | undefined;
+  let preparing: Promise<void> | undefined;
+  const pending = new Set<Promise<unknown>>();
+  let storageFailure = false;
+
+  function readPreferences() {
+    try { return store.preferences(); }
+    catch { return undefined; }
+  }
+
+  function preferences() {
+    return readPreferences() ?? { voice: false, captions: false };
+  }
+
+  function finish(status: 'failed' | 'interrupted' | 'stopped', error: HomeError | null = null) {
+    const current = run;
+    if (!current) return;
+    let saved = false;
+    try {
+      saved = store.finish(current.id, status, error);
+      if (!saved) throw new Error('stale');
+    } catch {
+      blocked = 'storage';
+      storageFailure = true;
+    }
+    run = undefined;
+    current.model.cancel();
+    if (!closing && !blocked) prepare();
+    ports.changed();
+    if (saved && status === 'failed') {
+      try { ports.failed(current.id); }
+      catch {}
+    }
+  }
+
+  const call: CallModel = async (request, signal) => {
+    const target = run;
+    if (!target || closing || blocked || request.runId !== target.id ||
+        request.inputs.some((ref, i) => ref.id !== target.inputs[i]?.id)) return { ok: false, error: 'stale' };
+    const task = target.model.call(request, signal);
+    pending.add(task);
+    try {
+      const result = await task;
+      if (target === run && request.kind === 'answer' && result.ok) {
+        target.last = { inputs: request.inputs, text: result.text };
+      }
+      return result;
+    } finally { pending.delete(task); }
+  };
+
+  function event(value: Parameters<HomeEvents['event']>[0]) {
+    if (!run || closing || blocked) return;
+    if (value.type === 'failure') {
+      if (run.id === value.runId) finish('failed', value.error);
+      return;
+    }
+    const { answer } = value;
+    if (run.id !== answer.runId || answer.inputs.length !== run.inputs.length) return;
+    if (!run.model.valid()) return finish('failed', 'reconnect');
+    if (!run.last || run.last.text !== answer.text || !isDeepStrictEqual(run.last.inputs, answer.inputs)) {
+      return finish('failed', 'storage');
+    }
+    let id;
+    try {
+      store.confirm(answer);
+      id = store.publish(answer);
+    }
+    catch { return finish('failed', 'storage'); }
+    if (!id) return;
+    run.model.cancel();
+    run = undefined;
+    ports.changed();
+    ports.published(id, answer.text);
+  }
+
+  function dispatch(ready: Prepared) {
+    if (!port || !run || closing || blocked || run.started) return;
+    if (!run.model.valid()) return finish('failed', 'reconnect');
+    try {
+      store.begin(run.id, ready.before);
+      run.started = true;
+      port.send({ type: 'start', runId: run.id, input: run.inputs[0]!, spec: run.model.spec });
+      for (const input of run.inputs.slice(1)) port.send({ type: 'add', runId: run.id, input });
+    } catch { finish('failed', 'storage'); }
+  }
+
+  function lost() {
+    port = undefined;
+    if (closing) return;
+    if (run) finish('interrupted');
+    else if (!preparing) prepare();
+  }
+
+  async function restore(canReplace: boolean): Promise<Prepared | undefined> {
+    if (closing || blocked) return;
+    const worker = port ??= ports.open({ call, event, lost });
+    const state = store.prepare();
+    try {
+      const result = await worker.prepare(state);
+      if (worker !== port) throw new Error('interrupted');
+      if (!isDeepStrictEqual(state.pending.map(p => p.runId), result.restored.map(r => r.runId))) throw new Error('recovery');
+      store.restored(result);
+      return result;
+    } catch (error) {
+      if (canReplace && !port) return restore(false);
+      throw error;
+    }
+  }
+
+  function prepare() {
+    if (preparing || closing || blocked) return;
+    preparing = Promise.resolve().then(() => restore(true)).catch(() => {
+      blocked = 'recovery';
+      if (run) finish('failed', 'recovery');
+    }).then(result => {
+      preparing = undefined;
+      if (!run) ports.changed();
+      else if (result) dispatch(result);
+    });
+  }
+
+  function bind(id: string) {
+    const model = ports.model();
+    if (!model) throw new Error('unavailable');
+    return model.bind(id, {
+      sent(request: ModelRequest) {
+        if (closing || blocked || id !== run?.id) throw new Error('stale');
+        store.sent(request);
+      },
+      usage(request, usage) {
+        try { store.usage(request, usage); }
+        catch { storageFailure = true; throw new Error('storage'); }
+      },
+    });
+  }
+
+  function receive(raw: Submission) {
+    const value = submit.safeParse(raw);
+    if (!value.success) throw new Error('invalid');
+    if (closing) throw new Error('closing');
+    if (blocked) throw new Error(blocked);
+    const input = value.data;
+    const previous = store.received(input.operationId, input.text);
+    if (previous) return previous;
+    const id = run?.id ?? randomUUID();
+    const model = run?.model ?? bind(id);
+    let saved;
+    try { saved = store.accept(input, id, model); }
+    catch {
+      if (!run) model.cancel();
+      throw new Error('storage');
+    }
+    ports.accepted();
+    if (!run) {
+      run = { id, model, inputs: [saved], started: false };
+      prepare();
+    } else {
+      run.inputs.push(saved);
+      if (run.started) {
+        try { port?.send({ type: 'add', runId: id, input: saved }); }
+        catch { finish('interrupted'); }
+      }
+    }
+    ports.changed();
+    return saved.id;
+  }
+
+  prepare();
+  return {
+    submit(raw: Submission) {
+      try { return receive(raw); }
+      catch (error) {
+        const code = homeError.safeParse(error instanceof Error ? error.message : '');
+        throw new Error(code.success ? code.data : 'storage');
+      }
+    },
+    stop(runId: string) {
+      if (!run || run.id !== runId) throw new Error('stale');
+      finish('stopped');
+      if (blocked) throw new Error(blocked);
+    },
+    modelChanged() {
+      if (run && !run.model.valid()) finish('failed', 'reconnect');
+    },
+    readPreferences,
+    preference(key: Preference, value: boolean) {
+      store.preference(key, value);
+      ports.preference?.(key, value);
+      ports.changed();
+    },
+    state: () => ({ running: run?.id ?? null, blocked, preferences: preferences(), recovering: !!preparing && !run }),
+    history: store.history, answer: store.answer, original: store.original,
+    ready: async () => { await preparing; },
+    async shutdown() {
+      if (!closing) {
+        closing = true;
+        if (run) finish('stopped');
+        await preparing;
+        await port?.close();
+        await Promise.allSettled(pending);
+        store.close();
+      }
+      return { storageFailure };
+    },
+  };
+}

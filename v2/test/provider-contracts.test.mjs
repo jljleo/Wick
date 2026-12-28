@@ -104,15 +104,16 @@ test('each admitted API key adapter sends only the literal input, one fixed text
       data.generationConfig?.maxOutputTokens ?? data.options?.maxTokens;
     calls.push({
       post: request.method === 'POST', tls: url.protocol === 'https:',
+      openCodeSession: !!request.headers.get('x-opencode-session'),
       literal: [...request.headers.values()].some(value => value === key || value === 'Bearer ' + key) ||
         url.searchParams.get('key') === key,
       ambient: (headers + body + url.href).includes(sentinel),
       fixed: body.split('Reply only with OK.').length === 2 && !data.tools?.length,
       single: !data.fallbacks?.length && !data.models?.length && !data.fallback_models?.length &&
         !headers.includes('server-side-fallback'),
-      bounded: Number.isSafeInteger(limit) && limit > 0 && limit === 128 + Math.max(0, budget) &&
+      bounded: Number.isSafeInteger(limit) && limit > 0 && limit <= 2176 &&
         budget <= 2048,
-      budget, explicitThinking: data.thinking?.type === 'enabled',
+      limit, budget, explicitThinking: data.thinking?.type === 'enabled',
     });
     return Response.json({ error: { message: 'controlled' } }, { status: 429 });
   });
@@ -141,12 +142,13 @@ test('each admitted API key adapter sends only the literal input, one fixed text
             .catch(error => error.message === 'HTTP 429' ? 'limited' : 'other');
           assert.equal(result, 'limited', model.id);
           assert.equal(calls.length, 1, model.id);
-          const { budget, explicitThinking, ...sent } = calls[0];
+          const { limit, budget, explicitThinking, ...sent } = calls[0];
           if (model.api === 'anthropic-messages' && explicitThinking) assert.ok(budget >= 1024, model.id);
           assert.deepEqual(sent, { post: true, tls: true, literal: true, ambient: false, fixed: true,
-            single: true, bounded: true }, model.id + ' ' + level);
+            single: true, bounded: true, openCodeSession: id === 'opencode' || id === 'opencode-go' }, model.id + ' ' + level);
+          const expected = { minimal: 1024, low: 1280, medium: 1536, high: 2048, xhigh: 2048, max: 2048 };
+          assert.equal(limit, Math.min(model.maxTokens, 128 + (expected[level] ?? 0)), model.id + ' ' + level);
           if (budget > 0) {
-            const expected = { minimal: 1024, low: 1280, medium: 1536, high: 2048, xhigh: 2048, max: 2048 };
             assert.equal(budget, expected[level], model.id);
             budgets.set(level, budget);
           }
@@ -188,4 +190,24 @@ test('the selected Anthropic model must answer without server-side fallback', as
   await run();
   fallback = true;
   await assert.rejects(run(), /model/);
+});
+
+test('overlapping Pi operations restore vendor settings after the last operation, including failure', async t => {
+  const profile = await mkdtemp(join(tmpdir(), 'wick-sdk-env-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const before = process.env.OPENAI_PROJECT_ID;
+  t.after(() => {
+    if (before === undefined) delete process.env.OPENAI_PROJECT_ID;
+    else process.env.OPENAI_PROJECT_ID = before;
+  });
+  process.env.OPENAI_PROJECT_ID = 'fixture-project';
+  const { directory } = await openModels(profile);
+  await directory.login('openai', 'api_key', {
+    signal: new AbortController().signal, notify() {}, prompt: async () => 'fixture-only',
+  });
+  await directory.use('openai', async () => {
+    await assert.rejects(directory.use('openai', async () => { throw new Error('controlled'); }), /controlled/);
+    assert.equal(process.env.OPENAI_PROJECT_ID, undefined);
+  });
+  assert.equal(process.env.OPENAI_PROJECT_ID, 'fixture-project');
 });

@@ -9,13 +9,20 @@ const bridge: SettingsBridge = {
     const parsed = settingsResult.safeParse(reply);
     return parsed.success ? parsed.data : { kind: 'error', error: 'invalid' };
   },
-  subscribe(listener) {
+  subscribe(listener, showModel) {
     const receive = (_: Electron.IpcRendererEvent, ...args: unknown[]) => {
       const parsed = settingsView.safeParse(args[0]);
       if (args.length === 1 && parsed.success) listener(parsed.data);
     };
+    const reveal = (_: Electron.IpcRendererEvent, ...args: unknown[]) => {
+      if (!args.length) showModel();
+    };
     ipcRenderer.on('settings:view', receive);
-    return () => ipcRenderer.removeListener('settings:view', receive);
+    ipcRenderer.on('settings:show-model', reveal);
+    return () => {
+      ipcRenderer.removeListener('settings:view', receive);
+      ipcRenderer.removeListener('settings:show-model', reveal);
+    };
   },
 };
 

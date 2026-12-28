@@ -117,3 +117,42 @@ test('closing a window interrupts a pending test, drops its result and keeps qui
   assert.deepEqual(await session.handle(event, { type: 'quit' }), { kind: 'quitting' });
   assert.equal(calls.at(-1)[0], 'quit');
 });
+
+test('only the owner can change a single registered Home preference and model commands cannot supply settings', async () => {
+  const owner = { id: 1, mainFrame: {} };
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  const preferences = { voice: true, captions: false };
+  const session = settingsSession({
+    owner: () => owner, send() {}, status() {}, quit() {},
+    home: () => ({ readPreferences: () => preferences, preference(key, value) { preferences[key] = value; } }),
+    provide: async () => ({ run: async () => empty, snapshot: () => empty }),
+  });
+  const wanted = { type: 'preference', key: 'captions', value: true };
+  for (const raw of [{ ...wanted, key: 'keepWarm' }, { ...wanted, extra: 1 }, { ...wanted, key: 'modelId' }, { ...wanted, value: 'true' }]) {
+    assert.equal((await session.handle(event, raw)).error, 'invalid');
+  }
+  assert.equal((await session.handle({ ...event, senderFrame: {} }, wanted)).error, 'invalid');
+  assert.equal((await session.handle(event, { type: 'read' })).preferences.captions, false);
+  assert.deepEqual((await session.handle(event, wanted)).preferences, { voice: true, captions: true });
+  assert.equal(preferences.captions, true);
+});
+
+test('status uses the lightweight reader before loading the full host and falls back to the host once loaded', async () => {
+  let provided = 0;
+  let fastReads = 0;
+  let model = { ...empty, status: 'ready' };
+  const session = settingsSession({
+    owner: () => undefined,
+    readStatus: async () => { fastReads++; return 'ready'; },
+    provide: async () => { provided++; return { run: async () => model, snapshot: () => model, interrupt() {}, shutdown: async () => ({ storageFailure: false }) }; },
+    send() {}, status() {}, quit() {},
+  });
+  assert.equal(await session.status(), 'ready');
+  assert.equal(fastReads, 1);
+  assert.equal(provided, 0);
+  await session.prepare();
+  assert.equal(provided, 1);
+  model = { ...empty, status: 'reconnect' };
+  assert.equal(await session.status(), 'reconnect');
+  assert.equal(fastReads, 1);
+});

@@ -7,6 +7,25 @@ import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { pathToFileURL } from 'node:url';
 
+export async function focusEditor(profile) {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const editor = await electron.launch({ args: [resolve('v2/test/editor.cjs'), '--wick-v2-fixture',
+    '--user-data-dir=' + join(profile, 'editor')], env });
+  try {
+    const other = await editor.firstWindow();
+    await other.locator('input').click();
+    await other.locator('input').evaluate(el => el.setSelectionRange(2, 2));
+    return {
+      cursor: () => other.evaluate(() => [document.hasFocus(), document.activeElement?.selectionStart]),
+      close: () => editor.close(),
+    };
+  } catch (error) {
+    await editor.close();
+    throw error;
+  }
+}
+
 export async function isolated() {
   const id = randomBytes(16).toString('hex');
   const dir = join(resolve(tmpdir()), 'wick-v2-smoke-' + id);
@@ -29,11 +48,21 @@ export async function isolated() {
   const exe = resolve('v2/release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Wick V2.app/Contents/MacOS/Wick V2');
   return {
     dir, exe, escaped: () => escaped,
-    launch: packaged => electron.launch({
-      ...(packaged ? { executablePath: exe } : {}),
-      args: [...(packaged ? [] : [resolve('v2/dist/main/index.mjs')]), '--wick-v2-smoke', proxy],
-      env, timeout: 15000,
-    }),
+    launch: async (packaged, standalone) => {
+      const app = await electron.launch({
+        ...(packaged ? { executablePath: standalone ?? exe } : {}),
+        ...(standalone ? { cwd: dir } : {}),
+        args: [...(packaged ? [] : [resolve('v2/dist/main/index.mjs')]), '--wick-v2-smoke', proxy],
+        env, timeout: 15000,
+      });
+      await app.evaluate(({ Notification }) => {
+        globalThis.notifications = [];
+        Notification.isSupported = () => true;
+        Notification.getHistory = async () => globalThis.notifications;
+        Notification.prototype.show = function () { globalThis.notifications.push(this); };
+      });
+      return app;
+    },
     async verify() {
       assert.ok(await readFile(join(pi, 'auth.json'), 'utf8') === raw);
       assert.deepEqual((await readdir(pi)).sort(), ['auth.json', 'settings.json']);
@@ -103,6 +132,8 @@ export async function driveIsland(app, page, initial = 'granted') {
     fake.point = false;
     screen.getCursorScreenPoint = () => {
       const { x, y, width } = win.getBounds();
+      if (fake.point === 'caption') return { x: x + Math.round(width / 2) - 200, y: y + 36 };
+      if (typeof fake.point === 'object') return { x: x + fake.point.x, y: y + fake.point.y };
       return { x: x + Math.round(width / 2) - (fake.point ? 0 : 360), y: y + (fake.point ? 14 : 160) };
     };
     systemPreferences.isTrustedAccessibilityClient = () => fake.permission !== 'denied';
@@ -135,5 +166,10 @@ export async function driveIsland(app, page, initial = 'granted') {
     await panel.getByRole('heading', { name: '默认模型' }).waitFor({ timeout: 4500 });
     return panel;
   };
-  return { expand, away, permission, open, island };
+  const openConversation = async () => {
+    const panel = await open();
+    await panel.getByRole('button', { name: '对话', exact: true }).click();
+    return panel;
+  };
+  return { expand, away, permission, open, openConversation, island };
 }

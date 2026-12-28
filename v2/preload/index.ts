@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { IslandBridge } from '../core/island.ts';
 import { modelStatus } from '../core/model.ts';
+import { failureNotice, homeRequest, homeResult, type HomeBridge } from '../core/home.ts';
+import { installOutput } from './audio.ts';
+
+installOutput();
 
 const bridge: IslandBridge = {
   permissions(...args) { return ipcRenderer.invoke('island:permissions', ...args); },
@@ -28,3 +32,26 @@ const bridge: IslandBridge = {
   hit(value) { ipcRenderer.send('island:hit', value); },
 };
 contextBridge.exposeInMainWorld('island', bridge);
+
+const home: HomeBridge = {
+  async run(...args) {
+    const request = homeRequest.safeParse(args[0]);
+    if (args.length !== 1 || !request.success) return { kind: 'error', error: 'invalid' };
+    const result = homeResult.safeParse(await ipcRenderer.invoke('home:run', request.data));
+    return result.success ? result.data : { kind: 'error', error: 'invalid' };
+  },
+  subscribe(changed, failure) {
+    const receive = (_: Electron.IpcRendererEvent, ...args: unknown[]) => { if (!args.length) changed(); };
+    const notify = (_: Electron.IpcRendererEvent, ...args: unknown[]) => {
+      const event = failureNotice.safeParse(args[0]);
+      if (args.length === 1 && event.success) failure(event.data);
+    };
+    ipcRenderer.on('home:changed', receive);
+    ipcRenderer.on('home:failure', notify);
+    return () => {
+      ipcRenderer.removeListener('home:changed', receive);
+      ipcRenderer.removeListener('home:failure', notify);
+    };
+  },
+};
+contextBridge.exposeInMainWorld('home', home);

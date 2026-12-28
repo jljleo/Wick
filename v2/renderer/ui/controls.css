@@ -15,7 +15,6 @@ button.row:focus-visible { outline-offset: -2px; }
 .destructive { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
 .destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--red) 20%, transparent); }
 .link { color: var(--primary); font-size: 13px; font-weight: 550; padding: 4px 8px; gap: 4px; }
-.link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 4px; }
 .icon { color: var(--sub); width: 28px; height: 28px; }
 
 .segments { display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 4px; border-radius: 12px; background: var(--hover); }
@@ -67,3 +66,12 @@ button.row:focus-visible { outline-offset: -2px; }
 [role="option"][data-highlighted] {
   background: var(--tint); outline: 2px solid var(--ring); outline-offset: -2px;
 }
+
+.switch {
+  flex: none; width: 36px; height: 21px; padding: 3px; border-radius: 20px;
+  background: light-dark(#878787, #777); display: flex; align-items: center; cursor: pointer;
+}
+.switch > span { width: 15px; height: 15px; border-radius: 100%; background: white; box-shadow: 0 1px 2px #0002; }
+.switch[aria-checked="true"] { background: var(--primary); }
+.switch[aria-checked="true"] > span { transform: translateX(15px); background: var(--on-primary); }
+@media (prefers-reduced-motion: no-preference) { .switch > span { transition: transform 130ms; } }

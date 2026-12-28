@@ -4,6 +4,10 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 
 export const app = new EventEmitter();
+export const Menu = {
+  buildFromTemplate(items) { return { items }; },
+  setApplicationMenu(menu) { this.menu = menu; },
+};
 export const nativeImage = {
   createFromBitmap(data, { width, height }) {
     assert.ok(data.some(Boolean));
@@ -19,6 +23,7 @@ export class Tray extends EventEmitter {
     tray = this;
   }
   setToolTip(label) { this.label = label; }
+  popUpContextMenu(menu) { this.menu = menu; }
   destroy() { this.destroyed = true; }
 }
 registerHooks({ resolve(specifier, context, next) {
@@ -34,6 +39,12 @@ test('菜单栏、Dock、再次启动共用一个打开动作，关闭窗口后�
   const dispose = installWake(() => calls++);
   assert.equal(calls, 0);
   assert.equal(tray.label, 'Wick V2');
+  assert.ok(Menu.menu);
+  const roles = Menu.menu.items.flatMap(item => item.submenu.map(child => child.role));
+  assert.ok(roles.includes('quit') && roles.includes('paste'));
+  assert.ok(!roles.includes('reload') && !roles.includes('toggleDevTools'));
+  tray.emit('right-click');
+  assert.equal(tray.menu.items.at(-1).role, 'quit');
   tray.emit('click');
   assert.equal(calls, 1);
   app.emit('activate');

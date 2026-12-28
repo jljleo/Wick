@@ -63,3 +63,59 @@ test('麦克风设置区分已拒绝与系统限制，不再次请求授权', as
     assert.deepEqual(calls, ['microphone', 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone']);
   }
 });
+
+test('coalesced permission checks reuse fresh granted probes and react immediately to list, open or invalidate', async () => {
+  const host = { mainFrame: {} };
+  const event = { sender: host, senderFrame: host.mainFrame };
+  const calls = [];
+  let clock = 1000;
+  let screen = 'granted';
+  let mic = 'granted';
+  const handlers = privacyHandlers(host, {
+    async askForMediaAccess() { return false; },
+    isTrustedAccessibilityClient() { calls.push('ax'); return true; },
+    getMediaAccessStatus(source) { calls.push(source); return source === 'screen' ? screen : mic; },
+  }, async () => {}, { cacheMs: 1500, now: () => clock });
+
+  assert.equal(handlers.granted('accessibility') && handlers.granted('screen') && handlers.granted('microphone'), true);
+  assert.deepEqual(calls, ['ax', 'screen', 'microphone']);
+  calls.length = 0;
+
+  clock += 400;
+  for (let i = 0; i < 10; i++) {
+    assert.equal(handlers.granted('accessibility') && handlers.granted('screen') && handlers.granted('microphone'), true);
+  }
+  assert.deepEqual(calls, []);
+
+  screen = 'denied';
+  assert.equal(handlers.list(event)[1].status, 'denied');
+  assert.deepEqual(calls, ['ax', 'screen', 'microphone']);
+  calls.length = 0;
+  assert.equal(handlers.granted('screen'), false);
+  assert.deepEqual(calls, ['screen']);
+
+  screen = 'granted';
+  calls.length = 0;
+  assert.equal(handlers.granted('screen'), true);
+  assert.deepEqual(calls, ['screen']);
+
+  calls.length = 0;
+  clock += 1500;
+  assert.equal(handlers.granted('screen'), true);
+  assert.deepEqual(calls, ['screen']);
+
+  calls.length = 0;
+  handlers.invalidate();
+  assert.equal(handlers.granted('microphone'), true);
+  assert.deepEqual(calls, ['microphone']);
+
+  calls.length = 0;
+  assert.equal(handlers.granted('screen', { fresh: true }), true);
+  assert.deepEqual(calls, ['screen']);
+
+  calls.length = 0;
+  await handlers.open(event, 'microphone');
+  calls.length = 0;
+  assert.equal(handlers.granted('microphone'), true);
+  assert.deepEqual(calls, ['microphone']);
+});

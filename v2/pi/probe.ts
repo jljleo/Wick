@@ -1,9 +1,11 @@
 import type { Api, Model } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { AuthMethod, Level } from '../core/model.ts';
+import type { AuthMethod, Failure, Level } from '../core/model.ts';
+import { thinkingBudgets } from '../core/budget.ts';
+import { newOpenCodeSession } from './inference.ts';
+import { modelHttpError } from './http-error.ts';
 
 const answerTokens = 128;
-const thinkingBudgets = { minimal: 1024, low: 1280, medium: 1536, high: 2048 };
 
 export async function probe(runtime: ModelRuntime, model: Model<Api>, level: Level | undefined, method: AuthMethod, parent: AbortSignal) {
   const limit = new AbortController();
@@ -11,33 +13,38 @@ export async function probe(runtime: ModelRuntime, model: Model<Api>, level: Lev
   signal.throwIfAborted();
   let sent = false;
   let status = 0;
+  let failure: Failure | undefined;
   let refused = false;
   const baseUrl = model.provider === 'google-vertex' ? 'https://aiplatform.googleapis.com' : model.baseUrl;
   const endpoint = new URL(baseUrl);
   const compat = model.compat;
   const fallbacks = compat && 'allowedFallbackModels' in compat ? compat.allowedFallbackModels : undefined;
   const selected = { ...model, baseUrl, compat: fallbacks ? { ...compat, allowedFallbackModels: [] } : compat };
+  const reasoning = level === 'off' ? undefined : level;
+  const reserve = reasoning ? thinkingBudgets[reasoning === 'xhigh' || reasoning === 'max' ? 'high' : reasoning] : 0;
+  const total = Math.min(model.maxTokens, answerTokens + reserve);
   const stream = runtime.streamSimple(selected, {
     messages: [{ role: 'user', content: 'Reply only with OK.', timestamp: Date.now() }],
   }, {
-    maxTokens: answerTokens, thinkingBudgets, reasoning: level === 'off' ? undefined : level,
+    maxTokens: total, thinkingBudgets, reasoning, sessionId: newOpenCodeSession(model.provider),
     signal, maxRetries: 0, cacheRetention: 'none', transport: 'sse', disableContinuation: true,
     onPayload: payload => {
       if (!payload || typeof payload !== 'object') return;
       // Pi guesses the OpenAI login type from the key prefix. ChatGPT rejects max_output_tokens.
       if (model.provider === 'openai' && method === 'api_key') {
-        return { ...payload, max_output_tokens: answerTokens };
+        return { ...payload, max_output_tokens: total };
       }
-      // Pi reserves 1024 tokens for the answer. Anthropic also needs at least 1024 for thinking.
+      // Pi adds an explicit thinking budget on top of maxTokens. Count it only once.
       if ('thinking' in payload && payload.thinking && typeof payload.thinking === 'object' &&
           'budget_tokens' in payload.thinking && 'max_tokens' in payload && typeof payload.max_tokens === 'number') {
-        return { ...payload, thinking: { ...payload.thinking, budget_tokens: payload.max_tokens - answerTokens } };
+        if (total < answerTokens + 1024) throw new Error('unavailable');
+        return { ...payload, max_tokens: total, thinking: { ...payload.thinking, budget_tokens: total - answerTokens } };
       }
       if ('config' in payload && payload.config && typeof payload.config === 'object' && 'thinkingConfig' in payload.config) {
         const thought = payload.config.thinkingConfig;
         if (thought && typeof thought === 'object' && 'thinkingBudget' in thought &&
             typeof thought.thinkingBudget === 'number' && thought.thinkingBudget > 0) {
-          return { ...payload, config: { ...payload.config, maxOutputTokens: answerTokens + thought.thinkingBudget } };
+          return { ...payload, config: { ...payload.config, maxOutputTokens: Math.min(model.maxTokens, answerTokens + thought.thinkingBudget) } };
         }
       }
     },
@@ -48,7 +55,10 @@ export async function probe(runtime: ModelRuntime, model: Model<Api>, level: Lev
       sent = true;
       const response = await fetch(input, { ...init, redirect: 'error', signal });
       status = response.status;
-      return response;
+      if (status < 400) return response;
+      const result = await modelHttpError(response, signal);
+      failure = result.code;
+      return result.response;
     },
     onResponse: response => { status = response.status; },
     onProviderStreamEvent: event => {
@@ -65,9 +75,10 @@ export async function probe(runtime: ModelRuntime, model: Model<Api>, level: Lev
   }
   const message = await stream.result();
   signal.throwIfAborted();
-  if (status >= 400) throw new Error('HTTP ' + status);
+  if (status >= 400) throw new Error(failure ?? 'HTTP ' + status);
   if (!sent || !status) throw new Error(message.errorMessage ?? 'offline');
   if (fallbacks?.some(other => other.model === message.responseModel)) throw new Error('model');
+  if (!refused && message.stopReason === 'length') throw new Error('truncated');
   if (refused || message.stopReason !== 'stop' || !message.content.some(c => c.type === 'text' && c.text.trim())) {
     throw new Error('model');
   }

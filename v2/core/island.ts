@@ -25,7 +25,7 @@ export type PrivacyRow = Readonly<{
 }>;
 
 export function modelAction(status: ModelStatus) {
-  return { setup: '设置模型', ready: '模型设置', reconnect: '重新连接模型', unavailable: '重新选择模型' }[status];
+  return { setup: '设置模型', ready: '设置', reconnect: '重新连接模型', unavailable: '重新选择模型' }[status];
 }
 
 export type GuideState = 'visible' | 'paused' | 'closed';

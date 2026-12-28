@@ -2,13 +2,23 @@ import { join } from 'node:path';
 import { sameModel, selection, type ModelStatus, type Selection } from '../core/model.ts';
 import { openDirectory } from '../pi/catalog.ts';
 import { modelFolder, readJson, saveJson } from '../pi/files.ts';
+import { newOpenCodeSession } from '../pi/inference.ts';
 
 export async function openModels(profile: string) {
   const folder = await modelFolder(profile);
   const file = join(folder, 'selection.json');
   const directory = await openDirectory(profile, folder);
+  const homeSessions = new Map<string, { version: string; sessionId: string }>();
   let current = await readJson(file, selection.nullable()) ?? null;
   let notice: 'adjusted' | undefined;
+
+  function homeSessionId(id: string, version: string) {
+    const previous = homeSessions.get(id);
+    if (previous?.version === version) return previous.sessionId;
+    const sessionId = newOpenCodeSession(id);
+    if (sessionId) homeSessions.set(id, { version, sessionId });
+    return sessionId;
+  }
 
   function snapshot() {
     const providers = directory.providers();
@@ -48,5 +58,5 @@ export async function openModels(profile: string) {
   }
 
   await reconcile();
-  return { snapshot, select, directory, reconcile, verify, clear: () => save(null) };
+  return { snapshot, select, directory, homeSessionId, reconcile, verify, clear: () => save(null) };
 }
