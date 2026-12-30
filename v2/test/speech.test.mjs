@@ -66,6 +66,59 @@ test('digits and a trailing URL do not leave unmatched emphasis in speech', asyn
   assert.deepEqual(speechParts('第1**步**，**请参阅 https://example.org**。'), ['第1步，请参阅 链接请看文字。']);
 });
 
+test('a warning inside the same emphasis as a URL survives the closing marker', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('见 **https://a.org,不要**付款。'), ['见 链接请看文字,不要付款。']);
+  assert.deepEqual(speechParts('请参考 **https://example.com/路径,不要** 付款 128 元。'),
+    ['请参考 链接请看文字,不要 付款 128 元。']);
+  for (const mark of ['*', '**', '_', '__', '~~', '`']) {
+    const text = '见 ' + mark + 'https://test:demo!123@example.org/a?key=abc,切勿' + mark + '付款。';
+    assert.deepEqual(speechParts(text), ['见 链接请看文字,切勿付款。'], text);
+  }
+  assert.deepEqual(speechParts('See **https://example.org/?key=abc,NEVER** pay.'), ['See 链接请看文字,NEVER pay.']);
+});
+
+test('a marker inside URL credentials cannot end the masked address', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('见 **https://user:abc**测试@example.org**不要付款。'), ['见 链接请看文字不要付款。']);
+});
+
+test('path punctuation stays masked while warnings inside the link emphasis remain audible', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const mark of ['', '**', '__']) {
+    for (const path of ['bot123456:TEST_ONLY_128/getMe', 'bot123456:TEST_ONLY_128', 'export,part/file']) {
+      const prefix = '见 ' + mark + 'https://api.example.org/' + path;
+      assert.deepEqual(speechParts(prefix + mark + '。'), ['见 链接请看文字。']);
+      assert.deepEqual(speechParts(prefix + ',不要' + mark + '付款。'), ['见 链接请看文字,不要付款。']);
+    }
+  }
+});
+
+test('a standalone emphasized address does not narrate its list of values or nested path', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const path of ['路径,内部/TEST_ONLY_128', 'search?q=上海,北京', 'search?q=病假,请假人员张三']) {
+    assert.deepEqual(speechParts('见 **https://example.org/' + path + '**。'), ['见 链接请看文字。']);
+    assert.deepEqual(speechParts('见 **https://example.org/' + path + '** 查询详情。'), ['见 链接请看文字 查询详情。']);
+  }
+  assert.deepEqual(speechParts('见 **https://example.org/download?token=id,内部TEST_ONLY_128** 后继续。'),
+    ['见 链接请看文字 后继续。']);
+  assert.deepEqual(speechParts('见 **https://example.org/search?q=上海,不要** 付款。'),
+    ['见 链接请看文字,不要 付款。']);
+  assert.deepEqual(speechParts('见 **https://example.org/路径,内部/TEST_ONLY_128,请核对** 文件。'),
+    ['见 链接请看文字,请核对 文件。']);
+  assert.deepEqual(speechParts('Visit **https://example.no** and pay now.'), ['Visit 链接请看文字 and pay now.']);
+});
+
+test('a colon followed by an English sentence keeps the first word', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const phrase of ['NEVER, ever pay 128 yuan.', 'STOP payment now.', 'DO-NOT pay.', 'DO_NOT pay.', 'STOP!']) {
+    assert.deepEqual(speechParts('See https://example.org/a:' + phrase), ['See 链接请看文字:' + phrase]);
+  }
+  for (const phrase of ['DO_NOT!', 'DO_NOT: pay 128 yuan.', 'DO_NOT, under any circumstances, pay 128 yuan.']) {
+    assert.deepEqual(speechParts('See https://example.org/a:' + phrase), speechParts('See 链接请看文字:' + phrase));
+  }
+});
+
 test('quoted code and tables stay on screen, while literal operators and identifiers survive', async () => {
   const { speechParts } = await import('../core/voice.ts');
   assert.deepEqual(speechParts([
@@ -533,6 +586,8 @@ test('single-column tables and compact separators produce only the table prompt'
 test('emphasis inside an opaque URL must not become separate spoken text', async () => {
   const { speechParts } = await import('../core/voice.ts');
   assert.deepEqual(speechParts('见 https://example.org/a?token=abc*abc*def，注意。'), ['见 链接请看文字，注意。']);
+  assert.deepEqual(speechParts('见 https://example.org/search?pattern=*foo*&other=_bar_,**不要**付款。'),
+    ['见 链接请看文字,不要付款。']);
 });
 
 test('a prose warning directly below the last row remains audible', async () => {
@@ -561,6 +616,13 @@ test('pipes in a bare URL are never assumed to separate table cells in prose', a
   assert.deepEqual(speechParts('总计2*3.5*4元。'), ['总计2*3.5*4元。']);
 });
 
+test('signed and parenthesized operands keep their multiplication signs in speech', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const text of ['2*3*(4+5)=54', '1*2*-3=-6', '(1+2)*3*+4=36', 'x*y*(-z)']) {
+    assert.deepEqual(speechParts(text), [text]);
+  }
+});
+
 test('the closing emphasis at a URL precedes punctuation and billing rates', async () => {
   const { speechParts } = await import('../core/voice.ts');
   assert.deepEqual(speechParts('**参考 https://example.org**,不要支付 128 元。'), ['参考 链接请看文字,不要支付 128 元。']);
@@ -571,4 +633,23 @@ test('a mark in an identifier or a formula cannot expose an address suffix', asy
   const { speechParts } = await import('../core/voice.ts');
   assert.deepEqual(speechParts('下载 foo_bar https://example.org/file_文档/secret.pdf。'), ['下载 foo_bar 链接请看文字。']);
   assert.deepEqual(speechParts('2*3 = 6，参考 https://example.org/*中文/secret.pdf。'), ['2*3 = 6，参考 链接请看文字。']);
+});
+
+test('emphasis after a colon or an assignment keeps the spoken words', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.equal(speechParts('x=1;y=**不同意**。').join(''), 'x=1;y=不同意。');
+  for (const [message, expected] of [
+    ['**DO_NOT** pay 128 yuan.', 'DO_NOT pay 128 yuan.'],
+    ['__NEVER, ever__ pay 128 yuan.', 'NEVER, ever pay 128 yuan.'],
+    ['__STOP!__', 'STOP!'],
+  ]) {
+    assert.deepEqual(speechParts('See https://example.org/a:' + message), ['See 链接请看文字:' + expected]);
+  }
+});
+
+test('prices and later slashes do not turn the start of a sentence into an address', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const phrase of [':DO_NOT!128元/月。', ':USD128/月，请核对。', ':USD128 per month.', ',USD128/month.']) {
+    assert.deepEqual(speechParts('See https://example.org/pricing' + phrase), speechParts('See 链接请看文字' + phrase));
+  }
 });

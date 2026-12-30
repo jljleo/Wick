@@ -145,13 +145,13 @@ try {
   await page.waitForTimeout(100);
   await expect(island).toHaveAttribute('data-mode', 'idle');
   await move(-330, 150);
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(450);
   await expect(island).toHaveAttribute('data-mode', 'idle');
   const entered = await page.evaluate(() => performance.now());
   await move(0, 14);
   await page.waitForFunction(() => document.querySelector('main').dataset.mode === 'hover');
   const dwell = await page.evaluate(start => performance.now() - start, entered);
-  assert.ok(dwell >= 250, `hover opened too early after ${dwell}ms`);
+  assert.ok(dwell >= 390, `hover opened too early after ${dwell}ms`);
   console.error('Cursor move to observed hover (ms)', dwell);
   await expect(settings).toBeVisible();
   await expect(checklist).toContainText('受限制');

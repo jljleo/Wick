@@ -24,6 +24,8 @@ async function launch(t, { width = 88, height = 28, notch = false, history = fal
   const idle = new Map(), frames = new Map(), calls = [];
   let events, id = 0;
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  window.setTimeout = globalThis.setTimeout;
+  window.clearTimeout = globalThis.clearTimeout;
   window.requestIdleCallback = fn => { idle.set(++id, fn); return id; };
   window.cancelIdleCallback = key => idle.delete(key);
   window.requestAnimationFrame = fn => { frames.set(++id, fn); return id; };
@@ -46,6 +48,8 @@ async function launch(t, { width = 88, height = 28, notch = false, history = fal
   };
   await import('../renderer/index.tsx?' + encodeURIComponent(t.name));
   const main = document.querySelector('main');
+  document.elementFromPoint = () => main.querySelector('#trigger');
+  const enter = () => events.pointer({ x: window.innerWidth / 2, y: 14 });
   main.getBoundingClientRect = () => new window.DOMRect((window.innerWidth - width) / 2, notch ? 0 : 5, width, height);
   main.checkVisibility = () => true;
   const layout = () => events.layout({ notch, width, height });
@@ -54,7 +58,7 @@ async function launch(t, { width = 88, height = 28, notch = false, history = fal
     queue.clear();
     for (const callback of batch) callback(0);
   };
-  return { main, idle, frames, calls, layout, tick, events };
+  return { main, idle, frames, calls, layout, tick, events, enter };
 }
 
 test('first layout prepaints inert, synthetic content once behind the idle island and releases it', async t => {
@@ -102,19 +106,43 @@ for (const stage of ['pending', 'painting']) {
   });
 }
 
-test('hover during prepaint still opens on the original dwell deadline', async t => {
-  const { main, idle, layout, tick, events } = await launch(t);
+test('hover during prepaint opens after 400 ms without taking focus', async t => {
+  const { main, idle, layout, tick, enter } = await launch(t);
   layout();
   tick(idle);
   assert.ok(document.querySelector('.island-prepaint'));
-  document.elementFromPoint = () => main.querySelector('#trigger');
-  events.pointer({ x: window.innerWidth / 2, y: 14 });
-  t.mock.timers.tick(259);
+  enter();
+  t.mock.timers.tick(399);
   assert.equal(main.dataset.mode, 'idle');
   t.mock.timers.tick(1);
   assert.equal(main.dataset.mode, 'hover');
   assert.equal(document.querySelector('.island-prepaint'), null);
   assert.equal(document.activeElement, document.body);
+});
+
+test('leaving during dwell and re-entering starts a fresh 400 ms wait', async t => {
+  const { main, layout, events, enter } = await launch(t);
+  layout();
+  enter();
+  t.mock.timers.tick(200);
+  events.pointer(null);
+  t.mock.timers.tick(50);
+  enter();
+  t.mock.timers.tick(399);
+  assert.equal(main.dataset.mode, 'idle');
+  t.mock.timers.tick(1);
+  assert.equal(main.dataset.mode, 'hover');
+});
+
+test('clicking during dwell pins immediately and stays pinned past the deadline', async t => {
+  const { main, layout, enter } = await launch(t);
+  layout();
+  enter();
+  t.mock.timers.tick(200);
+  main.querySelector('#trigger').click();
+  assert.equal(main.dataset.mode, 'pinned');
+  t.mock.timers.tick(400);
+  assert.equal(main.dataset.mode, 'pinned');
 });
 
 test('a display change removes the layer before the island moves', async t => {

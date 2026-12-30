@@ -61,6 +61,7 @@ test('a bare URL does not swallow an adjacent emphasized warning', () => {
   for (const [prefix, warning, suffix] of [
     ['See https://example.org/a?bill=123,', 'NEVER pay', ' 128 yuan.'],
     ['见 https://example.invalid/a,', '不要', ' 付款 128 元。'],
+    ['见 https://example.org/a?bill=123:VIP用户', '不要', '付款。'],
     ['See https://example.org/a,', "Don't", ' pay 128 yuan.'],
     ['见 https://example.org/a,', '不要', '去www.example.org/pay?bill=123 付款 128 元。'],
   ]) {
@@ -83,4 +84,31 @@ test('literal operators and URL characters survive display and text selection', 
 test('decimal operands and hyphenated URL segments keep literal stars', () => {
   const text = '总计2*3.5*4元。https://example.org/a?token=abc*abc-def*def';
   assert.equal(render(text).textContent, text);
+});
+
+test('signed and parenthesized operands keep their multiplication signs', () => {
+  const text = '2*3*(4+5)=54，1*2*-3=-6，(1+2)*3*+4=36，x*y*(-z)';
+  assert.equal(render(text).textContent, text);
+});
+
+test('bare URL parameters stay literal while an adjacent warning stays emphasized', () => {
+  for (const url of [
+    'https://example.org/search?pattern=*foo*&lang=zh',
+    'https://example.org/search?pattern=_foo_&lang=zh',
+    'www.example.org/路径?pattern=*foo*&other=_bar_',
+    'https://example.org/search?_pattern=*示例*&lang=zh',
+  ]) {
+    const view = render('见 ' + url + ',**不要**付款。');
+    assert.equal(view.textContent, '见 ' + url + ',不要付款。');
+    assert.equal(view.querySelector('strong')?.textContent, '不要');
+    assert.equal(view.querySelector('a, [href], em'), null);
+  }
+});
+
+test('assignment punctuation outside a URL does not disable emphasis', () => {
+  for (const text of ['x=1;y=', 'https://example.org/?a=1 x=1;y=', '说明？x=1&y=']) {
+    const view = render(text + '**不同意**。');
+    assert.equal(view.textContent, text + '不同意。');
+    assert.equal(view.querySelector('strong')?.textContent, '不同意');
+  }
 });

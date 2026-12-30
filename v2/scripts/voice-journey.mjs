@@ -343,6 +343,8 @@ async function run() {
   for (const [name, warning, caption] of [
     ['phrase', 'See https://example.org/a?bill=123,**NEVER pay** 128 yuan.', 'See 链接请看文字,NEVER pay 128 yuan.'],
     ['link-warning', '见 https://example.invalid/a,**不要** 付款 128 元。', '见 链接请看文字,不要 付款 128 元。'],
+    ['bold-warning', '请参考 **https://example.com/路径,不要** 付款 128 元。', '请参考 链接请看文字,不要 付款 128 元。'],
+    ['masked-path', '见 **https://api.example.org/bot123456:TEST_ONLY_128/getMe,不要**付款。', '见 链接请看文字,不要付款。'],
     ['idn', '见 https://例子.中国/download?token=ABC123，不要付款。', '见 链接请看文字，不要付款。'],
     ['english-warning', "See https://example.org/a,**Don't** pay 128 yuan.", "See 链接请看文字,Don't pay 128 yuan."],
     ['adjacent', '见 https://example.org/a,**不要**去www.example.org/pay?bill=123 付款 128 元。', '见 链接请看文字,不要去链接请看文字 付款 128 元。'],

@@ -273,6 +273,14 @@ export async function verifyReading(out, packaged) {
     assert.equal(await page.evaluate(async () => (await window.home.run({ type: 'read' })).page.items.at(-1).text), markdown);
     assert.ok(await thread.evaluate(el => el.scrollWidth <= el.clientWidth), '窄窗代码和表格不撑宽对话记录');
     await shot(field(), shots[8], []);
+    const literal = '2*3*(4+5)=54 https://example.org/search?pattern=*foo*&lang=zh';
+    await f.send('保留公式和原始网址', literal);
+    await expect(bubble).toHaveText(literal);
+    assert.equal(await bubble.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.toString();
+    }), literal);
     await f.verify();
     return shots;
   } finally {
