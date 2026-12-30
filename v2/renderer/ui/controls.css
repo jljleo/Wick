@@ -17,14 +17,27 @@ button.row:focus-visible { outline-offset: -2px; }
 .link { color: var(--primary); font-size: 13px; font-weight: 550; padding: 4px 8px; gap: 4px; }
 .icon { color: var(--sub); width: 28px; height: 28px; }
 
-.segments { display: flex; flex-wrap: wrap; max-width: 100%; gap: 2px; padding: 4px; border-radius: 12px; background: var(--hover); }
+.segments {
+  position: relative; isolation: isolate; display: flex; flex-wrap: wrap; max-width: 100%;
+  gap: 2px; padding: 4px; border-radius: 12px; background: var(--hover);
+}
+.segment-indicator {
+  position: absolute; top: 0; left: 0; z-index: -1; pointer-events: none;
+  border-radius: 8px; background: light-dark(#fff, #303030); box-shadow: 0 1px 3px #0002;
+}
 .segment {
   cursor: pointer; flex: auto; text-align: center; min-width: 36px; padding: 0 8px;
   line-height: 28px; font-size: 13px; color: var(--sub); border-radius: 8px;
 }
 .segment:hover { color: var(--ink); }
-.segment[aria-checked="true"] {
-  color: var(--primary); background: light-dark(#fff, #303030); font-weight: 600; box-shadow: 0 1px 3px #0002;
+.segment[aria-checked="true"] { color: var(--primary); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .segment { transition: color 150ms; }
+  .segment-indicator[data-slide] {
+    transition-property: transform, width, height;
+    transition-duration: 210ms;
+    transition-timing-function: cubic-bezier(.22, .84, .24, 1);
+  }
 }
 .checkbox {
   flex: none; display: grid; place-items: center; width: 16px; height: 16px; cursor: inherit;

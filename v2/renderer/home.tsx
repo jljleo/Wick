@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useReducer } from 'react';
 import { AlertCircle, ArrowUp, Check, Copy } from 'reicon-react';
 import type { HomeError, HomeMessage } from '../core/home.ts';
 import type { Conversation } from './conversation.ts';
+import { Markdown } from './markdown.tsx';
 import { ErrorDetails, modelReasons } from './model-errors.tsx';
 import { Button, Textarea } from './ui/basic.tsx';
 import { IconButton } from './ui/controls.tsx';
@@ -30,11 +31,13 @@ export function compactState(chat: Conversation) {
   if (chat.readError || chat.state?.blocked) return;
   const playback = chat.state?.speech.playback;
   if (playback?.phase === 'playing' || playback?.phase === 'synthesizing') {
-    if (chat.items.at(-1)?.id !== playback.answerId) return { text: '播报旧回答' };
-    return playback.phase === 'playing' ? { text: '正在播报' } : { text: '• • •', label: '正在合成语音' };
+    if (chat.items.at(-1)?.id !== playback.answerId) return { marker: 'earlier', text: '播报旧回答', short: '旧回答' };
+    return playback.phase === 'playing'
+      ? { marker: 'playing', text: '正在播报', short: '播报' }
+      : { marker: 'synthesizing', text: '正在合成语音', short: '合成' };
   }
   if (chat.stopping) return { marker: 'stopping', text: '正在停止' };
-  if (chat.state?.running) return { marker: 'thinking', text: '正在思考' };
+  if (chat.state?.running) return { marker: 'thinking', text: '正在思考', short: '思考' };
   switch (chat.notice?.marker) {
     case 'interrupted': return { marker: 'interrupted', text: '已中断' };
     case 'stopped': return { marker: 'stopped', text: '已停止' };
@@ -102,7 +105,34 @@ function outcome(message: HomeMessage) {
 }
 
 function syncThreadFade(list: HTMLElement) {
-  list.toggleAttribute('data-fade-top', list.scrollTop > 1);
+  const top = list.scrollTop;
+  list.toggleAttribute('data-fade-top', top > 1);
+  let fragment = '';
+  if (top > 1 && list.scrollHeight - top <= list.clientHeight + 1) {
+    for (let row = list.lastElementChild; row instanceof HTMLElement; row = row.previousElementSibling) {
+      if (row.offsetTop >= top) continue;
+      const remaining = row.offsetTop + row.offsetHeight - top;
+      if (remaining > 12 && remaining < 40) {
+        fragment = Math.ceil(remaining) + 'px';
+      } else if (remaining >= 40) {
+        const bubble = row.querySelector<HTMLElement>('.bubble');
+        if (!bubble) break;
+        if (bubble.offsetTop < top && bubble.offsetTop + bubble.offsetHeight > top + 40) {
+          const viewport = list.getBoundingClientRect().top;
+          const range = document.createRange();
+          range.selectNodeContents(bubble);
+          for (const rect of range.getClientRects()) {
+            const start = rect.top - viewport;
+            if (start < 12 || !rect.width) continue;
+            fragment = Math.floor(start) + 'px';
+            break;
+          }
+        }
+      }
+      break;
+    }
+  }
+  list.style.setProperty('--fragment', fragment);
 }
 
 function followComposerResize(list: HTMLDivElement) {
@@ -132,8 +162,9 @@ function followComposerResize(list: HTMLDivElement) {
   };
 }
 
-const MessageItem = memo(function MessageItem({ message: m, grouped, showStatus, copied, onCopy }: {
+const MessageItem = memo(function MessageItem({ message: m, grouped, showStatus, copied, onCopy, onResend, multiple }: {
   message: HomeMessage; grouped: boolean; showStatus: boolean; copied: boolean; onCopy(id: string): void;
+  onResend?: (id: string) => void; multiple: boolean;
 }) {
   const user = m.role === 'user';
   const CopyIcon = copied ? Check : Copy;
@@ -141,35 +172,42 @@ const MessageItem = memo(function MessageItem({ message: m, grouped, showStatus,
   return <article data-message={m.id} data-role={m.role} data-continues={grouped || undefined}
     aria-label={user ? '你' : 'Wick'}>
     <div className="message-line">
-      <div className="bubble" dir="auto">{m.text}</div>
+      <div className="bubble" dir="auto">{user ? m.text : <Markdown text={m.text} />}</div>
       {user && <div className="message-actions" data-copied={copied || undefined}>
         <IconButton label={copied ? '已复制' : '复制消息'} onClick={() => onCopy(m.id)}>
           <CopyIcon size={16} aria-hidden="true" />
         </IconButton>
       </div>}
     </div>
-    {status && <div className="outcome" data-status={m.status}>{status}</div>}
+    {status && <div className="outcome" data-status={m.status}>
+      {status}
+      {onResend && <Button className="resend" onClick={event => {
+        event.currentTarget.closest<HTMLElement>('#thread')?.focus({ preventScroll: true });
+        onResend(m.id);
+      }}>{multiple ? '仅重新发送最后一条' : '重新发送'}</Button>}
+    </div>}
   </article>;
 });
 
-export function History({ chat, visible }: { chat: Conversation; visible: boolean }) {
+export function History({ chat, visible, modelReady }: { chat: Conversation; visible: boolean; modelReady: boolean }) {
+  const resendableId = visible && modelReady ? chat.resendableId : undefined;
   const playback = chat.state?.speech.playback;
   const id = playback?.phase === 'waiting' ? playback.id : undefined;
   const answerId = playback?.answerId;
-  const text = id && chat.items.find(item => item.role === 'assistant' && item.id === answerId)?.text;
+  const answer = id && chat.items.find(item => item.role === 'assistant' && item.id === answerId);
   useLayoutEffect(() => {
-    if (!visible || !id || !answerId || !text) return;
+    if (!visible || !id || !answer || answer.status !== 'completed') return;
     let frame = requestAnimationFrame(function painted() {
-      const bubble = document.querySelector<HTMLElement>('[data-message="' + answerId + '"] .bubble');
-      if (!bubble || bubble.textContent !== text || bubble.closest('[inert]')) return;
+      const bubble = document.querySelector<HTMLElement>('[data-message="' + answer.id + '"] .bubble');
+      if (!bubble || bubble.closest('[inert]')) return;
       if (!bubble.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
         frame = requestAnimationFrame(painted);
         return;
       }
-      frame = requestAnimationFrame(() => chat.presented(answerId, id));
+      frame = requestAnimationFrame(() => chat.presented(answer.id, id));
     });
     return () => cancelAnimationFrame(frame);
-  }, [chat, visible, id, answerId, text]);
+  }, [chat, visible, id, answer]);
   return <div id="thread" ref={followComposerResize} role="log" aria-label="对话记录" aria-live="polite" tabIndex={0}
     onScroll={e => { if (e.currentTarget.scrollTop < 40) void chat.older(); }}>
     {chat.more && <Button className="earlier" onClick={() => chat.older()}>查看更早的消息</Button>}
@@ -178,6 +216,7 @@ export function History({ chat, visible }: { chat: Conversation; visible: boolea
       const sameRun = m.runId === next?.runId;
       const grouped = sameRun && m.role === next.role;
       return <MessageItem key={m.id} message={m} grouped={grouped} showStatus={!sameRun}
+        onResend={resendableId === m.id ? chat.resend : undefined} multiple={m.runId === chat.items[i - 1]?.runId}
         copied={chat.copied === m.id} onCopy={chat.copy} />;
     })}
     {chat.state?.running && <div className="bubble pending" role="status"

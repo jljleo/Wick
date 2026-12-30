@@ -4,7 +4,7 @@ import { resolve, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect } from 'playwright/test';
 import { control, isolated, driveIsland, focusEditor } from './controlled-electron.mjs';
-import { replayLast, stopCompact } from './voice-fixture.mjs';
+import { replayLast, stopPlayback } from './voice-fixture.mjs';
 import { controlledService } from '../test/model-service.mjs';
 import { openModels } from '../main/models.ts';
 
@@ -15,7 +15,7 @@ const owned = await isolated();
 let app, page, driver, version, editor;
 const errors = [], shots = [];
 const results = {};
-const current = async () => {
+const current = async (entry = 'hover') => {
   app = await owned.launch(packaged);
   page = await app.firstWindow();
   page.on('pageerror', e => errors.push(e.message));
@@ -42,8 +42,65 @@ const current = async () => {
     });
     observer.observe(island, { attributes: true, childList: true, subtree: true });
   });
-  await driver.expand();
+  if (entry === 'idle') return;
+  if (entry === 'click') {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const stopTracking = await page.evaluateHandle(() => {
+      const island = document.querySelector('main');
+      const offsets = [];
+      const record = () => offsets.push(island.scrollTop);
+      island.addEventListener('scroll', record);
+      return () => {
+        island.removeEventListener('scroll', record);
+        return offsets;
+      };
+    });
+    await page.locator('#trigger').click();
+    await expect(driver.island).toHaveAttribute('data-mode', 'pinned');
+    await expect(field()).toBeFocused();
+    await page.keyboard.type('draft');
+    await expect(field()).toHaveValue('draft');
+    await page.waitForFunction(() => !document.querySelector('main').getAnimations().length);
+    const offsets = await stopTracking.evaluate(stop => stop());
+    await stopTracking.dispose();
+    assert.deepEqual(offsets, [], 'the island must not scroll while opening');
+    await expect(field()).toBeFocused();
+    await field().fill('');
+  } else await driver.expand();
 };
+async function checkLayouts(check) {
+  const original = await driver.island.evaluate(el => ({
+    notch: el.dataset.form === 'notch',
+    width: parseFloat(el.style.getPropertyValue('--rest')),
+    height: parseFloat(el.style.getPropertyValue('--safe')),
+  }));
+  const layouts = await app.evaluateHandle(({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const send = contents.send;
+    contents.send = function (channel, ...args) {
+      if (channel !== 'island:layout') return send.call(this, channel, ...args);
+    };
+    return {
+      show(value) { send.call(contents, 'island:layout', value); },
+      restore(value) {
+        contents.send = send;
+        contents.send('island:layout', value);
+      },
+    };
+  });
+  const alternate = original.notch ? { notch: false, width: 88, height: 28 } : { notch: true, width: 185, height: 32 };
+  try {
+    for (const layout of [original, alternate]) {
+      await layouts.evaluate((mock, value) => mock.show(value), layout);
+      const form = layout.notch ? 'notch' : 'pill';
+      await expect(driver.island).toHaveAttribute('data-form', form);
+      await check(layout, form);
+    }
+  } finally {
+    await layouts.evaluate((mock, value) => mock.restore(value), original);
+    await layouts.dispose();
+  }
+}
 const shot = async (name, target = page) => {
   await target.waitForFunction(() => !document.getAnimations().some(a => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity));
   await target.screenshot({ path: join(out, name + '.png'), omitBackground: true, scale: 'css' });
@@ -58,8 +115,9 @@ async function send(text) {
   await expect(field()).toHaveValue('');
 }
 const thread = () => page.locator('#thread');
+const companion = () => page.locator('header .xiaowai');
 const message = text => page.getByText(text, { exact: true });
-const reopen = async () => { await app.close(); await current(); };
+const reopen = async entry => { await app.close(); await current(entry); };
 const dbPath = join(owned.dir, 'home.sqlite');
 const latestRequest = () => app.evaluate(() => globalThis.fixture.contexts.at(-1));
 const finish = async () => {
@@ -93,6 +151,17 @@ try {
   await expect(field()).toBeVisible();
   results.openSizes = await page.evaluate(() => window.openSizes);
   assert.deepEqual(results.openSizes, ['368px'], 'first hover should expand to one height');
+  await driver.away();
+  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
+  await button('展开 Wick').click();
+  await expect(driver.island).toHaveAttribute('data-mode', 'pinned');
+  await expect(field()).toBeFocused();
+  await page.keyboard.type('direct');
+  await expect(field()).toHaveValue('direct');
+  await expect(companion()).toHaveAttribute('data-motion', 'listen');
+  await expect(companion().locator('.echo')).toHaveAttribute('opacity', '1');
+  await shot('00-typing');
+  await field().fill('');
   const settings = await driver.openConversation();
   await expect(voice(settings)).toHaveAttribute('aria-checked', 'true');
   await expect(settings.getByRole('switch')).toHaveCount(2);
@@ -145,11 +214,15 @@ try {
   const thinking = () => thread().getByRole('status', { name: '正在思考' });
   await expect(thinking()).toBeInViewport({ ratio: 1 });
   await expect(page.locator('header')).not.toContainText(/思考|停止/);
+  await expect(companion()).toHaveAttribute('data-motion', 'think');
+  await expect(thread().locator('.xiaowai')).toHaveCount(0);
   await expect(thread().locator('[data-role="assistant"]')).toHaveCount(0);
   await shot('02-thinking');
   await app.evaluate(() => { const f = globalThis.fixture; f.hold = undefined; f.release(); });
   await expect(page.getByText('记住了，你叫小王。', { exact: true })).toBeVisible();
   await expect(thinking()).toHaveCount(0);
+  await expect(companion()).toHaveAttribute('data-motion', 'complete');
+  await expect(companion().locator('.lid').first()).toHaveAttribute('opacity', '1');
   await shot('03-response');
   await verifyAnswerCopy('记住了，你叫小王。');
   const homeCount = () => app.evaluate(({ app }) => app.getAppMetrics().filter(m => m.name === 'Wick Home').length);
@@ -181,13 +254,14 @@ try {
       await replayLast(page);
       await expect.poll(() => page.evaluate(async () =>
         (await window.home.run({ type: 'read' })).state.speech.playback?.phase), { timeout: 8000 }).toBe('playing');
-      await stopCompact(page, driver);
+      await stopPlayback(page, driver);
     }
     assert.equal(await count(), 0);
   }
   results.startupLockRecovered = true;
   await reopen();
   await expect(message('我叫小王')).toBeVisible();
+  assert.equal(await companion().getAttribute('data-motion'), 'wake', 'history must not replay completion');
   const prefs = await page.evaluate(async () => (await window.home.run({ type: 'read' })).state.preferences);
   assert.deepEqual(prefs, { voice: false, captions: false });
   assert.equal(await count(), 0);
@@ -245,6 +319,7 @@ try {
   await send('请停止当前回答');
   await expect(message('已停止').last()).toBeVisible();
   await expect(message('请停止当前回答')).toHaveCount(0);
+  await expect(companion()).toHaveAttribute('data-motion', 'stop');
   await shot('07-stop');
   const notifications = () => app.evaluate(() => globalThis.notifications.map(({ id, title, body, silent }) =>
     ({ id, title, body, silent })));
@@ -257,10 +332,38 @@ try {
   await send('网络失败暗号');
   await expect.poll(() => app.evaluate(() => !!globalThis.fixture.release)).toBe(true);
   await driver.away();
+  await page.evaluate(() => {
+    const drawer = document.querySelector('section');
+    const watch = new MutationObserver(() => {
+      if (!drawer.inert) return;
+      window.drawerVisibleOnClose = drawer.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      watch.disconnect();
+    });
+    watch.observe(drawer, { attributes: true, attributeFilter: ['inert'] });
+  });
   await page.keyboard.press('Escape');
   await expect(driver.island).toHaveAttribute('data-mode', 'idle');
+  assert.equal(await page.evaluate(() => window.drawerVisibleOnClose), false, '收起后不应残留标题和按钮');
   const trigger = page.locator('#trigger');
-  await expect(trigger).toHaveText('正在思考');
+  const thinkingStatus = trigger.getByRole('status', { name: '正在思考' });
+  await expect(thinkingStatus).toHaveText('思考');
+  await expect(thinkingStatus.locator('.xiaowai')).toHaveAttribute('data-motion', 'think');
+  await expect(companion()).toHaveCount(0);
+  await checkLayouts(async (layout, form) => {
+    await shot('07-thinking-' + form);
+    const bounds = await driver.island.boundingBox();
+    const mark = await thinkingStatus.locator('svg').boundingBox();
+    const text = await thinkingStatus.locator('span').boundingBox();
+    assert.ok(mark.x >= bounds.x && text.x + text.width <= bounds.x + bounds.width);
+    assert.ok(mark.y >= bounds.y && mark.y + mark.height <= bounds.y + bounds.height);
+    assert.ok(mark.x + mark.width < text.x && bounds.height === layout.height);
+    if (layout.notch) {
+      const center = bounds.x + bounds.width / 2;
+      assert.ok(mark.x + mark.width <= center - layout.width / 2);
+      assert.ok(text.x >= center + layout.width / 2);
+      assert.ok(bounds.width <= layout.width + 76);
+    }
+  });
   editor = await focusEditor(owned.dir);
   await expect.poll(editor.cursor).toEqual([true, 2]);
   await app.evaluate(() => { const f = globalThis.fixture; f.hold = undefined; f.release(); });
@@ -272,19 +375,7 @@ try {
   const alert = { id: 'wick-v2-failure:' + firstFailure.runId, title: 'Wick', body: '回答失败，点按查看详情。', silent: true };
   assert.deepEqual(await notifications(), [alert]);
   const started = Date.now();
-  const original = await driver.island.evaluate(el => ({
-    notch: el.dataset.form === 'notch',
-    width: parseFloat(el.style.getPropertyValue('--rest')),
-    height: parseFloat(el.style.getPropertyValue('--safe')),
-  }));
-  const setLayout = layout => app.evaluate(({ BrowserWindow }, value) => {
-    BrowserWindow.getAllWindows()[0].webContents.send('island:layout', value);
-  }, layout);
-  const alternate = original.notch ? { notch: false, width: 88, height: 28 } : { notch: true, width: 185, height: 32 };
-  for (const layout of [original, alternate]) {
-    const form = layout.notch ? 'notch' : 'pill';
-    await setLayout(layout);
-    await expect(driver.island).toHaveAttribute('data-form', form);
+  await checkLayouts(async (layout, form) => {
     await shot('08-error-' + form);
     const bounds = await driver.island.boundingBox();
     assert.equal(bounds.width, layout.width);
@@ -310,8 +401,7 @@ try {
     assert.deepEqual(sides, [false, false]);
     results[form] = bounds;
     results[form + 'Notice'] = mark;
-  }
-  await setLayout(original);
+  });
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('home:changed'));
   await page.waitForFunction(() => document.querySelector('#trigger')?.textContent === '' &&
     !document.querySelector('[data-marker="failed"]'), undefined, { timeout: 4600 });
@@ -341,7 +431,8 @@ try {
   await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
   await send('继续');
   await finish();
-  assert.doesNotMatch(await latestRequest(), /明确停止暗号|先别停|网络失败暗号|磁盘忙时/);
+  assert.match(await latestRequest(), /明确停止暗号.*先别停.*本轮执行已停止.*网络失败暗号.*本轮执行失败/s);
+  assert.doesNotMatch(await latestRequest(), /请停止当前回答|磁盘忙时/);
   assert.equal(await count(), 6);
   await app.evaluate(() => { globalThis.fixture.fault.inference = 400; });
   await send('展开时失败');
@@ -359,6 +450,7 @@ try {
   await send('退出前的补充');
   await reopen();
   await expect(page.locator('.outcome[data-status="stopped"]')).toHaveCount(2);
+  assert.equal(await companion().getAttribute('data-motion'), 'wake', 'history must not replay stopping');
   await reopen();
   assert.equal(await count(), 0);
   await expect(page.locator('.outcome[data-status="stopped"]')).toHaveCount(2);
@@ -367,12 +459,39 @@ try {
   assert.deepEqual(await notifications(), []);
   await send('继续上次的选择');
   await finish();
-  assert.doesNotMatch(await latestRequest(), /退出前|网络失败暗号|展开时失败|明确停止暗号/);
+  assert.match(await latestRequest(), /明确停止暗号.*网络失败暗号.*展开时失败.*退出前正在发送.*退出前的补充.*本轮执行已停止/s);
   for (let i = 0; i < 17; i++) { await send('分页测试 ' + (i + 1)); await finish(); }
-  await reopen();
+  await reopen('idle');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(thread().locator('article')).toHaveCount(40);
+  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
+  await expect(page.locator('#trigger')).toBeVisible();
+  const measureHover = await driver.island.evaluateHandle(island => {
+    const changes = [];
+    const observer = new ResizeObserver(() => {
+      if (island.dataset.mode === 'hover') changes.push(performance.now());
+    });
+    observer.observe(island);
+    return () => {
+      observer.disconnect();
+      return changes.slice(1).map((time, i) => Math.round(time - changes[i]));
+    };
+  });
+  await driver.expand();
+  const gaps = await measureHover.evaluate(finish => finish());
+  await measureHover.dispose();
+  assert.ok(gaps.length > 0, 'first hover must animate with history restored');
+  await expect(driver.island).toHaveAttribute('data-mode', 'hover');
+  await expect(message('分页测试 17')).toBeInViewport();
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()), false);
+  assert.equal(await count(), 0);
+  results.firstHoverMaxGapMs = Math.max(...gaps);
+  await reopen('click');
   await expect(page.locator('article')).toHaveCount(40);
   await expect(message('我叫小王')).toHaveCount(0);
   await expect(message('分页测试 17')).toBeInViewport();
+  await shot('09-first-click');
+  results.firstClickRestored = true;
   await app.evaluate(() => { globalThis.fixture.hold = 'inference'; globalThis.fixture.text = '阅读时到达的长答复。'.repeat(20); });
   await send('等待新回答');
   await expect.poll(count).toBe(1);

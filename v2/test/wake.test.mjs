@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 
 export const app = new EventEmitter();
+const root = resolve(import.meta.dirname, '..');
+app.dock = { setIcon(icon) { this.icon = icon; } };
 export const Menu = {
   buildFromTemplate(items) { return { items }; },
   setApplicationMenu(menu) { this.menu = menu; },
 };
 export const nativeImage = {
-  createFromBitmap(data, { width, height }) {
-    assert.ok(data.some(Boolean));
-    assert.equal(data.length, width * height * 4);
-    return { setTemplateImage(value) { this.template = value; } };
+  createFromPath(path) {
+    return { path, isEmpty: () => !readFileSync(path).length, setTemplateImage(value) { this.template = value; } };
   },
 };
 let tray;
@@ -20,6 +22,7 @@ export class Tray extends EventEmitter {
   constructor(icon) {
     super();
     assert.ok(icon.template);
+    this.icon = icon;
     tray = this;
   }
   setToolTip(label) { this.label = label; }
@@ -56,3 +59,28 @@ test('菜单栏、Dock、再次启动共用一个打开动作，关闭窗口后�
   app.emit('second-instance');
   assert.equal(calls, 3);
 });
+
+for (const packaged of [false, true]) {
+  test(`${packaged ? '独立包' : '开发模式'}使用小歪模板图，只有开发模式覆盖 Dock`, async () => {
+    const { installWake } = await import('../main/wake.ts');
+    app.isPackaged = packaged;
+    tray = undefined;
+    app.dock.icon = undefined;
+    const dispose = installWake(() => {});
+    try {
+      assert.equal(tray.icon.path, join(root, 'icons/WickTemplate.png'));
+      for (const [suffix, size] of [['', 18], ['@2x', 36]]) {
+        const png = readFileSync(join(root, `icons/WickTemplate${suffix}.png`));
+        assert.equal(png.readUInt32BE(16), size);
+        assert.equal(png.readUInt32BE(20), size);
+      }
+      if (packaged) assert.equal(app.dock.icon, undefined);
+      else {
+        const icns = readFileSync(join(root, 'icons/Pearl.icns'));
+        assert.ok(icns.includes(readFileSync(app.dock.icon)));
+      }
+    } finally {
+      dispose();
+    }
+  });
+}

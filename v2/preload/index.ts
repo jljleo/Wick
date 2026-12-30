@@ -17,7 +17,7 @@ const bridge: IslandBridge = {
   async openModelSettings(...args) {
     return !args.length && (await ipcRenderer.invoke('island:models')) === true;
   },
-  subscribe(layout, pointer, guide, model) {
+  subscribe({ layout, pointer, guide, model, dismiss, escapeUnavailable }) {
     ipcRenderer.on('island:guide', (_, state) => {
       if (state === 'visible' || state === 'paused' || state === 'closed') guide(state);
     });
@@ -27,6 +27,10 @@ const bridge: IslandBridge = {
       const result = modelStatus.safeParse(args[0]);
       if (args.length === 1 && result.success) model(result.data);
     });
+    ipcRenderer.on('island:escape-unavailable', (_, ...args) => {
+      if (args.length === 1 && typeof args[0] === 'boolean') escapeUnavailable(args[0]);
+    });
+    ipcRenderer.on('island:dismiss', (_, ...args) => { if (!args.length) dismiss(); });
   },
   release() { ipcRenderer.send('island:release'); },
   hit(value) { ipcRenderer.send('island:hit', value); },

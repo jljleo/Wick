@@ -164,7 +164,7 @@ async function permissions({ app, driver, island, theme, results, output }) {
     automaticReplay: 0, singleSetupEntry: true, loadFailureRetry: true, singleton: true, startupWindows: 1 };
 }
 
-async function restart({ app, driver, island, theme, results, output, stage }) {
+async function restart({ app, driver, island, theme, results, output, stage }, run) {
   await driver.expand();
   await expect(island.locator('#models')).toHaveText('设置');
   await expect(island.locator('#setup-model')).toHaveCount(0);
@@ -173,7 +173,12 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
   await expect(draft).toHaveValue('');
   await draft.click();
   await draft.fill('草稿保留在这里');
+  assert.equal(app.windows().length, 1);
+  assert.equal(await app.evaluate(() => globalThis.fixture.calls.length), 0);
+  const start = performance.now();
   const page = await driver.open();
+  run.firstSettingsMs = Math.round(performance.now() - start);
+  assert.equal(await app.evaluate(() => globalThis.fixture.calls.length), 0);
   await expect(driver.island).toHaveAttribute('data-mode', 'idle');
   await driver.expand();
   await expect(draft).toHaveValue('草稿保留在这里');
@@ -215,6 +220,7 @@ async function restart({ app, driver, island, theme, results, output, stage }) {
     await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
     await expect(provider.getByRole('img', { name: '已连接', exact: true })).toHaveCount(0);
     await expect(provider).not.toContainText('已连接');
+    await expect(provider).not.toContainText('测试未通过');
     await expect(provider).toContainText('凭据已失效');
     await expect(page.getByRole('alert')).toContainText('凭据已失效');
     if (stage === 1 && await provider.getByText(/账号登录/).count()) {
@@ -336,7 +342,7 @@ async function lifecycle({ theme, output, packaged, results }) {
             await radio('高').click();
           }
         } else {
-          panel = await restart(context);
+          panel = await restart(context, run);
           if (stage === 1 && theme === 'dark') delay = 'connections/openai.json';
           if (stage === 2 && theme === 'light') {
             delay = 'selection.json';

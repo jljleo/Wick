@@ -71,4 +71,4 @@ jobs:
       - name: Smoke the packaged app
         run: npm run package:smoke
       - name: Check Wick V2 island and settings in Electron
-        run: npm run --silent smoke:v2
+        run: npm run --silent build:v2 && node v2/smoke.mjs

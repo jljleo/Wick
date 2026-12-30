@@ -52,11 +52,11 @@ try {
       electronVersion: JSON.parse(await readFile('node_modules/electron/package.json', 'utf8')).version,
       forceCodeSigning: true,
       npmRebuild: false,
-      files: ['dist/main/**', 'dist/renderer/**', 'dist/preload/**'],
+      files: ['dist/main/**', 'dist/renderer/**', 'dist/preload/**', 'dist/icons/WickTemplate*.png'],
       extraResources: [{ from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds'] }, ...voiceResources],
       afterPack: verifyBundle,
       mac: {
-        icon: resolve('build/icon.png'),
+        icon: resolve('v2/icons/Pearl.icns'),
         entitlements: resolve('build/entitlements.mac.plist'),
         entitlementsInherit: resolve('build/entitlements.mac.inherit.plist'),
         identity,

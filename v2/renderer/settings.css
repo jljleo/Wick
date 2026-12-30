@@ -140,10 +140,16 @@ body:has(.dialog) main::-webkit-scrollbar-thumb { background: transparent; }
 .connection-actions { padding-top: 14px; border-top: 1px solid var(--line); }
 .connection-actions button { min-height: 36px; }
 .connection-actions .danger { margin-left: -4px; padding-inline: 6px; }
-.model-choices { max-height: clamp(120px, 94dvh - 224px, 360px); overflow-y: auto;
-  border-top: 1px solid var(--line); padding: 6px 0; }
-.model-choices label { display: flex; gap: 8px; align-items: center; min-height: 40px;
-  padding: 6px 18px 6px 8px; border-radius: 8px; cursor: pointer; }
+.model-choices {
+  --row-height: 40px;
+  box-sizing: content-box;
+  max-height: round(down, clamp(120px, 94dvh - 224px, 360px), var(--row-height));
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+}
+.model-choices label { display: flex; gap: 8px; align-items: center; min-height: var(--row-height);
+  scroll-snap-align: start; padding: 6px 18px 6px 8px; border-radius: 8px; cursor: pointer; }
 .model-choices label:has([aria-disabled="true"]) { cursor: default; }
 .model-choices label:hover:not(:has([aria-disabled="true"])) { background: var(--hover); }
 .model-choices label > span:not(.checkbox) { flex: 1; overflow-wrap: anywhere; }

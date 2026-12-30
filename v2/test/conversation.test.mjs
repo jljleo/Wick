@@ -207,6 +207,99 @@ function failedPage(end) {
   return view;
 }
 
+test('an explicit resend submits only the last failed text once and leaves the draft and history intact', async () => {
+  const view = failedPage(9);
+  const last = view.page.items.at(-1);
+  last.text = '  最后的补充\n保持原文  ';
+  const gate = Promise.withResolvers();
+  const calls = [];
+  const { chat } = await fixture(async cmd => {
+    if (cmd.type === 'read') return view;
+    calls.push(cmd);
+    return gate.promise;
+  });
+  await chat.refresh();
+  assert.equal(chat.resendableId, last.id);
+  chat.edit('未发送的草稿');
+  await chat.resend(messages[7].id);
+  assert.deepEqual(calls, []);
+  const first = chat.resend(last.id);
+  chat.edit('继续编辑');
+  await chat.resend(last.id);
+  assert.equal(chat.resendableId, undefined);
+  gate.resolve({ kind: 'saved', id: randomUUID() });
+  await first;
+  await chat.refresh();
+  await chat.resend(last.id);
+  assert.equal(chat.resendableId, undefined);
+  assert.equal(chat.draft, '继续编辑');
+  assert.deepEqual(chat.items, view.page.items);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].operationId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(calls[0], { type: 'send', operationId: calls[0].operationId, text: last.text });
+});
+
+test('resend rejects stale rows, stopped or interrupted turns, and unavailable or busy history', async () => {
+  let view = failedPage(9);
+  const last = view.page.items.at(-1);
+  const calls = [];
+  const { chat } = await fixture(async cmd => {
+    if (cmd.type === 'read') return view;
+    calls.push(cmd);
+    return { kind: 'saved', id: randomUUID() };
+  }, () => true);
+  const unavailable = async () => {
+    assert.equal(chat.resendableId, undefined);
+    await chat.resend(last.id);
+    assert.deepEqual(calls, []);
+  };
+  await unavailable();
+  for (const update of [{ status: 'stopped' }, { status: 'interrupted' }, { status: 'completed' },
+    { status: 'running' }, { role: 'assistant' }]) {
+    view.page.items[8] = { ...last, ...update };
+    await chat.refresh();
+    await unavailable();
+  }
+  view.page.items[8] = last;
+  for (const update of [{ running: randomUUID() }, { recovering: true }, { blocked: 'storage' }]) {
+    view.state = { ...state, ...update };
+    await chat.refresh();
+    await unavailable();
+  }
+  view.state = state;
+  await chat.refresh();
+  view = { kind: 'error', error: 'history' };
+  await chat.refresh();
+  await unavailable();
+  chat.lock();
+  await unavailable();
+});
+
+test('a refused resend can be tried explicitly again, while a saved draft retires the failed action', async () => {
+  const view = failedPage(9);
+  const { id } = view.page.items.at(-1);
+  const calls = [];
+  const { chat } = await fixture(async cmd => {
+    if (cmd.type === 'read') return view;
+    calls.push(cmd);
+    return calls.length <= 2 ? { kind: 'error', error: 'storage' } : { kind: 'saved', id: randomUUID() };
+  }, () => true);
+  await chat.refresh();
+  chat.edit('未发送的草稿');
+  await chat.resend(id);
+  assert.equal(chat.error, 'storage');
+  assert.equal(chat.draft, '未发送的草稿');
+  assert.equal(chat.resendableId, id);
+  await chat.resend(id);
+  assert.notEqual(calls[0].operationId, calls[1].operationId);
+  const pending = chat.send();
+  await chat.resend(id);
+  await pending;
+  await chat.resend(id);
+  assert.equal(calls.length, 3);
+  assert.equal(chat.draft, '');
+});
+
 test('reveal follows the selected run to its last failed outcome once, including older pages', async () => {
   const reads = [];
   const { chat } = await fixture(async ({ before }) => {

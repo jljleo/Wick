@@ -59,6 +59,95 @@ async function screen(t, ready = false, extra = []) {
     unreadable: () => act(() => notify({ kind: 'unreadable', sequence: ++sequence })) };
 }
 
+test('settings keeps one decorative Xiaowai next to Wick when switching pages', async t => {
+  const { ui, click } = await screen(t, true);
+  const brand = ui.getByText('Wick');
+  const mark = brand.querySelector('svg[data-motion="brand"]');
+  assert.equal(mark?.getAttribute('aria-hidden'), 'true');
+  click('对话');
+  assert.equal(brand.querySelector('svg'), mark);
+});
+
+test('Xiaowai responds to current turns without celebrating restored history or replaying on refresh', async t => {
+  t.after(cleanup);
+  const { IslandCompanion } = await import('../renderer/IslandCompanion.tsx');
+  const answer = { role: 'assistant', status: 'completed', runId: 'old', seq: 2 };
+  const chat = { items: [answer], state: { running: null, speech: {} } };
+  const view = () => createElement(IslandCompanion, { chat });
+  const ui = render(view());
+  const motion = () => ui.container.querySelector('svg').dataset.motion;
+  assert.equal(motion(), 'wake');
+  chat.state.running = 'new';
+  ui.rerender(view());
+  assert.equal(motion(), 'think');
+  chat.state.running = null;
+  chat.items.push({ ...answer, runId: 'new', seq: 4 });
+  ui.rerender(view());
+  assert.equal(motion(), 'complete');
+  ui.rerender(view());
+  assert.equal(motion(), 'complete');
+  chat.items.push({ role: 'user', status: 'stopped', runId: 'stop', seq: 5 });
+  ui.rerender(view());
+  assert.equal(motion(), 'stop');
+  chat.items.push({ role: 'user', status: 'failed', runId: 'error', seq: 6 });
+  ui.rerender(view());
+  assert.equal(motion(), 'wake');
+  chat.state.running = 'next';
+  chat.state.speech.playback = { answerId: 'old', phase: 'playing' };
+  ui.rerender(view());
+  assert.equal(motion(), 'think');
+  chat.items.push({ role: 'user', status: 'running', runId: 'next', seq: 7 });
+  ui.rerender(view());
+  chat.state.running = null;
+  chat.state.recovering = true;
+  chat.items[chat.items.length - 1] = { ...chat.items.at(-1), status: 'stopped' };
+  ui.rerender(view());
+  assert.equal(motion(), 'stop');
+  chat.state.recovering = false;
+  ui.rerender(view());
+  assert.equal(motion(), 'stop');
+  ui.unmount();
+  const restored = render(view());
+  assert.equal(restored.container.querySelector('svg').dataset.motion, 'wake');
+});
+
+test('Xiaowai rests only while idle, wakes on input and cancels pending gestures when a run starts', async t => {
+  const { IslandCompanion } = await import('../renderer/IslandCompanion.tsx');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(cleanup);
+  const chat = { items: [], state: { running: null, speech: {} } };
+  const view = () => createElement(IslandCompanion, { chat });
+  const ui = render(view());
+  const motion = () => ui.container.querySelector('svg').dataset.motion;
+  const tick = ms => act(() => t.mock.timers.tick(ms));
+  const draft = document.createElement('textarea');
+  ui.container.append(draft);
+  tick(45_000);
+  assert.equal(motion(), 'sleep');
+  fireEvent.keyDown(draft, { key: 'Tab' });
+  assert.equal(motion(), 'wake');
+  tick(40_000);
+  fireEvent.keyDown(draft, { key: 'ArrowDown' });
+  tick(10_000);
+  assert.equal(motion(), 'wake');
+  tick(35_000);
+  assert.equal(motion(), 'sleep');
+  fireEvent.input(draft, { target: { value: '在吗' } });
+  assert.equal(motion(), 'listen');
+  tick(1800);
+  assert.equal(motion(), 'wake');
+  fireEvent.input(draft, { target: { value: '你好' } });
+  chat.state.running = 'current';
+  ui.rerender(view());
+  tick(60_000);
+  assert.equal(motion(), 'think');
+  chat.state.running = null;
+  chat.state.speech.playback = { phase: 'playing' };
+  ui.rerender(view());
+  tick(60_000);
+  assert.equal(motion(), 'wake');
+});
+
 test('a temporary provider error offers retry without diagnosing a local network failure', async t => {
   const { ui, update } = await screen(t, true);
   update({ test: 'offline' });
@@ -191,22 +280,27 @@ test('model test explains a missing session and discloses its technical reason o
   assert.deepEqual(calls, [{ type: 'read' }]);
 });
 
-test('only the tested model can show success, while providers show credential state and any test warning', async t => {
+test('only the current provider shows a failed text test instead of connected until recovery', async t => {
   const { ui, update } = await screen(t, true, [second]);
-  const row = within(ui.getByRole('button', { name: /当前默认/ }));
+  const current = ui.getByRole('button', { name: /当前默认/ });
+  const row = within(current);
   const other = within(ui.getByRole('button', { name: /DeepSeek/ }));
   for (const test of ['model', 'missing-session', 'bad-request', 'quota', 'rate-limit', 'service-error', 'model-not-found']) {
     update({ test });
     assert.equal(row.queryAllByRole('img', { name: '已连接' }).length, 0, test);
-    assert.ok(row.getByText('已连接'));
-    assert.ok(row.getByRole('img', { name: '文字测试未通过' }));
+    assert.doesNotMatch(current.textContent, /已连接|已断开|凭据已失效/);
+    assert.ok(row.getByText('测试未通过'));
+    assert.equal(ui.getByRole('button', { name: /当前默认\s*测试未通过$/ }), current);
     assert.ok(other.getByText('已连接'));
     assert.ok(!other.queryByRole('img', { name: '已连接' }));
-    assert.ok(!other.queryByRole('img', { name: '文字测试未通过' }));
+    assert.ok(!other.queryByText(/测试未通过/));
   }
-  update({ test: 'passed' });
+  update({ providers: [{ ...connected, issue: 'reconnect' }, second], status: 'reconnect' });
+  assert.ok(row.getByText('凭据已失效'));
+  assert.doesNotMatch(current.textContent, /已连接|测试未通过/);
+  update({ test: 'passed', providers: [connected, second], status: 'ready' });
   assert.ok(row.getByText('已连接'));
-  assert.ok(!row.queryByRole('img', { name: '文字测试未通过' }));
+  assert.ok(!row.queryByText(/测试未通过/));
   assert.ok(!row.queryByRole('img', { name: '已连接' }));
   assert.ok(ui.getByRole('img', { name: '文字测试通过' }));
   assert.equal(ui.queryByRole('alert'), null);
@@ -236,10 +330,33 @@ test('model test explains provider responses without guessing a status or cause'
   }
 });
 
+test('bottom-aligned history hides a clipped last line without hiding the next message or moving the reader', t => {
+  t.after(cleanup);
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  t.after(() => { delete globalThis.ResizeObserver; });
+  const items = ['多行历史', '最新回答'].map((text, i) => ({
+    id: String(i), runId: 'r', role: i ? 'assistant' : 'user', status: 'completed', text,
+  }));
+  const ui = render(createElement(History, { chat: { items }, visible: true }));
+  const log = ui.getByRole('log');
+  Object.defineProperties(log, { scrollHeight: { value: 300 }, clientHeight: { value: 200 } });
+  const [old, latest] = ui.getAllByRole('article');
+  Object.defineProperties(old, { offsetTop: { value: 14 }, offsetHeight: { value: 114 } });
+  Object.defineProperties(latest, { offsetTop: { value: 140 }, offsetHeight: { value: 156 } });
+  log.scrollTop = 100;
+  fireEvent.scroll(log);
+  assert.equal(log.style.getPropertyValue('--fragment'), '28px');
+  assert.equal(log.scrollTop, 100);
+  log.scrollTop = 93;
+  fireEvent.scroll(log);
+  assert.equal(log.style.getPropertyValue('--fragment'), '');
+  assert.equal(log.scrollTop, 93);
+});
+
 test('history offers the same missing session details while compact status has no controls', t => {
   t.after(cleanup);
   const item = { id: 'm1', runId: 'r1', status: 'failed', role: 'user', text: '你好', error: 'missing-session' };
-  const chat = { items: [item], notice: { marker: 'failed', runId: item.runId } };
+  const chat = { items: [item], notice: { marker: 'failed', runId: item.runId }, older() {} };
   let observed;
   globalThis.ResizeObserver = class {
     observe(list) { observed = list; }

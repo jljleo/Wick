@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { estimate, limits } from '../core/budget.ts';
 import { homeError, submit, type HomeError, type Preference, type Submission } from '../core/home.ts';
 import type {
   HomeEvents, HomePort, ModelRequest, Prepared, CallModel, Publication,
@@ -105,11 +106,10 @@ export function createHome(store: HomeStore, ports: Ports) {
     ports.published(id, answer.text);
   }
 
-  function dispatch(ready: Prepared) {
+  function dispatch() {
     if (!port || !run || closing || blocked || run.started) return;
     if (!run.model.valid()) return finish('failed', 'reconnect');
     try {
-      store.begin(run.id, ready.before);
       run.started = true;
       port.send({ type: 'start', runId: run.id, input: run.inputs[0]!, spec: run.model.spec });
       for (const input of run.inputs.slice(1)) port.send({ type: 'add', runId: run.id, input });
@@ -130,8 +130,10 @@ export function createHome(store: HomeStore, ports: Ports) {
     try {
       const result = await worker.prepare(state);
       if (worker !== port) throw new Error('interrupted');
-      if (!isDeepStrictEqual(state.pending.map(p => p.runId), result.restored.map(r => r.runId))) throw new Error('recovery');
+      if (state.pending?.runId !== result.restored?.runId ||
+          state.pending?.inputs.length !== result.restored?.inputs.length) throw new Error('recovery');
       store.restored(result);
+      if (store.hasPending()) return restore(canReplace);
       return result;
     } catch (error) {
       if (canReplace && !port) return restore(false);
@@ -147,7 +149,7 @@ export function createHome(store: HomeStore, ports: Ports) {
     }).then(result => {
       preparing = undefined;
       if (!run) ports.changed();
-      else if (result) dispatch(result);
+      else if (result) dispatch();
     });
   }
 
@@ -176,6 +178,11 @@ export function createHome(store: HomeStore, ports: Ports) {
     if (previous) return previous;
     const id = run?.id ?? randomUUID();
     const model = run?.model ?? bind(id);
+    const turn = [...run?.inputs ?? [], input].map(m => ({ role: 'user' as const, text: m.text }));
+    if (estimate(turn, 'answer', model.spec) > limits(model.spec).capacity) {
+      if (!run) model.cancel();
+      throw new Error('context');
+    }
     let saved;
     try { saved = store.accept(input, id, model); }
     catch {

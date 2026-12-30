@@ -21,6 +21,32 @@ export function capture({ page, output, theme, results }) {
   };
 }
 
+async function selectLevel(page, option, motion) {
+  await page.emulateMedia({ reducedMotion: motion });
+  const group = page.getByRole('radiogroup', { name: '推理强度' });
+  const motionProbe = await group.evaluateHandle(el => {
+    let moved = false;
+    let frame;
+    function sample() {
+      moved ||= el.getAnimations({ subtree: true }).some(animation =>
+        animation.effect.getKeyframes().some(key => 'transform' in key || 'translate' in key || 'left' in key));
+      frame = requestAnimationFrame(sample);
+    }
+    sample();
+    return () => { cancelAnimationFrame(frame); return moved; };
+  });
+  await option.click();
+  await expect(option).toBeChecked();
+  await group.evaluate(async el => {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    await Promise.allSettled(el.getAnimations({ subtree: true }).map(a => a.finished));
+  });
+  assert.equal(await motionProbe.evaluate(stop => stop()), motion === 'no-preference',
+    'selection should slide only when motion is enabled');
+  await motionProbe.dispose();
+  await page.emulateMedia({ reducedMotion: null });
+}
+
 export async function verifySettings({ app, page, island, driver, theme, results, output, denied }) {
   page.setDefaultTimeout(4500);
   const button = name => page.getByRole('button', { name, exact: typeof name === 'string' });
@@ -32,6 +58,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
     await button(theme === 'dark' ? '深色外观' : '浅色外观').click();
   }
   await expect(page.locator('.settings')).toHaveAttribute('data-theme', theme);
+  await expect(page.locator('.brand .xiaowai[data-motion="brand"]')).toBeVisible();
   await expect(page.locator('.group').first()).toHaveCSS('background-color', theme === 'dark' ? 'rgb(41, 41, 41)' : 'rgb(244, 244, 244)');
   const win = await app.browserWindow(page);
   const prefs = await win.evaluate(w => {
@@ -255,8 +282,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(button('重新测试')).toBeFocused();
   assert.deepEqual(await button('重新测试').boundingBox(), testBox);
   await shot('11-text-passed');
-  await radio('高').click();
-  await expect(radio('高')).toBeChecked();
+  await selectLevel(page, radio('高'), 'no-preference');
   await expect(passed).toHaveCount(0);
   const desktopSize = await win.evaluate(w => w.getSize());
   await win.evaluate(w => w.setSize(420, 504));
@@ -265,6 +291,8 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await app.evaluate(() => { globalThis.fixture.fault.inference = 429; });
   await button('测试连接').click();
   await expect(page.getByRole('alert')).toContainText('请求受限');
+  await expect(detail('openai').getByText('测试未通过')).toBeVisible();
+  await expect(detail('openai')).not.toContainText('已连接');
   await shot('12-narrow-limited');
   assert.deepEqual(await button('重新测试').boundingBox(), narrowTest);
   await win.evaluate((w, [width, height]) => w.setSize(width, height), desktopSize);
@@ -272,9 +300,10 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await shot('12-limited');
   await app.evaluate(() => { delete globalThis.fixture.fault.inference; });
   await probe('重新测试', 'high');
+  await expect(detail('openai').getByText('已连接')).toBeVisible();
+  await expect(detail('openai')).not.toContainText('测试未通过');
   await shot('13-retry-high');
-  await radio('关闭').click();
-  await expect(radio('关闭')).toBeChecked();
+  await selectLevel(page, radio('关闭'), 'reduce');
   await probe('测试连接', 'none');
   await shot('14-off');
   await button(/切换模型/).click();
@@ -469,8 +498,33 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(420);
   assert.ok(await choices.evaluate(list => list.scrollHeight > list.clientHeight &&
     getComputedStyle(list, '::-webkit-scrollbar-thumb').backgroundColor !== 'rgba(0, 0, 0, 0)'));
+  async function checkCompleteRows() {
+    const clipped = await choices.evaluate(list => {
+      const top = list.getBoundingClientRect().top + list.clientTop;
+      const bottom = top + list.clientHeight;
+      return [...list.querySelectorAll('label')].filter(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > top && rect.top < bottom && (rect.top < top || rect.bottom > bottom);
+      }).map(row => row.textContent);
+    });
+    assert.deepEqual(clipped, [], 'Narrow model list must not cut off a row at either edge');
+    await expect(button('保存')).toBeInViewport({ ratio: 1 });
+    await expect(button('断开连接')).toBeInViewport({ ratio: 1 });
+  }
+  await expect(choices.getByRole('checkbox').first()).toBeInViewport({ ratio: 1 });
+  await checkCompleteRows();
+  const editable = choices.getByRole('checkbox', { disabled: false });
+  await expect(editable).toHaveCount(6);
+  await refresh.focus();
+  for (const checkbox of await editable.all()) {
+    await page.keyboard.press('Tab');
+    await expect(checkbox).toBeFocused();
+    await expect(checkbox).toBeInViewport({ ratio: 1 });
+  }
   await choices.evaluate(list => { list.scrollTop = list.scrollHeight; });
   await expect(choices.getByRole('checkbox').last()).toBeInViewport({ ratio: 1 });
+  await checkCompleteRows();
+  await shot('21d-seven-narrow-end');
   await expect(bulk).toBeInViewport({ ratio: 1 });
   await bulk.click();
   await expect(bulk).toHaveAccessibleName('全部启用');
@@ -482,6 +536,8 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(dialog).toContainText('已选 7 / 7');
   await expect(button('保存')).toBeDisabled();
   await expect(bulk).toHaveAccessibleName('全部停用');
+  await expect(choices.getByRole('checkbox').first()).toBeInViewport({ ratio: 1 });
+  await checkCompleteRows();
   await shot('21d-seven-narrow');
   await win.evaluate((w, [width, height]) => w.setSize(width, height), original);
   await expect.poll(() => page.evaluate(() => innerWidth)).toBe(original[0]);

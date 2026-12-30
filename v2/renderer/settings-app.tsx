@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Xiaowai } from './Xiaowai.tsx';
 import { AlertTriangle, ChatRound, Check, CheckCircle, ChevronDown, ChevronRight, Cpu, Loader, Moon, Plus, Power, Refresh, Sun } from 'reicon-react';
 import type { AuthMethod, Failure, Level, ModelCommand, ModelSnapshot, ProviderInfo } from '../core/model.ts';
 import type { SettingsBridge, SettingsRequest, SettingsView } from '../core/settings.ts';
@@ -201,20 +202,20 @@ function ModelPage({ model, run, error, clear, testPending }: {
           const refreshing = model.refreshing.includes(p.id);
           const expired = p.issue === 'reconnect';
           const current = selection?.providerId === p.id;
+          const testFailed = current && !!testError;
           return <li key={p.id} className="connection-row">
             <Button className="row" data-detail={p.id} aria-current={current || undefined} onClick={() => open({ page: 'detail', id: p.id })}>
               <Logo id={p.id} />
               <span className="grow" id={'connection-' + p.id}>
                 <strong>{p.name}
-                  {!expired && current && testError
-                    ? <span role="img" aria-label="文字测试未通过"><AlertTriangle className="warning" aria-hidden="true" /></span>
-                    : !expired && !refreshing && p.issue && <AlertTriangle className="warning" aria-hidden="true" />}
+                  {!expired && !refreshing && (p.issue || testFailed) && <AlertTriangle className="warning" aria-hidden="true" />}
                 </strong>
                 <small>{methodName(p.method!)}{current && ' · 当前默认'}</small>
                 {p.issue && !expired && !refreshing && <small className="warning">{catalogMessages[p.issue]}{(p.issue === 'offline' || p.issue === 'timeout') && !!p.models.length && ' 已保留本机目录。'}</small>}
               </span>
               {refreshing ? <StatusIcon busy label="刷新中…" />
-                : expired ? <small className="danger">凭据已失效</small> : <small>已连接</small>}
+                : expired ? <small className="danger">凭据已失效</small>
+                : testFailed ? <small className="warning">测试未通过</small> : <small>已连接</small>}
               <ChevronRight aria-hidden="true" />
             </Button>
             {expired && !refreshing && <Button className="reconnect" aria-describedby={'connection-' + p.id}
@@ -300,8 +301,7 @@ export function Settings() {
 
   return <div className="settings" data-theme={dark ? 'dark' : 'light'}>
     <div className="titlebar" />
-    <div className="brand"><svg aria-hidden="true" viewBox="0 0 30 30" stroke="currentColor" strokeWidth="3.8" strokeLinecap="round">
-      <path d="M3 13v4M9 7v16M15 3v24M21 9v12M27 13v4" /></svg>Wick</div>
+    <div className="brand"><Xiaowai motion="brand" />Wick</div>
     <nav aria-label="设置">
       {pages.map(({ id, label, icon: Icon }) => <Button key={id}
         aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>

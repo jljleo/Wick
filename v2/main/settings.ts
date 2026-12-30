@@ -12,13 +12,24 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
   const page = join(import.meta.dirname, '../renderer/settings.html');
   const trusted = pathToFileURL(page).href;
   const owner = () => window?.webContents.getURL() === trusted ? window.webContents : undefined;
+  const loadHost = () => import('./model-host.ts');
+  let preload: Promise<typeof import('./model-host.ts') | undefined> | undefined;
+  let requested = false;
+
+  async function warm() {
+    if (preload || requested || window || session.closing) return;
+    preload = loadHost().catch(() => undefined);
+    await preload;
+  }
+
   const session = settingsSession<ModelHost>({
     owner, status, home,
     readStatus: () => readModelStatus(profile),
     send: view => owner()?.send('settings:view', view),
     quit: () => app.quit(),
     async provide(changed) {
-      const { createModelHost } = await import('./model-host.ts');
+      requested = true;
+      const { createModelHost } = (preload && await preload) ?? await loadHost();
       return createModelHost(profile, {
         changed, openExternal: async url => {
           if (session.closing) throw new Error('closing');
@@ -82,5 +93,5 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
     }
   }
 
-  return { open, reveal, status: session.status, prepare: session.prepare, shutdown: session.shutdown, model: session.current };
+  return { open, reveal, warm, status: session.status, prepare: session.prepare, shutdown: session.shutdown, model: session.current };
 }

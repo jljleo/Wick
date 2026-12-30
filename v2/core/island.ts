@@ -8,7 +8,7 @@ export function nextMode(mode: Mode, action: Action): Mode {
     case 'enter': return mode === 'idle' ? 'hover' : mode;
     case 'leave': return mode === 'pinned' ? mode : 'idle';
     case 'pin': return 'pinned';
-    case 'dismiss': return mode === 'idle' ? mode : 'suppressed';
+    case 'dismiss': return 'suppressed';
   }
 }
 
@@ -35,8 +35,14 @@ export interface IslandBridge {
   openSettings(id: PrivacyId): Promise<void>;
   modelStatus(): Promise<ModelStatus>;
   openModelSettings(): Promise<boolean>;
-  subscribe(layout: (value: Layout) => void, pointer: (point: Point) => void,
-    guide: (state: GuideState) => void, model: (status: ModelStatus) => void): void;
+  subscribe(events: {
+    layout(value: Layout): void;
+    pointer(point: Point): void;
+    guide(state: GuideState): void;
+    model(status: ModelStatus): void;
+    dismiss(): void;
+    escapeUnavailable(value: boolean): void;
+  }): void;
   release(): void;
   hit(value: boolean): void;
 }

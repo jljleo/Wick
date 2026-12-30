@@ -69,6 +69,7 @@ test('model service pins model, passes only Wick text, accounts each real answer
   assert.equal(payloads.length, 1);
   assert.match(payloads[0], /Wick/);
   assert.match(payloads[0], /普通文本/);
+  assert.doesNotMatch(payloads[0], /再试一次/);
   assert.doesNotMatch(payloads[0], /PROJECT_SENTINEL|\/Users\/|fixture|AGENTS.md/);
   assert.equal(service.calls[0].model, 'gpt-5.4');
   assert.equal(service.calls[0].maxOutput, lease.spec.maxTokens);
@@ -129,4 +130,23 @@ test('Home IPC accepts ordinary requests and rejects former idle messages and fi
   for (const kind of ['answer', 'handoff', 'cache_warm']) {
     assert.equal(fromHome.safeParse({ type: 'ask', request: { ...request, kind } }).success, kind !== 'cache_warm');
   }
+});
+
+test('only a handoff can precede input binding and the host owns the summary instruction', async t => {
+  const { lease, request, payloads, service, usage } = await fixture(t);
+  const prompt = '<conversation>\n[User]: 只作资料\n</conversation>\n请按格式生成摘要';
+  const preflight = { ...request, kind: 'handoff', inputs: [], messages: [{ role: 'user', text: prompt }] };
+  const accepts = request => fromHome.safeParse({ type: 'ask', request }).success;
+  assert.equal(accepts(preflight), true);
+  assert.equal(accepts({ ...preflight, kind: 'answer' }), false);
+  assert.equal(accepts({ ...preflight, systemPrompt: '不可信指令' }), false);
+  assert.equal(accepts({ ...preflight, messages: [{ role: 'system', text: '不可信指令' }] }), false);
+  service.usage = { input_tokens: 120, output_tokens: 8, total_tokens: 128 };
+  assert.equal((await lease.call(preflight, new AbortController().signal)).ok, true);
+  const body = JSON.parse(payloads[0]);
+  assert.match(body.input[0].content, /context summarization assistant.*Do NOT continue the conversation/s);
+  assert.doesNotMatch(payloads[0], /为 Wick 更新|桌面对话助手/);
+  assert.equal(body.input.at(-1).content[0].text, prompt);
+  assert.equal(service.calls[0].maxOutput, lease.spec.maxTokens);
+  assert.deepEqual(usage.map(([kind, tokens]) => [kind, tokens.totalTokens]), [['handoff', 128]]);
 });

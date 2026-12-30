@@ -4,6 +4,7 @@ import { nextMode, acceptsHit } from '../v2/core/island.ts';
 
 test('V2 hover may reverse, click pins, Escape waits for actual leave', () => {
   assert.equal(nextMode('idle', 'enter'), 'hover');
+  assert.equal(nextMode('idle', 'dismiss'), 'suppressed', 'dismiss during hover dwell must suppress re-entry');
   assert.equal(nextMode('hover', 'leave'), 'idle');
   assert.equal(nextMode('hover', 'pin'), 'pinned');
   assert.equal(nextMode('pinned', 'leave'), 'pinned');

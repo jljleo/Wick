@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, net, Notification, screen, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, Notification, screen, shell, systemPreferences } from 'electron';
 import { join } from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
 import { MacosHelperSupervisor } from '../../src/electron/macos-helper.ts';
@@ -18,6 +18,7 @@ import { homeIpc } from './home-ipc.ts';
 import { createVoiceEngine } from './voice-engine.ts';
 import { createOutput } from './audio.ts';
 import { createSpeech } from './speech.ts';
+import { playbackEscape } from './playback-escape.ts';
 
 app.setName('Wick V2');
 const smoke = process.argv.includes('--wick-v2-smoke');
@@ -106,8 +107,20 @@ async function openIsland(launchId: unknown) {
   const speech = createSpeech({
     allowed: () => ready && !!home && !win.isDestroyed() && granted(),
     preferences: () => home!.state().preferences,
-    synthesize: engine.synthesize, play: output.play, changed,
+    synthesize: engine.synthesize, play: output.play,
+    changed: () => { syncEscape(); changed(); },
   });
+  const updateEscape = playbackEscape(globalShortcut, () => {
+    speech.stop();
+    if (ready && !win.isDestroyed()) win.webContents.send('island:dismiss');
+  }, unavailable => {
+    if (ready && !win.isDestroyed()) win.webContents.send('island:escape-unavailable', unavailable);
+  });
+  function syncEscape() {
+    updateEscape(speech.state().playback, BrowserWindow.getFocusedWindow() !== null);
+  }
+  app.on('browser-window-focus', syncEscape);
+  app.on('browser-window-blur', syncEscape);
   ipcMain.on('voice:receipt', output.receipt);
   function getHome(): HomeHost | undefined {
     if (closing || win.isDestroyed()) return;
@@ -250,6 +263,8 @@ async function openIsland(launchId: unknown) {
     speech.close();
     engine.close();
     ipcMain.off('voice:receipt', output.receipt);
+    app.off('browser-window-focus', syncEscape);
+    app.off('browser-window-blur', syncEscape);
     app.off('browser-window-focus', invalidatePrivacy);
     if (axSub !== undefined) systemPreferences.unsubscribeNotification(axSub);
     clearTimeout(timer);
@@ -258,6 +273,7 @@ async function openIsland(launchId: unknown) {
     void helper.shutdown();
   });
   void notices.restore(launchId);
+  void settings.warm();
   await win.loadFile(join(import.meta.dirname, '../renderer/index.html'));
 }
 

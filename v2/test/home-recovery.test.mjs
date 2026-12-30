@@ -8,7 +8,7 @@ import { homeFixture } from './home-host-fixture.mjs';
 import { newProfile, until } from './home-fixtures.mjs';
 import { openHomeStore } from '../main/home-store.ts';
 import { homeDriver } from '../pi/home-driver.ts';
-import { diskAnswer, openTranscript, position, recoverBranch } from '../pi/transcript.ts';
+import { diskAnswer, openTranscript, recoverInputs } from '../pi/transcript.ts';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 async function next(f, question = '新问题') {
@@ -58,7 +58,7 @@ test('steering in the idle/publication gap excludes the stale candidate in UI bu
 });
 
 for (const action of ['stop', 'quit', 'fail', 'lost']) {
-  test('unpublished input never returns after ' + action + ', before or after restart', async t => {
+  test('accepted text returns once with a factual outcome after ' + action + ', before or after restart', async t => {
     const f = await homeFixture(t);
     await next(f, '保留前文');
     if (action === 'fail') f.service.fault.inference = 503;
@@ -89,12 +89,14 @@ for (const action of ['stop', 'quit', 'fail', 'lost']) {
     for (let repeat = 0; repeat < 2; repeat++) {
       const payload = await next(f);
       assert.match(payload, /保留前文/);
-      assert.doesNotMatch(payload, /ABORTED_ONLY|STEER_ONLY/);
+      assert.match(payload, /ABORTED_ONLY.*STEER_ONLY/);
+      assert.equal(payload.split('STEER_ONLY').length, 2);
+      assert.ok(payload.includes(action === 'fail' ? '本轮执行失败' : action === 'lost' ? '本轮执行已中断' : '本轮执行已停止'));
       await f.quit();
       await f.start();
     }
     const replay = await next(f, 'ABORTED_ONLY');
-    assert.equal(replay.split('ABORTED_ONLY').length, 2);
+    assert.equal(replay.split('ABORTED_ONLY').length, 3);
     assert.equal(f.rows().filter(m => m.text === 'ABORTED_ONLY').length, 2);
   });
 }
@@ -102,11 +104,13 @@ for (const action of ['stop', 'quit', 'fail', 'lost']) {
 test('stale callback after stop and subsequent execution cannot publish or change the current execution', async t => {
   const f = await homeFixture(t);
   f.defer = true;
+  f.service.text = '不能进入上下文的候选';
   f.send('未公开');
   await until(() => f.held);
   const old = f.held;
   f.app.stop(f.app.state().running);
   f.held = undefined;
+  f.service.text = '新回答';
   f.send('新执行');
   const current = f.app.state().running;
   f.events.event(old);
@@ -116,17 +120,18 @@ test('stale callback after stop and subsequent execution cannot publish or chang
   f.events.event(f.held);
   assert.deepEqual(f.rows().map(m => m.status), ['stopped', 'completed', 'completed']);
   assert.equal(f.published.length, 1);
-  assert.doesNotMatch(JSON.stringify(f.payloads.at(-1)), /未公开/);
+  assert.match(JSON.stringify(f.payloads.at(-1)), /未公开.*本轮执行已停止.*新执行/);
+  assert.doesNotMatch(JSON.stringify(f.payloads.at(-1)), /不能进入上下文的候选/);
 });
 
-test('an invalid checkpoint inside the rejected input cannot resurrect its own branch', async t => {
+test('a mismatched input ID cannot bind to the pending execution', async t => {
   const root = await newProfile(t);
   const m = openTranscript(root, randomUUID(), false);
   const runId = randomUUID();
   m.appendCustomEntry('wick.delivery', { runId, id: randomUUID() });
   m.appendMessage({ role: 'user', content: 'ABORTED_ONLY', timestamp: 1 });
-  const bad = position(m);
-  assert.throws(() => recoverBranch(m, { runId, before: bad }), /recovery/);
+  const inputs = [{ id: randomUUID(), text: 'ABORTED_ONLY' }];
+  assert.throws(() => recoverInputs(m, { runId, inputs, status: 'stopped' }), /recovery/);
 });
 
 test('an unreadable JSONL or missing final entry blocks generation and preserves the SQLite conversation', async t => {
@@ -154,8 +159,7 @@ for (const cut of ['accepted', 'before file', 'first steer', 'second steer', 'st
     const home = store.home;
     const inputs = ['中断', '相同', '相同'].map(text => store.accept({ text, operationId: randomUUID() }, runId, pin));
     const manager = openTranscript(folder, home, false);
-    const before = position(manager);
-    if (cut !== 'accepted') store.begin(runId, before);
+    if (cut === 'before file') manager.appendCustomEntry('wick.delivery', { runId, id: inputs[0].id });
     const written = ['accepted','before file'].includes(cut) ? 0 : cut === 'first steer' ? 2 : 3;
     for (let i = 0; i < written; i++) {
       manager.appendCustomEntry('wick.delivery', { runId, id: inputs[i].id });
@@ -163,7 +167,7 @@ for (const cut of ['accepted', 'before file', 'first steer', 'second steer', 'st
     }
     if (cut === 'failed') store.finish(runId, 'failed', 'offline');
     if (cut === 'stopped' || cut === 'after marker') store.finish(runId, 'stopped');
-    if (cut === 'after marker') recoverBranch(manager, { runId, before });
+    if (cut === 'after marker') recoverInputs(manager, { runId, status: 'stopped', inputs });
     store.close();
     for (let reopen = 0; reopen < 2; reopen++) {
       store = openHomeStore(root);
@@ -171,7 +175,7 @@ for (const cut of ['accepted', 'before file', 'first steer', 'second steer', 'st
       const driver = homeDriver(folder, () => assert.fail('unexpected model request'), () => assert.fail('unexpected event'));
       const ready = await driver.prepare(store.prepare());
       store.restored(ready);
-      assert.deepEqual(store.prepare().pending, []);
+      assert.equal(store.prepare().pending, null);
       const status = ['stopped','after marker'].includes(cut) ? 'stopped' : cut === 'failed' ? 'failed' : 'interrupted';
       assert.deepEqual(store.history().items.map(m => m.status), [status,status,status]);
       await driver.close();
@@ -180,10 +184,10 @@ for (const cut of ['accepted', 'before file', 'first steer', 'second steer', 'st
     const read = new DatabaseSync(join(root, 'home.sqlite'), { readOnly: true });
     const ids = read.prepare('SELECT entry_id AS entry FROM messages WHERE entry_id IS NOT NULL').all();
     read.close();
-    assert.equal(new Set(ids.map(i => i.entry)).size, written);
-    const disk = openTranscript(folder, home, written > 0);
-    assert.equal(disk.getEntries().filter(e => e.customType === 'wick.restore').length, written ? 1 : 0);
-    assert.deepEqual(disk.buildSessionContext().messages, []);
+    assert.equal(new Set(ids.map(i => i.entry)).size, 3);
+    const disk = openTranscript(folder, home, true);
+    assert.equal(disk.getEntries().filter(e => e.customType === 'wick.outcome').length, 1);
+    assert.deepEqual(disk.buildSessionContext().messages.filter(m => m.role === 'user').map(m => m.content), inputs.map(i => i.text));
   });
 }
 
@@ -213,7 +217,7 @@ test('normal exit before first delivery and after Pi completion both keep stop i
       assert.equal(f.service.count('inference'), phase === 'before' ? 0 : 1);
       if (i === 0) await f.quit();
     }
-    assert.doesNotMatch(await next(f), /STOPPED_FIRST/);
+    assert.match(await next(f), /STOPPED_FIRST.*本轮执行已停止/);
     await f.quit();
   }
 });
@@ -242,7 +246,7 @@ for (const damage of ['removed', 'altered']) {
   });
 }
 
-test('a candidate before the final answer must have a distinct user supplement after it', async t => {
+test('cold opening trusts the Pi branch behind the last receipt and never imports its candidate into display history', async t => {
   const f = await homeFixture(t);
   await next(f, '只有一个问题');
   await f.quit();
@@ -255,13 +259,13 @@ test('a candidate before the final answer must have a distinct user supplement a
   rows.push(JSON.stringify(inserted), JSON.stringify({ ...final, parentId: inserted.id }));
   await writeFile(path, rows.join('\n') + '\n');
   await f.start();
-  assert.equal(f.app.state().blocked, 'recovery');
-  assert.equal(f.rows()[0].text, '只有一个问题');
+  assert.equal(f.app.state().blocked, null);
+  assert.deepEqual(f.rows().map(m => m.text), ['只有一个问题', 'OK']);
   assert.equal(f.payloads.length, 1);
 });
 
 for (const bad of ['orphan input', 'altered user text', 'extra candidate', 'orphan on live file']) {
-  test('damaged active branch cannot silently extend a verified answer: ' + bad, async t => {
+  test('check active tail and keep display history independent of Pi text: ' + bad, async t => {
     const f = await homeFixture(t);
     await next(f, '核对原文');
     if (bad !== 'orphan on live file') await f.quit();
@@ -274,7 +278,7 @@ for (const bad of ['orphan input', 'altered user text', 'extra candidate', 'orph
     await writeFile(file, bad === 'altered user text' ? raw.replace('核对原文', 'ORPHAN') : raw + JSON.stringify(extra) + '\n');
     if (bad === 'orphan on live file') { f.send('新问题'); await f.app.ready(); }
     else await f.start();
-    assert.equal(f.app.state().blocked, 'recovery');
+    assert.equal(f.app.state().blocked, bad === 'altered user text' ? null : 'recovery');
     assert.equal(f.rows()[0].text, '核对原文');
     assert.equal(f.payloads.length, 1);
   });
@@ -300,7 +304,9 @@ for (const fault of ['in_progress', 'queued', 'pause_turn', 'incomplete-message'
     } finally { db.close(); }
     delete f.service.fault.inference;
     f.service.text = '新的回答';
-    assert.doesNotMatch(await next(f), /未完成样本|这不是最终回答/);
+    const body = await next(f);
+    assert.match(body, /未完成样本.*本轮执行失败/);
+    assert.doesNotMatch(body, /这不是最终回答/);
   });
 }
 
@@ -321,7 +327,7 @@ for (const fault of ['empty','truncated','incomplete','thinking-only','offline',
     assert.deepEqual(f.rows().map(m => m.status), ['failed','failed']);
     assert.ok(f.rows()[0].error);
     delete f.service.fault.inference;
-    assert.doesNotMatch(await next(f), /未发布|未消费/);
+    assert.match(await next(f), /未发布.*未消费.*本轮执行失败/);
   });
 }
 
@@ -342,7 +348,7 @@ test('a Home process lost during prepare is replaced once, revalidates disk and 
   assert.equal(f.payloads.length, 1);
   const payload = await next(f);
   assert.match(payload, /上一轮已完成/);
-  assert.doesNotMatch(payload, /准备时中断/);
+  assert.match(payload, /准备时中断.*本轮执行已中断/);
 });
 
 test('input accepted at the exact idle notification is pumped once even if the previous pump has not returned', async t => {
@@ -427,3 +433,129 @@ test('diskAnswer verifies persisted tail entries without reopening the full tran
   await writeFile(f1, lines1.join('\n'));
   assert.throws(() => diskAnswer(m1, r1), /recovery/);
 });
+
+test('stopping preserves a queued preference exactly once across restart without asking the model to act', async t => {
+  const f = await homeFixture(t);
+  f.service.hold = 'inference';
+  f.send('帮我挑一把椅子');
+  await until(() => f.service.release);
+  f.send('最好是蓝色');
+  f.app.stop(f.app.state().running);
+  f.service.hold = undefined;
+  f.service.release();
+  await f.app.ready();
+  await f.quit();
+  await f.start();
+  assert.equal(f.payloads.length, 1);
+  const body = await next(f, '继续');
+  assert.match(body, /帮我挑一把椅子.*最好是蓝色.*本轮执行已停止.*继续/);
+  assert.equal(body.split('最好是蓝色').length, 2);
+  assert.deepEqual(f.rows().map(m => m.text), ['帮我挑一把椅子', '最好是蓝色', '继续', 'OK']);
+});
+
+test('normal sends reuse the open Pi file and prepare never copies completed messages', async t => {
+  const f = await homeFixture(t);
+  await next(f, '不应进入准备协议');
+  const opens = t.mock.method(SessionManager, 'open');
+  await next(f, '第二轮');
+  await next(f, '第三轮');
+  assert.equal(opens.mock.callCount(), 0);
+  assert.doesNotMatch(JSON.stringify(f.store.prepare()), /不应进入准备协议|published/);
+});
+
+test('a paste larger than the entire model window cannot make future short messages unsendable', async t => {
+  const f = await homeFixture(t);
+  assert.throws(() => f.send('超'.repeat(999999)), /context/);
+  assert.deepEqual(f.rows(), []);
+  assert.equal(f.payloads.length, 0);
+  assert.match(await next(f, '短消息'), /短消息/);
+});
+
+test('stopping during prepare includes all pending inputs before an immediate new message', async t => {
+  const f = await homeFixture(t);
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+  const prepare = f.driver.prepare.bind(f.driver);
+  t.mock.method(f.driver, 'prepare', async state => {
+    entered.resolve();
+    await resume.promise;
+    return prepare(state);
+  });
+  f.send('帮我选椅子');
+  await entered.promise;
+  f.send('蓝色');
+  f.app.stop(f.app.state().running);
+  f.send('继续');
+  resume.resolve();
+  await until(() => f.published.length === 1);
+  assert.equal(f.payloads.length, 1);
+  assert.match(JSON.stringify(f.payloads[0]), /帮我选椅子.*蓝色.*本轮执行已停止.*继续/);
+});
+
+test('two quick stops followed by a crash before SQLite acknowledgement do not duplicate inputs', async t => {
+  const root = await newProfile(t);
+  const pin = { selection: { providerId: 'openai', modelId: 'gpt-5.4' }, version: randomUUID() };
+  const store = openHomeStore(root);
+  t.after(() => store.close());
+  for (const text of ['第一轮', '第二轮']) {
+    const runId = randomUUID();
+    store.accept({ text, operationId: randomUUID() }, runId, pin);
+    store.finish(runId, 'stopped');
+  }
+  const folder = join(root, 'home');
+  while (store.hasPending()) {
+    const driver = homeDriver(folder, assert.fail, assert.fail);
+    const state = store.prepare();
+    const first = await driver.prepare(state);
+    await driver.close();
+    const again = await driver.prepare(state);
+    assert.deepEqual(again, first);
+    store.restored(again);
+    await driver.close();
+  }
+  const users = openTranscript(folder, store.home, true).buildSessionContext().messages.filter(m => m.role === 'user');
+  assert.deepEqual(users.map(m => m.content), ['第一轮', '第二轮']);
+});
+
+function useSmallWindow(t, f) {
+  const bind = f.models.bind.bind(f.models);
+  t.mock.method(f.models, 'bind', (...args) => {
+    const lease = bind(...args);
+    return { ...lease, spec: { ...lease.spec, contextWindow: 16384, maxTokens: 4096 } };
+  });
+}
+
+test('an oversized supplement stays out of the accepted turn without cancelling its first question', async t => {
+  const f = await homeFixture(t);
+  useSmallWindow(t, f);
+  f.send('甲'.repeat(7000));
+  assert.throws(() => f.send('乙'.repeat(7000)), /context/);
+  await until(() => f.published.length === 1);
+  assert.equal(f.rows().length, 2);
+  assert.doesNotMatch(await next(f, '短消息'), /乙乙乙/);
+});
+
+for (const mode of ['stopped', 'answered', 'supplemented']) {
+  test('a short follow-up can compact Chinese history across a restart: ' + mode, async t => {
+    const f = await homeFixture(t);
+    useSmallWindow(t, f);
+    const first = '甲'.repeat(mode === 'supplemented' ? 7000 : 10000);
+    if (mode === 'stopped') {
+      f.send(first);
+      f.app.stop(f.app.state().running);
+      await f.app.ready();
+    } else await next(f, first);
+    f.send('乙'.repeat(mode === 'supplemented' ? 7000 : 3000));
+    if (mode === 'supplemented') f.send('丙'.repeat(4000));
+    if (mode === 'stopped') f.app.stop(f.app.state().running);
+    await until(() => !f.app.state().running);
+    await f.app.ready();
+    if (mode !== 'stopped') assert.equal(f.rows().at(-1).status, 'completed');
+    await f.quit();
+    await f.start();
+    useSmallWindow(t, f);
+    const body = await next(f, '继续');
+    assert.match(body, /<summary>.*乙乙乙.*继续/s);
+    assert.doesNotMatch(body, /甲甲甲/);
+    assert.ok(f.completedCalls.some(c => c.kind === 'handoff' && c.ok));
+  });
+}

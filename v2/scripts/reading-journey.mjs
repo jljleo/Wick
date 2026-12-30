@@ -6,7 +6,7 @@ import { voiceFixture } from './voice-fixture.mjs';
 
 export async function verifyReading(out, packaged) {
   const f = await voiceFixture(packaged);
-  const shots = ['reading.png', 'reading-hover.png', 'reading-compose.png', 'reading-wrap.png', 'reading-long.png', 'reading-short.png', 'reading-narrow.png'].map(file => join(out, file));
+  const shots = ['reading.png', 'reading-hover.png', 'reading-compose.png', 'reading-wrap.png', 'reading-long.png', 'reading-short.png', 'reading-narrow.png', 'reading-notch.png', 'reading-markdown.png'].map(file => join(out, file));
   try {
     await f.launch();
     const { app, driver, page, field, button } = f;
@@ -133,20 +133,27 @@ export async function verifyReading(out, packaged) {
     const id = '0123456789abcdef'.repeat(6);
     const reply = '请在 Terminal 中核对完整的文件指纹，复制时保留所有字符。\n' + id;
     await f.send('这个文件的指纹在哪里核对？' + id, reply);
-    await expect(answers.last().locator('.bubble')).toHaveText(reply);
+    await expect(answers.last().locator('.bubble')).toHaveText(reply, { useInnerText: true });
     await shot(field(), shots[3], []);
     const fieldBox = await page.locator('.field').boundingBox();
     const bubble = answers.last().locator('.bubble');
     const box = await bubble.boundingBox();
     assert.ok(Math.abs(box.x - fieldBox.x) <= 1, '回答气泡与输入框左侧对齐');
     assert.ok(Math.abs(box.width - fieldBox.width * 0.85) <= 1, '长回答保持 85% 的气泡宽度');
-    const text = await bubble.evaluate(el => {
+    const text = await bubble.evaluate((el, id) => {
       const range = document.createRange();
       range.selectNodeContents(el);
       const { left, right } = range.getBoundingClientRect();
-      range.setStart(el.firstChild, el.textContent.indexOf('\n') + 1);
-      return { left, right, wrapped: range.getClientRects().length > 1 };
-    });
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const start = node.data.indexOf(id);
+        if (start < 0) continue;
+        range.setStart(node, start);
+        range.setEnd(node, start + id.length);
+        return { left, right, wrapped: range.getClientRects().length > 1 };
+      }
+      throw new Error('回答缺少完整指纹');
+    }, id);
     assert.ok(text.left > box.x && text.right < box.x + box.width, '正文在气泡内留出间距');
     assert.ok(text.wrapped, '连续字符在回答内换行');
     assert.ok(await thread.evaluate(el => el.scrollWidth <= el.clientWidth), '长问题和回答不会横向溢出');
@@ -157,15 +164,37 @@ export async function verifyReading(out, packaged) {
     await expect(answers.first()).toBeInViewport({ ratio: 1 });
     assert.equal(await thread.evaluate(el => el.scrollTop), 0, '回看旧消息时编辑多行草稿不跳到底部');
     await editor.fill('');
+    const viewport = await thread.boundingBox();
+    const first = await firstQuestion.boundingBox();
+    await thread.evaluate((el, top) => { el.scrollTop = top; }, first.y + first.height - viewport.y - 10);
+    await expect(thread).toHaveAttribute('data-fade-top', '');
+    const edge = await firstQuestion.boundingBox();
+    assert.ok(Math.abs(edge.y + edge.height - viewport.y - 10) <= 1, '首条蓝色气泡只剩底部 10px');
+    const sample = { x: Math.round(edge.x + edge.width / 2), y: Math.round(viewport.y + 7), width: 1, height: 1 };
+    await expect.poll(() => app.evaluate(async ({ BrowserWindow }, rect) => {
+      const pixel = await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect);
+      const [b, g, r] = pixel.toBitmap();
+      return Math.max(b, g, r);
+    }, sample), { message: '标题下方不露出蓝色气泡残片' }).toBeLessThan(30);
+    const hiddenCopy = await previous.locator('button').boundingBox();
+    const point = { x: hiddenCopy.x + hiddenCopy.width / 2, y: viewport.y + 6 };
+    assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('button'), point),
+      false, '遮住的复制按钮不能响应点击');
+    await app.evaluate(() => { globalThis.fixture.copied = null; });
+    await page.mouse.click(point.x, point.y);
+    await field().click();
+    assert.equal(await app.evaluate(() => globalThis.fixture.copied), null);
     await thread.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await expect(thread).toHaveAttribute('data-fade-top', '');
     assert.match(await thread.evaluate(el => getComputedStyle(el).maskImage), /^linear-gradient\(/);
     const long = Array.from({ length: 24 }, (_, i) => `${i + 1}. 核对第 ${i + 1} 项 Deployment 配置和发布记录。`).join('\n');
     await f.send('列出 24 项检查', long);
-    await expect(bubble).toHaveText(long);
+    const items = bubble.locator('ol > li');
+    await expect(items).toHaveText(Array.from({ length: 24 }, (_, i) => `核对第 ${i + 1} 项 Deployment 配置和发布记录。`));
+    assert.equal(await page.evaluate(async () => (await window.home.run({ type: 'read' })).page.items.at(-1).text), long);
     await expect(thread).toHaveAttribute('data-fade-top', '');
     await shot(field(), shots[4], []);
-    const firstLine = await bubble.evaluate(el => {
+    const firstLine = await items.first().evaluate(el => {
       const viewport = el.closest('[role="log"]').getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(el);
@@ -184,7 +213,37 @@ export async function verifyReading(out, packaged) {
     await expect(bubble).toHaveText('检查通过。');
     await expect(answers.last()).toBeInViewport({ ratio: 1 });
     await shot(field(), shots[5], []);
+    const checkTop = async offset => {
+      const previousAnswer = await answers.nth(-2).locator('.bubble').boundingBox();
+      const list = await thread.boundingBox();
+      const strip = { x: Math.ceil(previousAnswer.x), y: Math.round(list.y + offset), width: Math.floor(previousAnswer.width), height: 3 };
+      const brightest = await app.evaluate(async ({ BrowserWindow }, rect) => {
+        const pixels = (await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect)).toBitmap();
+        return pixels.reduce((max, value, i) => i % 4 === 3 ? max : Math.max(max, value), 0);
+      }, strip);
+      assert.ok(brightest < 30, '追问后标题下方不露出上一段的半行文字');
+      const clipped = await answers.nth(-2).locator('li').evaluateAll(rows => {
+        const log = rows[0].closest('[role="log"]');
+        const inset = getComputedStyle(log).clipPath.match(/^inset\(([\d.]+)px/);
+        const edge = log.getBoundingClientRect().top + Number(inset?.[1] ?? 0);
+        return rows.some(row => {
+          const range = document.createRange();
+          range.selectNodeContents(row);
+          return [...range.getClientRects()].some(rect => rect.top < edge - 1 && rect.bottom > edge + 1);
+        });
+      });
+      assert.equal(clipped, false, '标题下方的列表文字必须整行显示');
+    };
+    await checkTop(13);
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('island:layout', { notch: true, width: 185, height: 32 });
+    });
+    await expect(driver.island).toHaveAttribute('data-form', 'notch');
+    await thread.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await shot(field(), shots[7], []);
+    await expect(driver.island).toHaveAttribute('data-form', 'notch');
+    await checkTop(25);
     await app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0];
       win.setContentSize(380, 430);
@@ -200,6 +259,20 @@ export async function verifyReading(out, packaged) {
     assert.ok(await thread.evaluate(el => el.scrollWidth <= el.clientWidth));
     assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
     await shot(field(), shots[6], []);
+    const markdown = [
+      '我们是**用户和对话助手的关系**。', '',
+      '```txt', id, '```', '',
+      '| 名称 | 值 |', '| --- | --- |', `| 指纹 | ${id} |`,
+    ].join('\n');
+    await f.send('我们是什么关系？请附上指纹。', markdown);
+    await expect(bubble.locator('strong')).toHaveText('用户和对话助手的关系');
+    await expect(bubble.locator('strong')).toBeInViewport({ ratio: 1 });
+    await expect(bubble).not.toContainText('**');
+    await expect(bubble.locator('pre code')).toHaveText(id);
+    await expect(bubble.locator('table td')).toHaveText(['指纹', id]);
+    assert.equal(await page.evaluate(async () => (await window.home.run({ type: 'read' })).page.items.at(-1).text), markdown);
+    assert.ok(await thread.evaluate(el => el.scrollWidth <= el.clientWidth), '窄窗代码和表格不撑宽对话记录');
+    await shot(field(), shots[8], []);
     await f.verify();
     return shots;
   } finally {

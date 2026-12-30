@@ -14,10 +14,14 @@ export async function focusEditor(profile) {
     '--user-data-dir=' + join(profile, 'editor')], env });
   try {
     const other = await editor.firstWindow();
+    const editorWindow = await editor.browserWindow(other);
     await other.locator('input').click();
     await other.locator('input').evaluate(el => el.setSelectionRange(2, 2));
     return {
-      cursor: () => other.evaluate(() => [document.hasFocus(), document.activeElement?.selectionStart]),
+      cursor: async () => [
+        await editorWindow.evaluate(win => win.isFocused()) && await other.evaluate(() => document.hasFocus()),
+        await other.evaluate(() => document.activeElement?.selectionStart),
+      ],
       close: () => editor.close(),
     };
   } catch (error) {

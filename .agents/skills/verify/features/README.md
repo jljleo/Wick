@@ -4,6 +4,8 @@ Choose the app generation before driving. Use the V2 paths below for current dev
 
 ## V2 acceptance
 
+On a developer Mac, run `npm run smoke:v2` for source changes or `npm run smoke:package:v2` for an existing build. Use `npm run verify:v2 -- voice` for cross-app input focus, `home` for conversation, `errors` for failure notices and `interrupt` for steering. These journeys run in Tart. Follow the [isolation rules](../SKILL.md#v2-preview-and-standalone-package) even when a journey fails.
+
 Use the [V2 launch and evidence steps](../SKILL.md#v2-preview-and-standalone-package). Pick the affected journeys and start at the entry point a user sees. A seeded state or direct IPC call can arrange a scenario. Show the visible action and its effect before marking the path covered.
 
 - **Continue from where the previous step left the user.** Avoid resetting scroll position, focus or selection in the test between actions. Check active input and passive updates separately. For example, send a follow-up from the first screen of a long answer without scrolling to the bottom. Separately, check that an incoming answer preserves the reader’s place while they browse history.

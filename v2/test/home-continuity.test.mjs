@@ -26,9 +26,9 @@ test('successful steering survives real model changes, a cancelled execution, tw
   const summaries = [], generations = [];
   f.service.observe = body => {
     const text = JSON.stringify(body.input);
-    if (text.includes('为 Wick 更新唯一一份交接摘要')) {
+    if (text.includes('context summarization assistant')) {
       summaries.push(text);
-      f.service.text = summaries.length === 1 ? 'H1 选蓝色，预算待定' : 'H2 原先选蓝色，预算待定';
+      f.service.text = ['最初讨论选品', 'H1 选蓝色，预算待定', 'H2 原先选蓝色，预算待定', '延续讨论'][summaries.length - 1];
     } else {
       generations.push(text);
       f.service.text = generations.length === 1 ? 'CANDIDATE_红色' : generations.length === 2 ? 'FINAL_蓝色' : '继续回答';
@@ -52,7 +52,7 @@ test('successful steering survives real model changes, a cancelled execution, tw
   t.mock.timers.tick(86_400_000);
   await restart();
   assert.equal(generations.length, 2);
-  await ask('跨天继续');
+  await ask('跨天继续' + '续'.repeat(1250));
   assert.equal(summaries.length, 0);
   assert.match(generations.at(-1), /CANDIDATE_红色.*偏好蓝色.*FINAL_蓝色/);
   f.service.hold = 'inference';
@@ -66,26 +66,30 @@ test('successful steering survives real model changes, a cancelled execution, tw
   f.service.release();
   await restart();
   await ask('请带上前面讨论的选择。' + '乙'.repeat(1450));
-  assert.equal(summaries.length, 1);
-  assert.match(summaries[0], /未发布候选.*CANDIDATE_红色.*偏好蓝色.*最终回答.*FINAL_蓝色/);
+  assert.equal(summaries.length, 2);
+  assert.match(summaries[0], /<conversation>.*\[Assistant\]: CANDIDATE_红色/);
+  assert.match(summaries[1], /# Conversation.*偏好蓝色.*\[Assistant\]: FINAL_蓝色/);
   assert.match(generations.at(-1), /H1 选蓝色.*跨天继续.*请带上/);
   await restart();
-  await ask('改为绿色。' + '丙'.repeat(3000));
-  assert.equal(summaries.length, 2);
-  assert.match(summaries[1], /H1 选蓝色.*请带上/);
+  await ask('核对细节' + '核'.repeat(1250));
+  await ask('改为绿色。' + '丙'.repeat(2200));
+  assert.equal(summaries.length, 4);
+  assert.match(summaries[2], /跨天继续.*<previous-summary>.*H1 选蓝色/);
+  assert.match(summaries[3], /# Conversation.*请带上/);
   await restart();
   await ask('还有什么问题？');
   const final = generations.at(-1);
   assert.equal(final.match(/H2/g).length, 1);
-  assert.match(final, /H2 原先选蓝色.*改为绿色.*还有什么问题/);
+  assert.match(final, /H2 原先选蓝色.*延续讨论.*核对细节.*改为绿色.*还有什么问题/);
   assert.doesNotMatch(final, /H1|甲甲甲|乙乙乙|CANDIDATE/);
-  assert.doesNotMatch(JSON.stringify([...summaries, ...generations.slice(4)]), /CANCELLED/);
+  assert.match(generations[4], /CANCELLED_紫色.*本轮执行已停止/);
+  assert.match(summaries[2], /CANCELLED_紫色.*本轮执行已停止/);
   assert.ok(f.service.calls.slice(4).every(call => call.model === 'gpt-4.1' && call.maxOutput === 1500));
   assert.doesNotMatch(JSON.stringify(f.rows()), /CANDIDATE/);
   assert.equal(f.rows().find(m => m.text === 'CANCELLED_紫色').status, 'stopped');
   const db = new DatabaseSync(join(f.root, 'home.sqlite'), { readOnly: true });
   try {
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_records WHERE kind='handoff'").get().n, 2);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM usage_records WHERE kind='handoff'").get().n, summaries.length);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   } finally { db.close(); }
 });

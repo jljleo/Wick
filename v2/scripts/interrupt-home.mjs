@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { expect } from 'playwright/test';
-import { stopCompact, voiceFixture } from './voice-fixture.mjs';
+import { stopPlayback, voiceFixture } from './voice-fixture.mjs';
 
 const out = resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) ?? 'work/verify-evidence/interrupt-' + Date.now());
 await mkdir(out, { recursive: true });
@@ -19,9 +19,12 @@ const answer = async () => {
   const from = (await f.events()).length;
   await f.send('另一个问题', '没有使用旧问题。');
   await f.wait('published', from);
-  assert.ok(await f.app.evaluate(() => !/中断样本|同一补充|无效输出/.test(globalThis.fixture.lastInput)));
+  const body = await f.app.evaluate(() => globalThis.fixture.lastInput);
+  assert.match(body, /中断样本 0.*本轮执行已中断.*中断样本 1.*同一补充.*同一补充.*本轮执行已中断/s);
+  assert.doesNotMatch(body, /本轮应被丢弃|不应显示/);
+  if (report.rejected.length) assert.match(body, /无效输出 0.*本轮执行失败/s);
   await f.wait('started', from);
-  await stopCompact(f.page, f.driver);
+  await stopPlayback(f.page, f.driver);
 };
 try {
   await f.launch();
@@ -69,6 +72,7 @@ try {
     }
     await expect(interrupted()).toHaveCount(i + 1);
     await idle();
+    await expect(f.button('重新发送')).toHaveCount(0);
     if (point === 'request') await f.release();
     assert.equal(await f.count(), before + Number(point === 'request'));
     assert.ok(!(await f.events()).slice(first).some(e => ['published','play','started'].includes(e.type)));
@@ -100,6 +104,46 @@ try {
   }
   await shot('04-rejected');
   await f.app.evaluate(() => { delete globalThis.fixture.fault.inference; });
+  const history = () => f.page.evaluate(async () => (await window.home.run({ type: 'read' })).page.items);
+  const failed = (await history()).at(-1);
+  assert.equal(failed.text, '无效输出 ' + (invalid.length - 1));
+  assert.equal(failed.status, 'failed');
+  const resend = f.button('重新发送');
+  await expect(resend).toHaveCount(1);
+  await expect(f.page.locator('[data-message="' + failed.id + '"] .outcome')).toContainText('重新发送');
+  const draft = '未发送的草稿';
+  await f.field().fill(draft);
+  await f.page.keyboard.press('Shift+Tab');
+  await expect(resend).toBeFocused();
+  await shot('05-resend-focus');
+  const before = await f.count();
+  const first = (await f.events()).length;
+  await f.app.evaluate(() => {
+    globalThis.fixture.text = '重新发送成功。';
+    globalThis.fixture.hold = 'inference';
+  });
+  await resend.click();
+  await f.wait('wire', first);
+  await expect(resend).toHaveCount(0);
+  await expect(f.field()).toHaveValue(draft);
+  const attempt = (await history()).at(-1);
+  assert.equal(attempt.status, 'running');
+  assert.equal(attempt.text, failed.text);
+  assert.notEqual(attempt.runId, failed.runId);
+  assert.notEqual(attempt.id, failed.id);
+  await f.release();
+  await f.wait('published', first);
+  await f.wait('started', first);
+  await expect(f.page.locator('[data-role="assistant"] .bubble').last()).toHaveText('重新发送成功。');
+  await expect(resend).toHaveCount(0);
+  await expect(f.field()).toHaveValue(draft);
+  await expect(f.page.locator('.outcome[data-status="failed"]')).toHaveCount(invalid.length);
+  assert.deepEqual((await history()).find(m => m.id === failed.id), failed);
+  assert.equal((await f.events()).slice(first).filter(e => e.type === 'submit').length, 1);
+  assert.equal(await f.count(), before + 1);
+  await shot('06-resent');
+  await stopPlayback(f.page, f.driver);
+  report.resent = { requests: 1, draftPreserved: true, originalPreserved: true };
   await answer();
   await f.verify();
   report.ok = true;

@@ -44,11 +44,11 @@ try {
       throw new Error('Home did not respond ' + JSON.stringify({ calls, events: events.map(e => e.type) }));
     };
     try {
-      const before = await child.prepare({ home, required: false, pending: [], published: [] });
+      await child.prepare({ home, required: false, pending: null, lastEntry: null });
       const cwd = join(folder, 'home');
       writeFileSync(join(cwd, 'AGENTS.md'), 'PROJECT_SENTINEL');
       fake.hold = 'inference';
-      const inputs = ['/login', '/skill:abc 苹果' + '甲'.repeat(2300), '同样', '同样'].map(text => ({ id: randomUUID(), text }));
+      const inputs = ['/login' + '甲'.repeat(1550), '/skill:abc 苹果' + '丙'.repeat(900), '同样', '同样'].map(text => ({ id: randomUUID(), text }));
       child.send({ type: 'start', runId, input: inputs[0], spec: lease.spec });
       await wait(() => fake.release);
       for (const input of inputs.slice(1)) child.send({ type: 'add', runId, input });
@@ -59,10 +59,10 @@ try {
       if (!answer) throw new Error(events.at(-1).error);
       const last = requests.at(-1);
       lease.cancel();
-      const published = [{ ...answer, users: inputs.map(i => i.text) }];
-      const ready = await child.prepare({ home, required: true, pending: [], published });
+      await child.prepare({ home, required: true, pending: null, lastEntry: answer.entry });
       const next = randomUUID();
-      const input = { id: randomUUID(), text: '继续' + '乙'.repeat(750) };
+      fake.usage = { input_tokens: 80, output_tokens: 2, total_tokens: 82 };
+      const input = { id: randomUUID(), text: '继续' + '乙'.repeat(1300) };
       const limited = { ...models, directory: { ...models.directory,
         model: choice => ({ ...models.directory.model(choice), contextWindow: 4000 }),
       } };
@@ -71,18 +71,17 @@ try {
       await wait(() => events.some(e => (e.answer?.runId ?? e.runId) === next));
       const second = events.at(-1).answer;
       if (!second) throw new Error(events.at(-1).error);
-      published.push({ ...second, users: [input.text] });
-      await child.prepare({ home, required: true, pending: [], published });
+      await child.prepare({ home, required: true, pending: null, lastEntry: second.entry });
       const file = readdirSync(cwd).find(f => f.endsWith('.jsonl'));
       const data = readFileSync(join(cwd, file), 'utf8');
       const childPid = child.pid();
       return {
-        ...{ before: before.before.kind, after: ready.before.kind }, separate: !!childPid && childPid !== process.pid,
+        separate: !!childPid && childPid !== process.pid,
         leaks: /fixture-|synthetic-|PROJECT_SENTINEL|apiKey|Bearer/.test(data + JSON.stringify([requests, lease.spec])) ||
           /PROJECT_SENTINEL|\/Users\/|\/private\/|fixture-|synthetic-/.test(payloads.join('')),
         measured, automaticHandoff: calls.at(-2) === 'handoff' && calls.at(-1) === 'answer' &&
-          payloads.at(-2).includes('交接摘要') && payloads.at(-2).includes('未发布候选') &&
-          payloads.at(-1).includes('此前对话的交接摘要') && !payloads.at(-1).includes('甲甲甲') &&
+          payloads.at(-2).includes('context summarization assistant') && payloads.at(-2).includes('甲甲甲') &&
+          payloads.at(-1).includes('<summary>') && payloads.at(-1).includes('丙丙丙') && !payloads.at(-1).includes('甲甲甲') &&
           data.includes('"type":"compaction"') && data.includes(second.entry),
         messages: last.messages.filter(m => m.role === 'user').map(m => inputs.findIndex(i => i.text === m.text)),
         order: answer.inputs.map(x => inputs.findIndex(i => i.id === x.id)), sameAnswer: answer.text === 'OK',
@@ -92,8 +91,6 @@ try {
     } finally { lease.cancel(); await child.close(); }
   });
   assert.equal(result.separate, true);
-  assert.equal(result.before, 'unwritten');
-  assert.equal(result.after, 'leaf');
   assert.equal(result.lost || result.leaks, false);
   assert.deepEqual(result.order, [0,1,2,3]);
   assert.deepEqual(result.messages, [0,1,2,2]);
@@ -101,7 +98,7 @@ try {
   assert.equal(result.calls.length, result.wire);
   assert.deepEqual(result.calls, ['answer', 'answer', 'handoff', 'answer']);
   assert.ok(result.automaticHandoff);
-  assert.deepEqual(result.measured, result.calls.map(kind => [kind, 60001]));
+  assert.deepEqual(result.measured, result.calls.map((kind, i) => [kind, i < 2 ? 60001 : 81]));
   await owned.verify();
   console.log(JSON.stringify({ ok: true, version, result }, null, 2));
 } finally {

@@ -1,11 +1,13 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Box, ChevronRight, ChevronUp, Gear, VolumeX } from 'reicon-react';
+import { Box, ChevronRight, ChevronUp, Gear } from 'reicon-react';
 import { modelAction, nextMode, type IslandBridge, type Mode, type Point, type PrivacyRow } from '../core/island.ts';
 import type { ModelStatus } from '../core/model.ts';
 import { PrivacyGuide } from './PrivacyGuide.tsx';
+import { IslandCompanion } from './IslandCompanion.tsx';
+import { prepaintIsland } from './island-prepaint.tsx';
+import { CompactStatus } from './CompactStatus.tsx';
 import { Button } from './ui/basic.tsx';
-import { IconButton } from './ui/controls.tsx';
 import { conversation } from './conversation.ts';
 import { Composer, History, compactResult, compactState, ReadError, StopExecution, preserveReadingPosition } from './home.tsx';
 import type { HomeBridge } from '../core/home.ts';
@@ -18,6 +20,7 @@ declare global { interface Window { island: IslandBridge; home: HomeBridge } }
 
 const root = createRoot(document.getElementById('root')!);
 let mode: Mode = 'idle';
+let cancelPrepaint: (() => void) | undefined;
 let rows: readonly PrivacyRow[] | null | undefined;
 const isOpen = () => mode === 'hover' || mode === 'pinned';
 const chat = conversation(window.home, renderIsland, isOpen);
@@ -27,6 +30,7 @@ let status: ModelStatus | undefined;
 let modelRevision = 0;
 let opening = false;
 let failed = false;
+let escapeUnavailable = false;
 let lastSurface: Surface | undefined;
 const input = () => document.querySelector('textarea');
 
@@ -56,6 +60,7 @@ async function refresh() {
   const unchanged = rows === result || (rows && result && rows.length === result.length &&
     rows.every((row, i) => row.id === result[i]?.id && row.status === result[i]?.status));
   if (!checking && unchanged) return;
+  const focusDraft = checking && mode === 'pinned';
   checking = false;
   const startup = rows === undefined;
   rows = result;
@@ -69,6 +74,7 @@ async function refresh() {
     void readModel();
   }
   renderIsland();
+  if (focusDraft) input()?.focus();
 }
 
 function ready() {
@@ -101,49 +107,50 @@ function EmptyChat() {
 }
 
 function renderIsland() {
+  if (mode !== 'idle' && cancelPrepaint) {
+    cancelPrepaint();
+    cancelPrepaint = undefined;
+  }
   const open = isOpen();
   const active = ready();
   const setup = status !== undefined && status !== 'ready';
   const showDraft = status === 'ready';
   const history = active && !!chat.items.length;
-  const result = active && !open && compactResult(chat);
-  const playback = active && chat.state?.speech.playback;
-  const caption = !open && playback && playback.caption;
+  const playback = active && !open && chat.state?.speech.playback;
+  const caption = playback && playback.caption;
   const earlierCaption = caption && playback.answerId !== chat.items.at(-1)?.id;
   const vocal = playback && playback.phase !== 'captions';
+  const result = active && !open && (compactResult(chat) ?? (escapeUnavailable && vocal && (
+    <div id="island-result" role="status">全局 Esc 不可用，点击灵动岛后按 Esc 停播。</div>
+  )));
   const notice = active && !open && (!result || vocal) ? compactState(chat) : undefined;
-  const message = caption || notice?.text;
-  const description = [message && 'island-status', result && 'island-result'].filter(Boolean).join(' ');
+  const description = [(caption || notice) && 'island-status', result && 'island-result'].filter(Boolean).join(' ');
   const surface: Surface = !active ? 'locked' : mode === 'hover' || mode === 'pinned' ? mode : 'closed';
   const error = chat.readError ?? chat.state?.blocked;
   const restore = preserveReadingPosition(open);
   const action = failed ? '重试打开设置' : status && modelAction(status);
+  const collapseHint = chat.state?.speech.playback ? '收起并继续朗读' : '收起 (Esc)';
   flushSync(() => root.render(
     <><main aria-label="Wick 灵动岛" data-mode={mode} data-locked={!active} data-setup={active && setup}
-      data-chat={active && (!setup || history || !!error)} data-caption={!!caption}>
+      data-chat={active && (!setup || history || !!error)} data-caption={!!caption} data-vocal={vocal || undefined}>
       <Button id="trigger" aria-label="展开 Wick" aria-describedby={description || undefined} hidden={open}>
-        {message && <span id="island-status" role="status" aria-label={caption ? undefined : notice?.label}
-          className={caption ? 'subtitle' : undefined}
-          data-marker={caption || vocal ? undefined : notice?.marker}>
-          {earlierCaption && <small>旧回答</small>}{message}
-        </span>}
+        {caption ? <span id="island-status" role="status" className="subtitle">
+          {earlierCaption && <small>旧回答</small>}{caption}
+        </span> : notice && <CompactStatus notice={notice} />}
       </Button>
-      {vocal && !open && <IconButton className="silence" label="停止播报" onClick={chat.silence}>
-        <VolumeX size={17} aria-hidden="true" />
-      </IconButton>}
       <section inert={!open || checking}>
-        <Hint text={open ? '收起 (Esc)' : undefined} side="left">
+        <Hint text={open ? collapseHint : undefined} side="left">
           <Button id="collapse" aria-label="收起 Wick"><ChevronUp size={18} /></Button>
         </Hint>
         {active ? <>
-          <header>Wick
+          <header>{open && !checking && <IslandCompanion chat={chat} />}Wick
             {chat.state?.recovering && <small role="status">正在恢复…</small>}
             {!showDraft && <StopExecution chat={chat} />}
             {showDraft && <Button id="models" aria-label={action} disabled={opening}>
               <Gear aria-hidden="true" size={16} />{action}
             </Button>}
           </header>
-          {history ? <History chat={chat} visible={open && !checking} /> : error ? <div />
+          {history ? <History chat={chat} visible={open && !checking} modelReady={showDraft} /> : error ? <div />
             : (!status || !chat.state) ? <div className="model-loading" role="status" aria-label="正在读取对话"><Box size={20} /></div>
             : showDraft && <EmptyChat />}
           {setup && <div><ReadError chat={chat} /><div className="setup">
@@ -171,9 +178,17 @@ renderIsland();
 const island = document.querySelector('main')!;
 let point: Point = null;
 let hit = false;
+let enterTimer: number | undefined;
 let leaveTimer: number | undefined;
+const HOVER_ENTER_MS = 260;
+
+function cancelEnter() {
+  clearTimeout(enterTimer);
+  enterTimer = undefined;
+}
 
 function transition(action: Parameters<typeof nextMode>[1]) {
+  cancelEnter();
   const next = nextMode(mode, action);
   if (mode === next) return;
   const entering = !isOpen() && (next === 'hover' || next === 'pinned');
@@ -191,7 +206,10 @@ let guideVisible = false;
 function checkPointer(allowHover = false) {
   const target = !guideVisible && point ? document.elementFromPoint(point.x, point.y) : null;
   const inside = !!target && island.contains(target);
-  if (allowHover && inside && mode === 'idle' && !target.closest('.silence')) transition('enter');
+  if (!inside) cancelEnter();
+  else if (allowHover && mode === 'idle' && !enterTimer) {
+    enterTimer = window.setTimeout(() => transition('enter'), HOVER_ENTER_MS);
+  }
   if (inside === hit) return;
   hit = inside;
   window.island.hit(hit);
@@ -202,7 +220,7 @@ function checkPointer(allowHover = false) {
 }
 
 function dismiss() {
-  transition('dismiss');
+  if (mode !== 'idle' || hit) transition('dismiss');
   if (!hit) transition('leave');
   input()?.blur();
   if (!guideVisible && document.hasFocus()) window.island.release();
@@ -211,7 +229,7 @@ function dismiss() {
 island.addEventListener('click', event => {
   const target = event.target as Element;
   if (target.closest('#collapse')) return dismiss();
-  if (target.closest('#thread, .composer button, .silence, .stop-run')) return;
+  if (target.closest('#thread, .composer button, .stop-run')) return;
   if (target.closest('#models, #setup-model')) {
     if (opening || !ready() || checking) return;
     opening = true;
@@ -227,34 +245,48 @@ island.addEventListener('click', event => {
     return;
   }
   transition('pin');
-  input()?.focus();
+  if (!checking) input()?.focus();
 });
 window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.isComposing) dismiss();
-});
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+  void chat.silence();
+  dismiss();
+}, { capture: true });
 window.addEventListener('blur', dismiss);
 new ResizeObserver(() => checkPointer()).observe(island);
-window.island.subscribe(layout => {
-  island.dataset.form = layout.notch ? 'notch' : 'pill';
-  island.style.setProperty('--rest', layout.width + 'px');
-  island.style.setProperty('--safe', layout.height + 'px');
-}, value => {
-  const moved = value?.x !== point?.x || value?.y !== point?.y;
-  point = value;
-  checkPointer(moved);
-}, state => {
-  guideVisible = state === 'visible';
-  checkPointer(state === 'paused');
-  if (state !== 'closed') dismiss();
-  else {
-    transition('pin');
-    void refresh();
-  }
-}, result => {
-  modelRevision++;
-  if (!ready() || status === result) return;
-  status = result;
-  renderIsland();
+window.island.subscribe({
+  layout(layout) {
+    if (!island.dataset.form && mode === 'idle') cancelPrepaint = prepaintIsland(island);
+    else cancelPrepaint?.();
+    island.dataset.form = layout.notch ? 'notch' : 'pill';
+    island.style.setProperty('--rest', layout.width + 'px');
+    island.style.setProperty('--safe', layout.height + 'px');
+  },
+  pointer(value) {
+    const moved = value?.x !== point?.x || value?.y !== point?.y;
+    point = value;
+    checkPointer(moved);
+  },
+  guide(state) {
+    guideVisible = state === 'visible';
+    checkPointer();
+    if (state !== 'closed') dismiss();
+    else {
+      transition('pin');
+      void refresh();
+    }
+  },
+  model(result) {
+    modelRevision++;
+    if (!ready() || status === result) return;
+    status = result;
+    renderIsland();
+  },
+  dismiss,
+  escapeUnavailable(value) {
+    escapeUnavailable = value;
+    renderIsland();
+  },
 });
 
 window.addEventListener('focus', refresh);

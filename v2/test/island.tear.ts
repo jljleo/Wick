@@ -3,7 +3,7 @@ import { nextMode, type Mode } from '../core/island.ts';
 
 type Action = { op: Parameters<typeof nextMode>[1] };
 const transitions = {
-  idle:       { enter: 'hover',      leave: 'idle',   pin: 'pinned', dismiss: 'idle' },
+  idle:       { enter: 'hover',      leave: 'idle',   pin: 'pinned', dismiss: 'suppressed' },
   hover:      { enter: 'hover',      leave: 'idle',   pin: 'pinned', dismiss: 'suppressed' },
   pinned:     { enter: 'pinned',     leave: 'pinned', pin: 'pinned', dismiss: 'suppressed' },
   suppressed: { enter: 'suppressed', leave: 'idle',   pin: 'pinned', dismiss: 'suppressed' },

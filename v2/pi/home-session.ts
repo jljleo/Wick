@@ -10,8 +10,9 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { generationError, type CallModel, type HomeModel } from '../core/home-protocol.ts';
 import type { Failure } from '../core/model.ts';
-import { diskAnswer, inputBindings } from './transcript.ts';
-import { prepareContext, visibleMessages } from './compaction.ts';
+import { estimate, limits } from '../core/budget.ts';
+import { diskAnswer, inputBindings, runEntries } from './transcript.ts';
+import { compactionSettings, compactIfNeeded, visibleMessages } from './compaction.ts';
 
 export type UserInput = { id: string; text: string };
 export type HomeSession = Awaited<ReturnType<typeof startSession>>;
@@ -47,6 +48,8 @@ export async function startSession(manager: SessionManager, runId: string, spec:
     compat: spec.adaptive ? { forceAdaptiveThinking: true } : undefined,
   };
   const forward: StreamFunction = (_model, context, options) => {
+    const kind = agent.isCompacting ? 'handoff' : 'answer';
+    if (kind === 'answer') agent.setAutoCompactionEnabled(false);
     const stream = createAssistantMessageEventStream();
     const stop = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
     const message: AssistantMessage = {
@@ -58,15 +61,19 @@ export async function startSession(manager: SessionManager, runId: string, spec:
     async function send() {
       stop.throwIfAborted();
       if (issue) throw new Error(issue);
-      const inputs = inputBindings(manager.getBranch(), runId);
-      if (!inputs.length) throw new Error('storage');
+      const inputs = inputBindings(runEntries(manager, runId), runId);
+      if (kind === 'answer' && !inputs.length) throw new Error('storage');
+      const messages = visibleMessages(context.messages);
+      if (estimate(messages, kind, spec) > limits(spec).capacity) throw new Error('context');
       const result = await call({
-        runId, requestId: randomUUID(), kind: 'answer',
-        messages: visibleMessages(context.messages), inputs,
+        runId, requestId: randomUUID(), kind, messages, inputs,
       }, stop);
       stop.throwIfAborted();
       if (!result.ok) {
-        issue = result.error;
+        if (kind === 'handoff' && !inputs.length &&
+            !['truncated', 'model', 'bad-request', 'missing-session', 'model-not-found'].includes(result.error)) {
+          issue = result.error;
+        }
         throw new Error(result.error);
       }
       if (!result.text.trim()) throw new Error('model');
@@ -76,10 +83,12 @@ export async function startSession(manager: SessionManager, runId: string, spec:
       message.stopReason = 'stop';
       stream.push({ type: 'done', reason: 'stop', message });
     }
-    void send().catch(() => {
+    void send().catch(error => {
+      const code = generationError.safeParse(error instanceof Error ? error.message : '');
+      const reason = stop.aborted ? 'cancelled' : code.success ? code.data : 'model';
+      if (kind === 'answer') issue = reason;
       message.stopReason = stop.aborted ? 'aborted' : 'error';
-      message.errorMessage = stop.aborted ? 'cancelled' : issue ?? 'model';
-      issue ??= stop.aborted ? 'cancelled' : 'model';
+      message.errorMessage = reason;
       stream.push({ type: 'error', reason: message.stopReason, error: message });
     });
     return stream;
@@ -98,7 +107,7 @@ export async function startSession(manager: SessionManager, runId: string, spec:
     await runtime.refresh({ allowNetwork: false, providers: [model.provider] });
     const settingsManager = SettingsManager.inMemory({
       cacheWarming: 'off', steeringMode: 'all', retry: { enabled: false, provider: { maxRetries: 0 } },
-      compaction: { enabled: false },
+      compaction: compactionSettings(spec),
     });
     const resourceLoader = staticResourceLoader('Wick');
     const { session } = await createAgentSession({
@@ -110,24 +119,27 @@ export async function startSession(manager: SessionManager, runId: string, spec:
       manager.appendModelChange(model.provider, model.id);
     }
     if (current.thinkingLevel !== session.thinkingLevel) manager.appendThinkingLevelChange(session.thinkingLevel);
-    session.agent.transformContext = async (_messages, parent) => {
-      if (issue) throw new Error(issue);
-      try {
-        return await prepareContext(manager, runId, spec, call, parent ? AbortSignal.any([signal, parent]) : signal);
-      } catch (error) {
-        const code = generationError.safeParse(error instanceof Error ? error.message : '');
-        issue = code.success ? code.data : 'model';
-        throw new Error(issue);
-      }
-    };
     return session;
   }
   const agent = await create().catch(async error => { await runtime.dispose(); throw error; });
 
+  async function prompt(text: string) {
+    if (agent.autoCompactionEnabled) {
+      try {
+        await compactIfNeeded(agent, spec, text);
+      } catch {
+        signal.throwIfAborted();
+        throw new Error(issue ?? 'context');
+      }
+      signal.throwIfAborted();
+    }
+    await agent.prompt(text, { expandPromptTemplates: false });
+  }
+
   function deliver(input: UserInput, steer: boolean) {
     signal.throwIfAborted();
     manager.appendCustomEntry('wick.delivery', { runId, id: input.id });
-    const task = steer ? agent.steer(input.text) : agent.prompt(input.text, { expandPromptTemplates: false });
+    const task = steer ? agent.steer(input.text) : prompt(input.text);
     writes.add(task);
     const finished = () => writes.delete(task);
     task.then(finished, finished);

@@ -16,4 +16,8 @@
 - [032 · 滚动条](https://vibedesign.tips/032-scrollbars/)　对话与草稿分别滚动。保留原生键盘滚动，输入区最多显示四行。编辑草稿时检查正在回看的旧消息位置。
 - [031 · 助手进度](https://vibedesign.tips/031-agent-loaders/)　思考和停止只占标题栏一个位置，维持现有静息尺寸。沿用结束状态的限时提示。暂不引入常驻动画和重复状态栏。
 
+## 留待探索
+
+- **动态 UI**　当固定排版难以满足资料对比或任务简报的阅读需求时，再探索按用户意图组合 Wick 预定义组件。可参考 [Thesys OpenUI](https://github.com/thesysdev/openui)。暂未选型或排期。
+
 [交互约定](../../DESIGN.md#v2-操作与反馈) · [设置窗口检查](../scripts/settings-journey.mjs) · [多轮对话检查](../scripts/reading-journey.mjs)

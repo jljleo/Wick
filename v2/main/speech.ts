@@ -63,11 +63,12 @@ export function createSpeech(ports: Ports, renderMs = 3000) {
       }
       return;
     }
-    playback.phase = 'synthesizing';
-    ports.changed();
     const generate = (text: string) => ports.synthesize(pronunciation(text), signal).catch(() => undefined);
     let next = generate(parts[0]!);
     for (const [part, text] of parts.entries()) {
+      if (active !== item) return;
+      playback.phase = 'synthesizing';
+      ports.changed();
       const audio = await next;
       if (!valid(item)) return;
       if (!audio) throw new Error('unavailable');

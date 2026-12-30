@@ -40,15 +40,17 @@ async function fixture(t, missing) {
            export function createAgentSession() {}
            export function createExtensionRuntime() {}
            export class AgentSession {
-             prompt() {} steer() {} clearQueue() {} waitForIdle() {} abort() {} dispose() {}
+             compact() {} setAutoCompactionEnabled() {} prompt() {} steer() {} clearQueue() {} waitForIdle() {} abort() {} dispose() {}
              getSteeringMessages() {}
            }
+           export function convertToLlm() {} export function estimateTokens() {}
            export class SessionManager {
              static open() {} static create() {} appendCustomEntry() {} appendCompaction() {} getLeafId() {}
              appendModelChange() {} appendThinkingLevelChange() {}
-             buildSessionContext() {} getBranch() {} branch() {} resetLeaf() {} buildContextEntries() {}
+             buildSessionContext() {} getLeafEntry() {} getEntry() {} appendMessage() {}
+             appendContextEdit() {} appendCustomMessageEntry() {}
            }
-           export class SettingsManager { static inMemory() {} }
+           export class SettingsManager { static inMemory() {} applyOverrides() {} }
            export class ModelRuntime {
              registerNativeProvider() {}
              static async create() {
@@ -125,7 +127,8 @@ test('V2 SDK: a moved OAuth page or missing public export stops the build', asyn
 
 test('V2 SDK: Home requires persistence, steering, cancellation and summaries', async t => {
   for (const name of ['createAgentSession', 'createExtensionRuntime', 'registerNativeProvider', 'createAssistantMessageEventStream',
-    'steer', 'waitForIdle', 'abort', 'clearQueue', 'appendCustomEntry', 'resetLeaf',
+    'compact', 'setAutoCompactionEnabled', 'convertToLlm', 'estimateTokens', 'applyOverrides',
+    'steer', 'waitForIdle', 'abort', 'clearQueue', 'appendCustomEntry', 'appendContextEdit', 'appendCustomMessageEntry', 'appendMessage',
     'appendCompaction', 'buildSessionContext', 'inMemory',
     'calculateCost', 'appendModelChange', 'appendThinkingLevelChange']) {
     await assert.rejects(checkPi(await fixture(t, name)), /运行接口/, name);

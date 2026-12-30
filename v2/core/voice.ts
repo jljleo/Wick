@@ -1,3 +1,5 @@
+import type { Token, Tokens } from 'marked';
+import { inlineTokens, literalOperator, markdownTokens } from './markdown.ts';
 import { z } from 'zod';
 
 export const synthesis = z.object({ id: z.uuid(), text: z.string().min(1).max(480) }).strict();
@@ -28,6 +30,13 @@ export type Feedback = z.infer<typeof feedback>;
 
 function spokenLink(link: string, offset: number, line: string) {
   const hint = '链接请看文字';
+  const close = link.match(/(\*{1,3}|_{1,3}|~~|\x60)(?=[\p{Script=Han}.,;:!]|$)/u);
+  if (close) {
+    const prefix = line.slice(0, offset);
+    const opener = prefix.match(/(?:^|[^\w*_~\x60])(\*{1,3}|_{1,3}|~~|\x60)(?:[^\s*_~\x60][^*_~\x60]*)?$/u);
+    const suffix = link.slice(close.index);
+    if (opener?.[1] === close[0] && !/[/?=#&]/.test(pronunciation(suffix))) return hint + suffix;
+  }
   const address = link.replace(/^(?:https?:\/\/)?(?:www\.)?/i, '')
     .replace(/^(?:[^./?#,;!:@]+:[^/?#@]*|[^/?#@\p{Script=Han}]+)@/u, '');
   const domain = address.match(/^(?:[\w-]+\.)*\p{Script=Han}+\.\p{Script=Han}+|^[^./:?#]+\.[\p{L}\p{N}-]+/u)?.[0];
@@ -63,34 +72,52 @@ export function pronunciation(text: string) {
   return text.replace(currencyRate, '$1每$2');
 }
 
+function omitAddresses(text: string) {
+  return text.replace(/(?:https?:\/\/(?:www\.)?|www\.)(?:(?!https?:\/\/|www\.)[^\s。，；、！？：）（【】《》「」“”()<>])+/giu, spokenLink);
+}
+
+function spokenInline(text: string, tokens: Token[] | undefined, depth: number): string {
+  const masked = omitAddresses(text);
+  return spoken(tokens && masked === text ? tokens : inlineTokens(masked), depth + 1);
+}
+
+function spoken(tokens: Token[], depth = 0): string {
+  if (depth > 32) throw new RangeError('Markdown nesting limit');
+  return tokens.map((token, index) => {
+    const children = () => 'tokens' in token && token.tokens ? spoken(token.tokens, depth + 1) : '';
+    switch (token.type) {
+      case 'code': return '\n代码请看文字。\n';
+      case 'table': {
+        const rows: Tokens.TableCell[][] = token.rows;
+        const lines = token.raw.split('\n').slice(2);
+        const rest = rows.map((row, i) => !row[0] || lines[i]?.includes('|') ? '' : spokenInline(row[0].text, row[0].tokens, depth));
+        return '\n表格请看文字。\n' + rest.filter(Boolean).join('\n') + '\n';
+      }
+      case 'codespan': return token.text.length > 32 ? '代码请看文字' : token.text;
+      case 'def': case 'checkbox': return '';
+      case 'hr': case 'space': case 'br': return '\n';
+      case 'list': return spoken(token.items, depth + 1);
+      case 'heading': case 'paragraph': return spokenInline(token.text, token.tokens, depth) + '\n';
+      case 'blockquote': case 'list_item': return children() + '\n';
+      case 'image': return token.text;
+      case 'em': case 'strong':
+        return literalOperator(tokens, index) ? token.raw : children();
+      case 'del': case 'link': return children();
+      case 'escape': return token.text;
+      case 'text': return token.tokens ? spokenInline(token.text, token.tokens, depth) : token.text;
+      default: return omitAddresses(token.raw);
+    }
+  }).join('');
+}
+
 function readable(text: string) {
-  const lines: string[] = [];
-  const rows = text.split(/\r?\n/);
-  const separator = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
-  let fence = '', table = false;
-  for (const [index, line] of rows.entries()) {
-    const marker = /^\s*(\x60{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (!fence) { fence = marker; lines.push('代码请看文字。'); }
-      else if (marker.startsWith(fence)) fence = '';
-      continue;
-    }
-    if (fence) continue;
-    if (line.includes('|') && (table || separator.test(rows[index + 1] ?? ''))) {
-      if (!table) lines.push('表格请看文字。');
-      table = true;
-      continue;
-    }
-    table = false;
-    const clean = line.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|>\s*)/, '')
-      .replace(/!?\[([^\]]{1,300})\]\([^)]*\)/g, '$1')
-      .replace(/(?:https?:\/\/(?:www\.)?|www\.)(?:(?!https?:\/\/|www\.)[^\s。，；、！？：）（【】《》「」“”()<>])+/giu, spokenLink)
-      .replace(/\x60([^\x60]*)\x60/g, (_, value: string) => value.length > 32 ? '代码请看文字' : value)
-      .replace(/__([^_]+)__/g, '$1')
-      .replace(/[*~]{2,}/g, '').trim();
-    if (clean) lines.push(clean);
+  const tokens = markdownTokens(text);
+  if (!tokens) return /[`~|]|^ {4}/m.test(text) ? ['请看文字。'] : text.split(/\r?\n/).map(omitAddresses);
+  try {
+    return spoken(tokens).split(/\r?\n/);
+  } catch {
+    return ['请看文字。'];
   }
-  return lines;
 }
 
 export function speechParts(text: string) {

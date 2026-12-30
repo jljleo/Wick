@@ -37,6 +37,12 @@ try {
   page.setDefaultTimeout(4000);
   profile = await app.evaluate(({ app }) => app.getPath('userData'));
   assert.ok(basename(profile).startsWith('wick-v2-smoke-'));
+  const menuIcon = await app.evaluate(({ app, nativeImage }) => {
+    const root = app.isPackaged ? app.getAppPath() : process.cwd() + '/v2';
+    const image = nativeImage.createFromPath(root + '/dist/icons/WickTemplate.png');
+    return { ...image.getSize(), scales: image.getScaleFactors().sort() };
+  });
+  assert.deepEqual(menuIcon, { width: 18, height: 18, scales: [1, 2] });
   const island = page.locator('main');
   const mode = value => expect(island).toHaveAttribute('data-mode', value);
   await expect(island).toBeVisible();
@@ -136,7 +142,17 @@ try {
   await page.locator('#collapse').click();
   await mode('idle');
   await move(0, 14);
-  await mode('hover');
+  await page.waitForTimeout(100);
+  await expect(island).toHaveAttribute('data-mode', 'idle');
+  await move(-330, 150);
+  await page.waitForTimeout(260);
+  await expect(island).toHaveAttribute('data-mode', 'idle');
+  const entered = await page.evaluate(() => performance.now());
+  await move(0, 14);
+  await page.waitForFunction(() => document.querySelector('main').dataset.mode === 'hover');
+  const dwell = await page.evaluate(start => performance.now() - start, entered);
+  assert.ok(dwell >= 250, `hover opened too early after ${dwell}ms`);
+  console.error('Cursor move to observed hover (ms)', dwell);
   await expect(settings).toBeVisible();
   await expect(checklist).toContainText('受限制');
   await expect(checklist.getByRole('button', { name: '查看，打开麦克风设置' })).toHaveText('查看');
@@ -223,6 +239,10 @@ try {
   await expect(input).toBeVisible();
   await expect(page.locator('.empty-chat')).toHaveText('');
   await expect(page.locator('.empty-chat svg')).toBeVisible();
+  const mascot = island.locator('header .xiaowai');
+  await expect(mascot).toHaveAttribute('data-motion', 'wake');
+  await expect(mascot).toHaveAttribute('aria-hidden', 'true');
+  await expect(mascot).toHaveCSS('width', '28px');
   await expect.poll(width).toBe(640);
   await page.waitForFunction(() => !document.getAnimations().length);
   const middle = await page.locator('.empty-chat').boundingBox();
@@ -252,6 +272,7 @@ try {
   await expect.poll(async () => (await state()).passthrough).toBe(false);
   await page.keyboard.press('Escape');
   await mode('suppressed');
+  await expect(mascot).toHaveCount(0);
   await expect.poll(async () => (await state()).focused).toBe(false);
   await expect.poll(width).toBe(layout.width);
   await move(-330, 150);
@@ -271,6 +292,12 @@ try {
   await mode('hover');
   await expect(input).toHaveValue('wick-v2');
   assert.equal(await island.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+  await expect(mascot).toBeVisible();
+  assert.ok(await mascot.evaluate(async svg => {
+    const frame = svg.innerHTML;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return frame === svg.innerHTML;
+  }), 'reduced motion keeps the mascot still');
   await move(-330, 150);
   await mode('idle');
   await app.evaluate(({ BrowserWindow }) => {
@@ -503,7 +530,7 @@ try {
   await move(-330, 160);
   await mode('idle');
   assert.deepEqual([consoleErrors, pageErrors], [[], []]);
-  baseline = { layout, host, previewWidth, previewHeight, scales };
+  baseline = { layout, host, previewWidth, previewHeight, scales, menuIcon };
 } finally {
   await app.close();
   if (profile && dirname(profile) === resolve(tmpdir()) && basename(profile).startsWith('wick-v2-smoke-')) {

@@ -62,7 +62,6 @@ test('atomic publication covers all accepted input ids, keeps duplicate text, an
   assert.throws(() => store.received(op, '改动正文'));
   assert.notEqual(first.id, second.id);
   assert.throws(() => send(store, '重叠执行', randomUUID()));
-  store.begin(runId, { kind: 'unwritten' });
   const early = req(runId, [first.id]);
   store.sent(early);
   assert.throws(() => store.sent({ ...early, requestId: randomUUID() }), /stale/);
@@ -89,7 +88,7 @@ test('atomic publication covers all accepted input ids, keeps duplicate text, an
   assert.deepEqual(page.items.map(m => m.text), ['同样','同样','正式回答']);
   assert.deepEqual(page.items.map(m => m.id), [first.id, second.id, id]);
   assert.equal(next.received(op, '同样'), first.id);
-  assert.deepEqual(next.prepare().published, [{ ...answer(actual), users: ['同样','同样'] }]);
+  assert.deepEqual(next.prepare(), { home, required: true, lastEntry: answer(actual).entry, pending: null });
   const db = new DatabaseSync(join(dir, 'home.sqlite'), { readOnly: true });
   assert.deepEqual(db.prepare('SELECT kind FROM usage_records ORDER BY rowid').all().map(r => r.kind), ['answer','answer','handoff']);
   assert.equal(db.prepare("SELECT name FROM pragma_table_info('home') WHERE name='keep_warm'").get(), undefined);
@@ -146,7 +145,6 @@ test('a failed write rolls back both sides of publication and blocks invalid inp
   t.after(() => reader.close());
   const runId = randomUUID();
   const first = send(store, '测试', runId);
-  store.begin(runId, { kind: 'unwritten' });
   const actual = req(runId, [first.id]);
   assert.throws(() => store.sent(req(runId, [randomUUID()])));
   store.sent(actual);
@@ -185,20 +183,21 @@ test('prepare scales without per-turn SQLite queries and preserves multi-input r
   const dir = await newProfile(t);
   const store = openHomeStore(dir);
   t.after(() => store.close());
-  const expected = [];
   for (let i = 0; i < 40; i++) {
     const runId = randomUUID();
     const first = send(store, '主问题 ' + i, runId);
     const second = i % 3 === 0 ? send(store, '补充 ' + i, runId) : null;
-    store.begin(runId, { kind: 'unwritten' });
     const inputs = second
       ? [{ id: first.id, entry: 'u1-' + i }, { id: second.id, entry: 'u2-' + i }]
       : [{ id: first.id, entry: 'u1-' + i }];
     store.sent({ runId, requestId: randomUUID(), kind: 'answer', inputs });
     const ans = { runId, entry: 'a-' + i, text: '回答 ' + i, inputs };
     store.publish(ans);
-    expected.push({ ...ans, users: second ? ['主问题 ' + i, '补充 ' + i] : ['主问题 ' + i] });
+    assert.ok(store.answer(store.history().items.at(-1).id) === ans.text);
   }
+  const runId = randomUUID();
+  const inputs = ['原问题', '相同', '相同'].map(text => send(store, text, runId));
+  store.finish(runId, 'stopped');
   let preparedCount = 0;
   const origPrepare = DatabaseSync.prototype.prepare;
   t.mock.method(DatabaseSync.prototype, 'prepare', function (...args) {
@@ -206,6 +205,6 @@ test('prepare scales without per-turn SQLite queries and preserves multi-input r
     return origPrepare.apply(this, args);
   });
   const state = store.prepare();
-  assert.deepEqual(state.published, expected);
+  assert.deepEqual(state, { home: store.home, lastEntry: 'a-39', required: true, pending: { runId, status: 'stopped', inputs } });
   assert.ok(preparedCount <= 6, `expected bounded prepare statements, got ${preparedCount}`);
 });

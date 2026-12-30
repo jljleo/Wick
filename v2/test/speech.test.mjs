@@ -48,6 +48,35 @@ test('readable parts retain long prose, numbers, negations and mixed language; l
   assert.match(spoken, /文档/);
 });
 
+test('nested Markdown leaves only the answer in speech and captions', async t => {
+  const f = await setup(t);
+  f.speech.surface('closed');
+  f.speech.published(randomUUID(), '> - 是**用户和对话助手的关系**，*请*看 _[说明](https://example.org)_。');
+  const answer = '是用户和对话助手的关系，请看 说明。';
+  assert.equal(f.pending[0].text, answer);
+  f.pending[0].gate.resolve(fakeAudio);
+  await until(() => f.plays.length === 1);
+  f.plays[0].start();
+  assert.equal(f.active.caption, answer);
+  f.plays[0].gate.resolve();
+});
+
+test('digits and a trailing URL do not leave unmatched emphasis in speech', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('第1**步**，**请参阅 https://example.org**。'), ['第1步，请参阅 链接请看文字。']);
+});
+
+test('quoted code and tables stay on screen, while literal operators and identifiers survive', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts([
+    '> > ### *说明*', '> ```ts', '> privateCode', '> ```',
+    '> A | B', '> --- | ---', '> tableOnly | 12',
+    '2*3*4、x*y*z、2 ** 3、2**3**4。',
+    'user_full_name、**看 `_id_`**。', '> 1. **https://example.org**。',
+  ].join('\n')), ['说明', '代码请看文字。', '表格请看文字。', '2*3*4、x*y*z、2 ** 3、2**3**4。',
+    'user_full_name、看 _id_。', '链接请看文字。']);
+});
+
 test('math, alternative notation and instructions adjacent to a URL remain readable', async () => {
   const { speechParts } = await import('../core/voice.ts');
   const spoken = speechParts([
@@ -476,4 +505,70 @@ test('both synthesis and output failure set a recoverable speech notice without 
     assert.equal(f.speech.state().unavailable, true);
     assert.equal(f.pending.length, 1);
   }
+});
+
+test('code samples cannot close the outer block or swallow a following warning', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  const text = ['```md', '> ```js', 'let secret = 123', '```', '**不要付款**。'].join('\n');
+  assert.deepEqual(speechParts(text), ['代码请看文字。', '不要付款。']);
+  assert.deepEqual(speechParts('> ```\n> 代码\n下一条是**不要**。'), ['代码请看文字。', '下一条是不要。']);
+});
+
+test('a number continuing a paragraph is not an ordered list marker', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('总金额是\n128. Do not pay yet.'), ['总金额是','128.', 'Do not pay yet.']);
+});
+
+test('emphasis can cross a line break or end at a URL without swallowing a warning', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('是用户和**对话\n助手的关系**。'), ['是用户和对话', '助手的关系。']);
+  assert.deepEqual(speechParts('**参考 https://example.org**不要 付款 128 元。'), ['参考 链接请看文字不要 付款 128 元。']);
+});
+
+test('single-column tables and compact separators produce only the table prompt', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('| 数额 |\n|---|\n| 128 元 |\n\n| A | B |\n| - | - |\n| x | y |'), ['表格请看文字。','表格请看文字。']);
+});
+
+test('emphasis inside an opaque URL must not become separate spoken text', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('见 https://example.org/a?token=abc*abc*def，注意。'), ['见 链接请看文字，注意。']);
+});
+
+test('a prose warning directly below the last row remains audible', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('A | B\n--- | ---\n12 | 34\n**不要**付款。'), ['表格请看文字。','不要付款。']);
+});
+
+test('plain prose beyond the layout budget still reaches the final sentence', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  const text = '内容。'.repeat(22_000) + '不要付款。';
+  assert.equal(speechParts(text).at(-1), '不要付款。');
+});
+
+test('completed emphasis before a URL never reveals a path or a query with delimiters', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  for (const text of ['__重要__ 见 https://example.org/a_b_说明?token=123。', '**重要** 见 https://example.org/a*中文?token=123。']) {
+    assert.deepEqual(speechParts(text), ['重要 见 链接请看文字。']);
+  }
+  assert.deepEqual(speechParts('**参考 https://example.org**. See next.'), ['参考 链接请看文字.', 'See next.']);
+  assert.deepEqual(speechParts('A|B\n---|---\nhttps://example.org|支付 128 元\n不要付款。'), ['表格请看文字。', '不要付款。']);
+});
+
+test('pipes in a bare URL are never assumed to separate table cells in prose', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('见 https://example.org/a|b?token=123，别付款。'), ['见 链接请看文字，别付款。']);
+  assert.deepEqual(speechParts('总计2*3.5*4元。'), ['总计2*3.5*4元。']);
+});
+
+test('the closing emphasis at a URL precedes punctuation and billing rates', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('**参考 https://example.org**,不要支付 128 元。'), ['参考 链接请看文字,不要支付 128 元。']);
+  assert.deepEqual(speechParts('**参考 https://example.org**不要付500元/年。'), ['参考 链接请看文字不要付500元/年。']);
+});
+
+test('a mark in an identifier or a formula cannot expose an address suffix', async () => {
+  const { speechParts } = await import('../core/voice.ts');
+  assert.deepEqual(speechParts('下载 foo_bar https://example.org/file_文档/secret.pdf。'), ['下载 foo_bar 链接请看文字。']);
+  assert.deepEqual(speechParts('2*3 = 6，参考 https://example.org/*中文/secret.pdf。'), ['2*3 = 6，参考 链接请看文字。']);
 });

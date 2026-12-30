@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Publication } from '../core/home-protocol.ts';
-import { diskAnswer, inputBindings, openTranscript, position } from '../pi/transcript.ts';
+import { diskAnswer, inputBindings, openTranscript } from '../pi/transcript.ts';
 import { homeDriver } from '../pi/home-driver.ts';
 
 type Action = 'send' | 'candidate' | 'publish' | 'stop' | 'restart' | 'marker' | 'recover';
@@ -22,12 +22,12 @@ async function fixture() {
   let session = openTranscript(folder, store.home, false);
   let live: string | undefined, candidate: Publication | undefined;
   const text = '相同的输入';
+  const candidates = new Map<string, number>();
   return {
     async apply(action: Action) {
       if (action === 'send') {
         const id = live ?? randomUUID();
         const input = store.accept({ operationId: randomUUID(), text }, id, owner);
-        if (!live) store.begin(id, position(session));
         live = id;
         session.appendCustomEntry('wick.delivery', { id: input.id, runId: id });
         session.appendMessage({ role: 'user', content: text, timestamp: 1 });
@@ -46,6 +46,7 @@ async function fixture() {
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
           api: 'openai-responses', provider: 'wick-home', model: 'fixture', stopReason: 'stop' });
         candidate = diskAnswer(session, live!);
+        candidates.set(live!, (candidates.get(live!) ?? 0) + 1);
       } else if (action === 'publish') {
         if (store.publish(candidate!)) live = undefined;
       } else if (action === 'stop') {
@@ -57,9 +58,16 @@ async function fixture() {
           store = openHomeStore(root);
           live = undefined;
         }
+        await driver.close();
         const state = await driver.prepare(store.prepare());
         if (action !== 'marker') store.restored(state);
         session = openTranscript(folder, store.home, true);
+        const messages = session.buildSessionContext().messages;
+        const history = store.history().items;
+        const answers = history.filter(m => m.role === 'assistant');
+        assert.equal(messages.filter(m => m.role === 'user').length, history.length - answers.length);
+        assert.equal(messages.filter(m => m.role === 'assistant').length,
+          answers.reduce((n, m) => n + candidates.get(m.runId)!, 0));
       }
     },
     observe(): State {
@@ -69,7 +77,7 @@ async function fixture() {
         history: items.map(m => m.role === 'assistant' ? 'answer' : m.status),
         waiting: current.length,
         covered: candidate && current[0]?.runId === candidate.runId ? candidate.inputs.length : 0,
-        candidate: !!candidate, restore: store.prepare().pending.length > 0,
+        candidate: !!candidate, restore: store.hasPending(),
       };
     },
     async close() {

@@ -16,7 +16,8 @@ const home = resolve('work/local-model');
 const server = resolve(process.env.WICK_TEST_LLAMA_SERVER || join(home, 'bin/llama-server'));
 const root = resolve('work/verify-evidence');
 await mkdir(root, { recursive: true });
-const output = await mkdtemp(join(root, 'local-model-' + Date.now() + '-'));
+const output = process.argv[2] ? resolve(process.argv[2]) : await mkdtemp(join(root, 'local-model-' + Date.now() + '-'));
+await mkdir(output, { recursive: true });
 const report = { ok: false, output, provider, adapter, syntheticCredentials: true, simulatedPermissions: true,
   liveProvider: 'untested', runs: [], pageErrors: [], consoleErrors: [] };
 const stop = new AbortController();
@@ -48,7 +49,8 @@ async function journey(owned, route, name, restart) {
   const app = await owned.launch(true);
   const abort = () => { void app.close().catch(() => {}); };
   stop.signal.addEventListener('abort', abort, { once: true });
-  const row = { restart, pid: app.process().pid };
+  const child = app.process();
+  const row = { restart, pid: child.pid };
   report.runs.push(row);
   try {
     stop.signal.throwIfAborted();
@@ -102,7 +104,7 @@ async function journey(owned, route, name, restart) {
     row.exit = await exitByUser(app, page, restart ? 'shortcut' : 'button');
   } finally {
     stop.signal.removeEventListener('abort', abort);
-    if (app.process().exitCode === null) await app.close();
+    if (child.exitCode === null && child.signalCode === null) await app.close();
   }
 }
 

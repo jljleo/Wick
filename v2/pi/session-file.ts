@@ -4,10 +4,10 @@ import type { Publication } from '../core/home-protocol.ts';
 
 export function sessionFile(root: string, home: string) {
   if (!lstatSync(root).isDirectory()) throw new Error('recovery');
-  const files = readdirSync(root).filter(name => name.endsWith('.jsonl'));
+  const files = readdirSync(root).filter(name => name.endsWith('_' + home + '.jsonl'));
   if (!files.length) return;
   const name = files[0];
-  if (!name || files.length !== 1 || !name.endsWith('_' + home + '.jsonl')) throw new Error('recovery');
+  if (!name || files.length !== 1) throw new Error('recovery');
   const path = join(root, name);
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.nlink !== 1) throw new Error('recovery');
@@ -39,7 +39,8 @@ export function assistantText(content: unknown) {
 export function confirmLastDiskAnswer(root: string, home: string, answer: Pick<Publication, 'entry' | 'text'>) {
   const { lines, truncatedHead } = readSessionTail(root, home, Buffer.byteLength(JSON.stringify(answer.text)) + 64 * 1024, 'storage');
   if (lines.length < (truncatedHead ? 1 : 2)) throw new Error('storage');
-  const entry = JSON.parse(lines.at(-1)!);
+  const tail = JSON.parse(lines.at(-1)!);
+  const entry = tail.type === 'compaction' && tail.parentId === answer.entry ? JSON.parse(lines.at(-2)!) : tail;
   const m = entry.message;
   if (entry.type === 'message' && entry.id === answer.entry && m?.role === 'assistant' &&
       m.stopReason === 'stop' && Array.isArray(m.content) && m.content.length === 1 &&

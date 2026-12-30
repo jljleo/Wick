@@ -8,7 +8,7 @@ import {
   historyPage, preferences, type Preference, type Submission, type HomeError,
 } from '../core/home.ts';
 import {
-  checkpoint, inputRef, publication, tokens, type Checkpoint, type ModelRequest, type Prepare,
+  inputRef, pendingRun, publication, tokens, type ModelRequest, type PendingRun, type Prepare,
   type Prepared, type Publication, type Tokens,
 } from '../core/home-protocol.ts';
 import type { Selection } from '../core/model.ts';
@@ -75,32 +75,6 @@ function createDatabase(path: string) {
   }
 }
 
-function groupPublished(rows: Record<string, unknown>[]): Prepare['published'] {
-  const published: Prepare['published'] = [];
-  for (let i = 0; i < rows.length;) {
-    const head = rows[i]!;
-    const runId = String(head.runId);
-    const covered = head.covered;
-    let entry: unknown;
-    let text: unknown;
-    const inputs: { id: string; entry: string }[] = [];
-    const users: string[] = [];
-    while (i < rows.length && String(rows[i]!.runId) === runId) {
-      const row = rows[i++]!;
-      if (row.role === 'assistant') {
-        entry = row.entry;
-        text = row.text;
-      } else if (row.role === 'user') {
-        users.push(z.string().parse(row.text));
-        if (row.requested === 1) inputs.push(inputRef.parse({ id: row.id, entry: row.entry }));
-      }
-    }
-    if (inputs.length !== covered || users.length !== covered) throw new Error('recovery');
-    published.push({ ...publication.parse({ runId, entry, text, inputs }), users });
-  }
-  return published;
-}
-
 export function openHomeStore(profile: string) {
   const path = join(profile, 'home.sqlite');
   const existing = lstatSync(path, { throwIfNoEntry: false });
@@ -126,8 +100,9 @@ export function openHomeStore(profile: string) {
   let answerStmt: ReturnType<DatabaseSync['prepare']>;
   let originalStmt: ReturnType<DatabaseSync['prepare']>;
   let prefsStmt: ReturnType<DatabaseSync['prepare']>;
-  let pendingStmt: ReturnType<DatabaseSync['prepare']>;
-  let publishedStmt: ReturnType<DatabaseSync['prepare']>;
+  const pending = new Map<string, PendingRun['status']>();
+  let inputsStmt: ReturnType<DatabaseSync['prepare']>;
+  let lastEntryStmt: ReturnType<DatabaseSync['prepare']>;
   let hasFileStmt: ReturnType<DatabaseSync['prepare']>;
   try {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF');
@@ -141,10 +116,14 @@ export function openHomeStore(profile: string) {
     answerStmt = db.prepare("SELECT text FROM messages WHERE id=? AND role='assistant'");
     originalStmt = db.prepare('SELECT text FROM messages WHERE id=?');
     prefsStmt = db.prepare('SELECT voice,captions FROM home WHERE singleton=1');
-    pendingStmt = db.prepare(`SELECT id,start_position FROM executions
-      WHERE restored=0 AND status!='running' AND start_position IS NOT NULL ORDER BY rowid`);
-    publishedStmt = db.prepare(`SELECT e.id AS runId,e.covered,m.role,m.id,m.entry_id AS entry,m.text,m.requested
-      FROM executions e LEFT JOIN messages m ON m.run_id=e.id WHERE e.status='completed' ORDER BY e.rowid, m.ordinal`);
+    for (const row of db.prepare(`SELECT id,status FROM executions
+      WHERE restored=0 AND status IN ('stopped','failed','interrupted') ORDER BY rowid`).all()) {
+      pending.set(z.uuid().parse(row.id), pendingRun.shape.status.parse(row.status));
+    }
+    inputsStmt = db.prepare("SELECT id,text FROM messages WHERE run_id=? AND role='user' ORDER BY ordinal");
+    lastEntryStmt = db.prepare(`SELECT coalesce(e.restore_entry,m.entry_id) AS entry FROM executions e
+      LEFT JOIN messages m ON m.run_id=e.id AND m.ordinal=0 WHERE e.restored=1
+      AND (e.status='completed' OR e.restore_entry IS NOT NULL) ORDER BY e.rowid DESC LIMIT 1`);
     hasFileStmt = db.prepare('SELECT has_file FROM home');
   } catch (error) {
     db.close();
@@ -188,8 +167,8 @@ export function openHomeStore(profile: string) {
     const answer = publication.parse(value);
     return transaction(() => {
       const { runId, inputs } = answer;
-      const run = db.prepare("SELECT start_position FROM executions WHERE id=? AND status='running'").get(runId);
-      if (!run?.start_position) return null;
+      const run = db.prepare("SELECT 1 FROM executions WHERE id=? AND status='running'").get(runId);
+      if (!run) return null;
       const count = db.prepare('SELECT count(*) AS n FROM messages WHERE run_id=?').get(runId)?.n;
       if (count !== inputs.length) return null;
       if (!isDeepStrictEqual(inputs, references(runId))) throw new Error('storage');
@@ -203,22 +182,20 @@ export function openHomeStore(profile: string) {
   }
 
   function prepare(): Prepare {
-    const pending = pendingStmt.all().map(row => ({
-      runId: z.uuid().parse(row.id), before: checkpoint.parse(JSON.parse(String(row.start_position))),
-    }));
-    return { home, required: hasFileStmt.get()?.has_file === 1, pending, published: groupPublished(publishedStmt.all()) };
+    const entry = lastEntryStmt.get()?.entry;
+    const next = pending.entries().next().value;
+    return {
+      home, required: hasFileStmt.get()?.has_file === 1, lastEntry: typeof entry === 'string' ? entry : null,
+      pending: next ? pendingRun.parse({ runId: next[0], status: next[1], inputs: inputsStmt.all(next[0]) }) : null,
+    };
   }
 
   return {
-    home, accept, received, publish, prepare,
+    home, accept, received, publish, prepare, hasPending: () => pending.size > 0,
     confirm(answer: Publication) { confirmLastDiskAnswer(join(profile, 'home'), home, answer); },
-    begin(runId: string, before: Checkpoint) {
-      requireChange(db.prepare(`UPDATE executions SET start_position=? WHERE id=? AND status='running' AND start_position IS NULL`)
-        .run(JSON.stringify(before), runId).changes);
-    },
     sent(request: ModelRequest) {
       transaction(() => {
-        if (!db.prepare("SELECT 1 FROM executions WHERE id=? AND status='running' AND start_position IS NOT NULL").get(request.runId)) {
+        if (!db.prepare("SELECT 1 FROM executions WHERE id=? AND status='running'").get(request.runId)) {
           throw new Error('stale');
         }
         if (request.kind === 'answer' && db.prepare('SELECT 1 FROM messages WHERE run_id=? AND ordinal=? AND requested=1')
@@ -234,8 +211,9 @@ export function openHomeStore(profile: string) {
     },
     finish(runId: string, status: 'failed' | 'interrupted' | 'stopped', error: HomeError | null = null) {
       const stored = error && (storedErrors[error] ?? error);
-      const saved = db.prepare(`UPDATE executions SET status=?,error=?,restored=(start_position IS NULL)
+      const saved = db.prepare(`UPDATE executions SET status=?,error=?
         WHERE id=? AND status='running'`).run(status, stored, runId).changes === 1;
+      if (saved) pending.set(runId, status);
       if (saved && error && error !== stored) {
         recentErrors.set(runId, error);
         if (recentErrors.size > 40) {
@@ -245,15 +223,16 @@ export function openHomeStore(profile: string) {
       }
       return saved;
     },
-    restored(result: Prepared) {
+    restored({ restored }: Prepared) {
+      if (!restored) return;
+      const { runId, marker, inputs } = restored;
       transaction(() => {
-        for (const { runId, marker, inputs } of result.restored) {
-          bind(runId, inputs, false);
-          requireChange(db.prepare(`UPDATE executions SET restored=1,restore_entry=?
-            WHERE id=? AND status IN ('failed','interrupted','stopped') AND restored=0`).run(marker, runId).changes);
-        }
-        if (result.before.kind !== 'unwritten') db.exec('UPDATE home SET has_file=1');
+        bind(runId, inputs, false);
+        requireChange(db.prepare(`UPDATE executions SET restored=1,restore_entry=?
+          WHERE id=? AND status IN ('failed','interrupted','stopped') AND restored=0`).run(marker, runId).changes);
+        db.exec('UPDATE home SET has_file=1');
       });
+      pending.delete(runId);
     },
     history(before = Number.MAX_SAFE_INTEGER, limit = 40) {
       const rows = historyStmt.all(before, limit + 1);

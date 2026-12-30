@@ -9,21 +9,23 @@ export async function replayLast(page) {
   assert.deepEqual(await page.evaluate(answerId => window.home.run({ type: 'read-aloud', answerId }), answerId), { kind: 'ok' });
 }
 
-export async function stopCompact(page, driver) {
+export async function stopPlayback(page, driver) {
   const mode = await driver.island.getAttribute('data-mode');
   const expanded = mode === 'hover' || mode === 'pinned';
   const stop = page.getByRole('button', { name: '停止播报', exact: true });
+  await expect(stop).toHaveCount(0);
   if (expanded) {
     await expect(page.locator('header')).toBeVisible();
     await expect(page.locator('header')).not.toContainText(/准备播报|正在播报/);
-    await expect(stop).toHaveCount(0);
-    await driver.away();
-    await page.keyboard.press('Escape');
+  } else {
+    await driver.expand();
   }
+  await driver.away();
+  await page.keyboard.press('Escape');
   await expect(page.locator('section')).toHaveAttribute('inert', '');
-  await stop.click();
   await expect(stop).toHaveCount(0);
   await expect.poll(() => page.evaluate(async () => (await window.home.run({ type: 'read' })).state.speech.playback)).toBeNull();
+  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
   if (expanded) {
     await driver.expand();
     if (mode === 'pinned') await page.getByRole('textbox', { name: '给 Wick 发消息' }).click();
@@ -49,7 +51,7 @@ export async function voiceFixture(packaged, executable) {
     driver = await driveIsland(app, page);
     await driver.expand();
     await expect(field()).toBeVisible();
-    await app.evaluate(({ app, ipcMain, BrowserWindow, utilityProcess }) => {
+    await app.evaluate(({ app, ipcMain, BrowserWindow, utilityProcess, globalShortcut }) => {
       const f = globalThis.fixture;
       f.events = [];
       const log = (type, data = {}) => f.events.push({ type, time: Date.now(), ...data });
@@ -87,7 +89,8 @@ export async function voiceFixture(packaged, executable) {
         if (channel === 'voice:out') {
           const { id, answerId, part } = cmd;
           const pcm = cmd.audio?.samples;
-          log(cmd.type, { id, answerId, part, frames: pcm?.length, audible: pcm?.some(x => Math.abs(x) > 0.05) });
+          log(cmd.type, { id, answerId, part, frames: pcm?.length, audible: pcm?.some(x => Math.abs(x) > 0.05),
+            escapeRegistered: globalShortcut.isRegistered('Escape') });
           if (cmd.type === 'play' && f.failOutput) throw new Error('injected device failure');
           if (cmd.type === 'play' && f.capture === answerId) f.pcm.push({ part, samples: pcm });
         }

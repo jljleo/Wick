@@ -1,8 +1,9 @@
+import { lstatSync } from 'node:fs';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { generationError } from '../core/home-protocol.ts';
 import type { CallModel, HomeAction, HomeEvent, Prepare, Prepared } from '../core/home-protocol.ts';
 import { startSession, type HomeSession, type UserInput } from './home-session.ts';
-import { inputBindings, openTranscript, position, recoverBranch, verifyPublished } from './transcript.ts';
+import { openTranscript, recoverInputs } from './transcript.ts';
 
 function execution(manager: SessionManager, start: Extract<HomeAction, { type: 'start' }>,
   call: CallModel, report: (value: HomeEvent) => void) {
@@ -92,28 +93,45 @@ function execution(manager: SessionManager, start: Extract<HomeAction, { type: '
 export function homeDriver(root: string, call: CallModel, report: (event: HomeEvent) => void) {
   let manager: SessionManager | undefined;
   let active: ReturnType<typeof execution> | undefined;
-  async function close() {
-    await active?.close();
-    active = undefined;
-    manager = undefined;
+  let stamp: string | undefined;
+
+  function fileStamp() {
+    const path = manager?.getSessionFile();
+    if (!path) return;
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (stat) return [stat.ino, stat.size, stat.ctimeNs].join('/');
   }
+
   return {
-    close,
+    async close() {
+      await active?.close();
+      active = undefined;
+      manager = undefined;
+    },
     async prepare(state: Prepare): Promise<Prepared> {
-      await close();
-      const disk = openTranscript(root, state.home, state.required);
-      const restored = state.pending.map(pending => ({
-        runId: pending.runId, inputs: inputBindings(disk.getEntries(), pending.runId),
-        marker: recoverBranch(disk, pending),
-      }));
-      verifyPublished(disk.getBranch(), state.published);
-      manager = disk;
-      return { before: position(manager), restored };
+      await active?.close();
+      active = undefined;
+      if (!manager) {
+        manager = openTranscript(root, state.home, state.required);
+        if (state.lastEntry) {
+          let last = manager.getLeafEntry();
+          while (last?.parentId && (last.type === 'compaction' || last.type === 'usage')) last = manager.getEntry(last.parentId);
+          if (!manager.getEntry(state.lastEntry) || (!state.pending && last?.id !== state.lastEntry)) throw new Error('recovery');
+        }
+      } else if (manager.getSessionId() !== state.home || (!state.pending && fileStamp() !== stamp)) {
+        throw new Error('recovery');
+      }
+      const restored = state.pending ? recoverInputs(manager, state.pending) : null;
+      stamp = fileStamp();
+      return { restored };
     },
     send(action: HomeAction) {
       if (action.type === 'start') {
         if (!manager || active) throw new Error('invalid');
-        active = execution(manager, action, call, report);
+        active = execution(manager, action, call, event => {
+          if (event.type === 'answer') stamp = fileStamp();
+          report(event);
+        });
       } else if (active?.runId === action.runId) {
         active.add(action.input);
       }

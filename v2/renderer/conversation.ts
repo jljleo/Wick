@@ -22,6 +22,8 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
   let revision = 0;
   let edit = 0;
   let sending: number | undefined;
+  let pendingSends = 0;
+  let retiredFailure: string | undefined;
   let loading: Promise<void> | undefined;
   let revealRun: string | undefined;
   let revealMessage: string | undefined;
@@ -59,6 +61,12 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
     get canSend() {
       return !!chat.state && !chat.state.blocked && !chat.readError && !chat.stopping &&
         edit !== sending && !!chat.draft.trim();
+    },
+    get resendableId() {
+      const last = chat.items.at(-1);
+      if (!chat.state || chat.state.blocked || chat.readError || chat.stopping || chat.state.running ||
+        chat.state.recovering || pendingSends || last?.role !== 'user' || last.status !== 'failed') return;
+      if (last.id !== retiredFailure) return last.id;
     },
     edit(text: string, renderComposer = changed) {
       const render = chat.error ? changed : renderComposer;
@@ -128,6 +136,11 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
       const command = commandForText({ operationId: crypto.randomUUID(), text: chat.draft }, chat.state!.running);
       await submit(command, sent);
     },
+    async resend(id: string) {
+      const last = chat.items.at(-1);
+      if (!last || id !== chat.resendableId) return;
+      await submit(commandForText({ operationId: crypto.randomUUID(), text: last.text }, null));
+    },
     async stop() {
       if (!chat.state?.running || chat.stopping) return;
       await submit({ type: 'stop', runId: chat.state.running });
@@ -161,6 +174,8 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
       epoch++;
       revision++;
       lastFailure = undefined;
+      pendingSends = 0;
+      retiredFailure = undefined;
       clearTimeout(copying);
       chat.clearNotice();
       chat.requestReveal(undefined);
@@ -241,13 +256,19 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
   async function submit(command: HomeRequest, version?: number) {
     const opened = epoch;
     const stopping = command.type === 'stop';
+    const previous = chat.items.at(-1);
+    if (command.type === 'send') pendingSends++;
     if (stopping) chat.stopping = true;
     else chat.clearNotice();
     chat.error = undefined;
     changed();
     const result = await bridge.run(command).catch(() => undefined);
-    if (version === sending) sending = undefined;
     if (opened !== epoch) return;
+    if (version === sending) sending = undefined;
+    if (command.type === 'send') pendingSends--;
+    if (result?.kind === 'saved' && previous?.status === 'failed' && previous.id === chat.items.at(-1)?.id) {
+      retiredFailure = previous.id;
+    }
     if (stopping) chat.stopping = false;
     if (result?.kind === (stopping ? 'ok' : 'saved')) {
       if (version === edit) chat.edit('');

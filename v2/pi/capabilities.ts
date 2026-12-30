@@ -11,13 +11,14 @@ export function checkSessionApi(ai: Record<string, unknown>, agent: Record<strin
     }
   }
   requireMethods(ai, ['createProvider', 'createAssistantMessageEventStream', 'calculateCost']);
-  requireMethods(agent, ['createAgentSession', 'createExtensionRuntime']);
+  requireMethods(agent, ['createAgentSession', 'createExtensionRuntime', 'convertToLlm', 'estimateTokens']);
   requireMethods(agent.SettingsManager, ['inMemory']);
   requireMethods(agent.SessionManager, ['create', 'open']);
   for (const [key, methods] of Object.entries({
-    AgentSession: ['prompt', 'steer', 'getSteeringMessages', 'clearQueue', 'waitForIdle', 'abort', 'dispose'],
+    AgentSession: ['compact', 'setAutoCompactionEnabled', 'prompt', 'steer', 'getSteeringMessages', 'clearQueue', 'waitForIdle', 'abort', 'dispose'],
     SessionManager: ['appendCustomEntry', 'appendCompaction', 'appendModelChange', 'appendThinkingLevelChange',
-      'getLeafId', 'getBranch', 'branch', 'resetLeaf', 'buildSessionContext', 'buildContextEntries'],
+      'getLeafEntry', 'getEntry', 'appendContextEdit', 'appendCustomMessageEntry', 'appendMessage', 'buildSessionContext'],
+    SettingsManager: ['applyOverrides'],
     ModelRuntime: ['registerNativeProvider'],
   })) requireMethods(Object(agent[key]).prototype, methods);
   return true;
