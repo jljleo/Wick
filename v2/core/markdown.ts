@@ -27,10 +27,24 @@ export function markdownTokens(text: string): Token[] | undefined {
   }
 }
 
-export function literalOperator(tokens: Token[], index: number) {
-  const token = tokens[index];
-  return (token?.type === 'em' || token?.type === 'strong') && /^[!-~]+$/.test(token.text)
-    && /\w$/.test(tokens[index - 1]?.raw ?? '') && /^\w/.test(tokens[index + 1]?.raw ?? '');
+export function literalOperators(tokens: Token[]) {
+  const literals = new Set<Token>();
+  const hasParameters = tokens.some(token => token.type === 'text' && token.raw.endsWith('='));
+  let inAddress = false;
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'em' || token.type === 'strong') {
+      const before = tokens[index - 1]?.raw ?? '';
+      const after = tokens[index + 1]?.raw ?? '';
+      const parameter = inAddress && /[?;&#][\p{L}\p{N}._~%+\[\]-]+=$/u.test(before) && !/\s/.test(token.raw);
+      const operator = /^[!-~]+$/.test(token.text) && /[\w)]$/.test(before) && /^[+-]?(?:[\w(]|\.\d)/.test(after);
+      if (parameter || operator) literals.add(token);
+    }
+    if (!hasParameters) continue;
+    for (const part of token.raw.matchAll(/(https?:\/\/|www\.)|[\s。，；、！？：）（【】《》「」“”()<>]/giu)) {
+      inAddress = Boolean(part[1]);
+    }
+  }
+  return literals;
 }
 
 export function inlineTokens(text: string) {

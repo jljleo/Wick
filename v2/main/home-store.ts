@@ -8,7 +8,7 @@ import {
   historyPage, preferences, type Preference, type Submission, type HomeError,
 } from '../core/home.ts';
 import {
-  inputRef, pendingRun, publication, tokens, type ModelRequest, type PendingRun, type Prepare,
+  inputRef, legacyCheckpoint, pendingRun, publication, tokens, type ModelRequest, type PendingRun, type Prepare,
   type Prepared, type Publication, type Tokens,
 } from '../core/home-protocol.ts';
 import type { Selection } from '../core/model.ts';
@@ -101,6 +101,7 @@ export function openHomeStore(profile: string) {
   let originalStmt: ReturnType<DatabaseSync['prepare']>;
   let prefsStmt: ReturnType<DatabaseSync['prepare']>;
   const pending = new Map<string, PendingRun['status']>();
+  let checkpointStmt: ReturnType<DatabaseSync['prepare']>;
   let inputsStmt: ReturnType<DatabaseSync['prepare']>;
   let lastEntryStmt: ReturnType<DatabaseSync['prepare']>;
   let hasFileStmt: ReturnType<DatabaseSync['prepare']>;
@@ -120,8 +121,11 @@ export function openHomeStore(profile: string) {
       WHERE restored=0 AND status IN ('stopped','failed','interrupted') ORDER BY rowid`).all()) {
       pending.set(z.uuid().parse(row.id), pendingRun.shape.status.parse(row.status));
     }
+    checkpointStmt = db.prepare(`SELECT e.rowid,e.start_position,
+      (SELECT start_position FROM executions WHERE rowid>e.rowid AND start_position IS NOT NULL ORDER BY rowid LIMIT 1) AS later
+      FROM executions e WHERE id=? AND restored=0`);
     inputsStmt = db.prepare("SELECT id,text FROM messages WHERE run_id=? AND role='user' ORDER BY ordinal");
-    lastEntryStmt = db.prepare(`SELECT coalesce(e.restore_entry,m.entry_id) AS entry FROM executions e
+    lastEntryStmt = db.prepare(`SELECT e.rowid, coalesce(e.restore_entry,m.entry_id) AS entry FROM executions e
       LEFT JOIN messages m ON m.run_id=e.id AND m.ordinal=0 WHERE e.restored=1
       AND (e.status='completed' OR e.restore_entry IS NOT NULL) ORDER BY e.rowid DESC LIMIT 1`);
     hasFileStmt = db.prepare('SELECT has_file FROM home');
@@ -151,7 +155,7 @@ export function openHomeStore(profile: string) {
     });
   }
 
-  function bind(runId: string, inputs: ModelRequest['inputs'], requested: boolean) {
+  function bind(runId: string, inputs: NonNullable<Prepared['restored']>['inputs'], requested: boolean) {
     const update = db.prepare(`UPDATE messages SET entry_id=?, requested=max(requested,?)
       WHERE id=? AND run_id=? AND ordinal=? AND (entry_id IS NULL OR entry_id=?)`);
     inputs.forEach(({ id, entry }, i) => {
@@ -181,12 +185,31 @@ export function openHomeStore(profile: string) {
     });
   }
 
+  function nextPending(last: number): PendingRun | null {
+    for (const [runId, status] of pending) {
+      const row = checkpointStmt.get(runId);
+      if (!row) throw new Error('recovery');
+      if (status === 'interrupted' && row.start_position === null && row.later !== null) {
+        legacyCheckpoint.parse(JSON.parse(String(row.later)));
+        requireChange(db.prepare(`UPDATE executions SET restored=1 WHERE id=? AND status='interrupted'
+          AND start_position IS NULL AND restored=0 AND restore_entry IS NULL AND covered=0
+          AND NOT EXISTS (SELECT 1 FROM messages WHERE run_id=executions.id AND (entry_id IS NOT NULL OR requested<>0))`)
+          .run(runId).changes);
+        pending.delete(runId);
+        continue;
+      }
+      if (Number(row.rowid) < last) throw new Error('recovery');
+      const run = { runId, status, inputs: inputsStmt.all(runId) };
+      return pendingRun.parse(row.start_position === null ? run : { ...run, legacyBefore: JSON.parse(String(row.start_position)) });
+    }
+    return null;
+  }
+
   function prepare(): Prepare {
-    const entry = lastEntryStmt.get()?.entry;
-    const next = pending.entries().next().value;
+    const last = lastEntryStmt.get();
     return {
-      home, required: hasFileStmt.get()?.has_file === 1, lastEntry: typeof entry === 'string' ? entry : null,
-      pending: next ? pendingRun.parse({ runId: next[0], status: next[1], inputs: inputsStmt.all(next[0]) }) : null,
+      home, required: hasFileStmt.get()?.has_file === 1, lastEntry: typeof last?.entry === 'string' ? last.entry : null,
+      pending: nextPending(Number(last?.rowid ?? 0)),
     };
   }
 
@@ -227,6 +250,10 @@ export function openHomeStore(profile: string) {
       if (!restored) return;
       const { runId, marker, inputs } = restored;
       transaction(() => {
+        if ('legacyBefore' in restored) {
+          const saved = checkpointStmt.get(runId)?.start_position;
+          if (typeof saved !== 'string' || !isDeepStrictEqual(JSON.parse(saved), restored.legacyBefore)) throw new Error('recovery');
+        }
         bind(runId, inputs, false);
         requireChange(db.prepare(`UPDATE executions SET restored=1,restore_entry=?
           WHERE id=? AND status IN ('failed','interrupted','stopped') AND restored=0`).run(marker, runId).changes);

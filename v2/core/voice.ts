@@ -1,5 +1,5 @@
 import type { Token, Tokens } from 'marked';
-import { inlineTokens, literalOperator, markdownTokens } from './markdown.ts';
+import { inlineTokens, literalOperators, markdownTokens } from './markdown.ts';
 import { z } from 'zod';
 
 export const synthesis = z.object({ id: z.uuid(), text: z.string().min(1).max(480) }).strict();
@@ -30,15 +30,20 @@ export type Feedback = z.infer<typeof feedback>;
 
 function spokenLink(link: string, offset: number, line: string) {
   const hint = '链接请看文字';
-  const close = link.match(/(\*{1,3}|_{1,3}|~~|\x60)(?=[\p{Script=Han}.,;:!]|$)/u);
+  const address = link.replace(/^(?:https?:\/\/)?(?:www\.)?/i, '')
+    .replace(/^(?:[^./?#,;!:@]+:[^/?#@]*|[^/?#@\p{Script=Han}]+)@/u, '');
+  const close = address.match(/(\*{1,3}|_{1,3}|~~|\x60)(?=[\p{Script=Han}.,;:!]|$)/u);
   if (close) {
     const prefix = line.slice(0, offset);
     const opener = prefix.match(/(?:^|[^\w*_~\x60])(\*{1,3}|_{1,3}|~~|\x60)(?:[^\s*_~\x60][^*_~\x60]*)?$/u);
-    const suffix = link.slice(close.index);
-    if (opener?.[1] === close[0] && !/[/?=#&]/.test(pronunciation(suffix))) return hint + suffix;
+    const after = address.slice(close.index);
+    if (opener?.[1] === close[0] && !/[/?=#&]/.test(pronunciation(after))) {
+      const warning = address.slice(0, close.index).match(
+        /(?:[.,;:!?](?:[A-Z]组)?(?:请(?:先)?(?:核对|核实|确认|检查)(?:再)?|不[要得能可]|切勿|勿|禁止|严禁|别)|[,;:!?](?:no|not|never|cannot|avoid|stop|do[-_]not|don['’]t))$/iu,
+      );
+      return hint + (warning?.[0] ?? '') + after;
+    }
   }
-  const address = link.replace(/^(?:https?:\/\/)?(?:www\.)?/i, '')
-    .replace(/^(?:[^./?#,;!:@]+:[^/?#@]*|[^/?#@\p{Script=Han}]+)@/u, '');
   const domain = address.match(/^(?:[\w-]+\.)*\p{Script=Han}+\.\p{Script=Han}+|^[^./:?#]+\.[\p{L}\p{N}-]+/u)?.[0];
   let valueStart = 0;
   for (const key of address.matchAll(/[?;#&][\p{L}\p{N}._~%+\[\]-]+=/gu)) {
@@ -52,6 +57,8 @@ function spokenLink(link: string, offset: number, line: string) {
   for (const match of tail.matchAll(/[.,;:!?](?=[*_~\x60]{0,3}[\p{L}\p{N}])/gu)) {
     const rest = tail.slice(match.index + 1);
     if (match[0] === '.' && /^[\p{L}-]+[./]/u.test(rest)) continue;
+    if (match[0] === ':' && /\d/.test(tail[match.index - 1] ?? '') && /^[\w-]+_[\w-]*\d/.test(rest)) continue;
+    if (match[0] === ',' && /\/[\w/-]+$/.test(tail.slice(0, match.index)) && /^[a-z-]+\/[a-z-]+(?:[,;]|$)/.test(rest)) continue;
     if (valueStart || match[0] === '.' || match[0] === '?' || /^\p{N}/u.test(rest)) {
       const mixed = /^[\p{L}\p{N}*_~\x60-]*\p{Script=Han}/u.test(rest);
       const phrase = line.slice(linkEnd - rest.length);
@@ -83,7 +90,8 @@ function spokenInline(text: string, tokens: Token[] | undefined, depth: number):
 
 function spoken(tokens: Token[], depth = 0): string {
   if (depth > 32) throw new RangeError('Markdown nesting limit');
-  return tokens.map((token, index) => {
+  const literals = literalOperators(tokens);
+  return tokens.map(token => {
     const children = () => 'tokens' in token && token.tokens ? spoken(token.tokens, depth + 1) : '';
     switch (token.type) {
       case 'code': return '\n代码请看文字。\n';
@@ -101,7 +109,7 @@ function spoken(tokens: Token[], depth = 0): string {
       case 'blockquote': case 'list_item': return children() + '\n';
       case 'image': return token.text;
       case 'em': case 'strong':
-        return literalOperator(tokens, index) ? token.raw : children();
+        return literals.has(token) ? token.raw : children();
       case 'del': case 'link': return children();
       case 'escape': return token.text;
       case 'text': return token.tokens ? spokenInline(token.text, token.tokens, depth) : token.text;

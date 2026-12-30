@@ -24,7 +24,7 @@ M2 在同一份 V2 资料目录内分别保存产品记录和 Pi 上下文。两
 | --- | --- |
 | `home` | 唯一行 `singleton=1`，`id` 为本资料的 Home UUID，也用作 Pi 会话 ID。`has_file` 表示重开时必须找到对应文件。整数开关 `voice`、`captions` 分别控制自动朗读和回答字幕，初值为 1、0。旧库如有 `keep_warm` 列则原样保留，应用忽略其值 |
 | `executions` | `id` 为执行 UUID。`selection` 固定本轮选择的 JSON，字段同上文 `selection.json`，不可为空。`connection_version` 为连接代次，不含凭据。`status` 为 running、completed、failed、stopped 或 interrupted。部分唯一索引 `one_home_run` 只允许一个 running。异常重开时遗留的 running 转为 interrupted。`error` 为可空的[错误分类](../v2/core/home.ts)，不保存服务商原始错误。为兼容旧版，新增细分类在 SQLite 中仍记为 `model`、`limited` 或 `offline`。当前 HomeStore 按执行 ID 在内存中保留最近 40 次细分类，关闭后清空 |
-| `executions` 的恢复与覆盖 | `start_position` 仅保留旧版分支位置，新执行留空。已完成或已补齐上下文时 `restored=1`。`restore_entry` 为 Pi 状态条目 ID，旧版可指向回退标记，正常完成时为空。`covered` 为正式回答覆盖的有序输入数，发布前为 0 |
+| `executions` 的恢复与覆盖 | `start_position` 保存旧版执行前的检查点 JSON。文件未写入时 `kind=unwritten`，空分支为 `empty`，已有末条记录时为 `leaf` 并带条目 ID `entry`。新执行留空。`restored=1` 表示执行已完成或无需再恢复。`restore_entry` 指向 Pi 状态条目或旧版回退标记。正常完成和旧版已越过的未投递轮次都留空。`covered` 为正式回答覆盖的有序输入数，发布前为 0 |
 | `messages` | `seq` 为全局递增的整数主键和历史分页游标，`id` 是消息 UUID，`run_id` 外键指向执行。`text` 为原文，`time` 为宿主写入的 Unix 毫秒。`role=user`、`source=text` 的消息用唯一 `operation_id` 防止重复提交，`ordinal` 从 1 起按执行递增。相同文字的新提交有自己的标识。正式回答为 assistant、home，操作标识为空，序号为 0。`(run_id, ordinal)` 唯一，限制每轮只有一个回答 |
 | `messages` 的 Pi 关联 | `entry_id` 对应实际 Pi 消息条目，非空值唯一。待投递时为空，恢复时也可补记。`requested` 标识该输入已进入正式推理请求，摘要不置位。发出回答请求前，在同一事务核对末条输入序号并置位。没有新增输入时，即使换一个请求 ID 也拒绝重复推理。主进程核对磁盘回答和有序输入，再在同一事务中写回答、覆盖数与完成状态。用户消息在历史中沿用所属执行的状态 |
 | `usage_records` | `request_id` 为模型调用 UUID 主键，重复回报只计一次。`run_id` 外键指向执行。新请求的 `kind` 为 `answer`（含插话续推）或 `handoff`（摘要）。原库中历史 `cache_warm` 用量保留，不再新增。`time` 为记账的 Unix 毫秒。失败或停止不回滚已收到的用量。M1 连接测试不写入此表 |
@@ -39,7 +39,7 @@ M2 在同一份 V2 资料目录内分别保存产品记录和 Pi 上下文。两
 仅 [Home 进程](../v2/pi/home.ts) 通过 Pi 1.12.0 写 `home/<时间>_<Home UUID>.jsonl`。文件头 `type=session`、`version=3`，`id` 和 `cwd` 必须分别匹配本库与所属目录。每行条目以 `id`、`parentId` 形成分支，保留时间戳。主进程在发布前只读核对磁盘上的末条有效回答。忽略不同 ID 的文件。同一 ID 有多个文件、身份错配、必要文件缺失或最新记录无法确认时保留原件，停止续聊。规则见[会话恢复](../v2/pi/transcript.ts)和[尾记录校验](../v2/pi/session-file.ts)。
 
 - `message` 保存 Pi 消息，含用户输入、助手候选和用量。失败候选的 `errorMessage` 可包含 Wick 识别的错误分类，不写入服务商原始报错。模型、思考档位变更分别使用 `model_change`、`thinking_level_change`。Pi 可保留一次成功执行中的旧候选，界面和播报只认 SQLite 正式回答。
-- `custom` 的 `customType=wick.delivery` 时，`data` 含 `runId` 和用户消息 `id`，在本分支按顺序关联实际用户条目。旧版 `wick.restore` 保存 `runId` 和 `before`（同执行前位置），使分支回退在重开后仍然有效。这两种标记不进入模型正文。
+- `custom` 的 `customType=wick.delivery` 时，`data` 含 `runId` 和用户消息 `id`，在本分支按顺序关联实际用户条目。旧版 `wick.restore` 保存 `runId` 和 `before`（同执行前检查点）。同一执行最多一个回退标记，父条目须与检查点一致。确认旧回退时，已投递输入的 `entry_id` 仍指向原分支，未投递的输入可留空。这两种标记不进入模型正文。
 - `custom_message` 的 `wick.outcome` 用 `details.runId` 关联执行，`content` 只陈述停止、失败或中断事实。Pi 将其加入模型上下文。界面从 SQLite 读取状态。对未完成轮次的助手候选，`context_edit` 用 `targetId` 指向原条目，`replacement=null` 将它从模型上下文移除。
 - `compaction` 由 Pi 生成，包含摘要 `summary`、保留起点 `firstKeptEntryId` 和压缩前估算 `tokensBefore`。保留旧摘要、`usage` 及原始消息。正式记账只走主进程。
 

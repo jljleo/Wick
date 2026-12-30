@@ -40,15 +40,25 @@ export type ModelReply = z.infer<typeof modelReply>;
 export type CallModel = (request: ModelRequest, signal: AbortSignal) => Promise<ModelReply>;
 
 const userInput = z.object({ id: z.uuid(), text: z.string().min(1) }).strict();
+export const legacyCheckpoint = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('unwritten') }).strict(),
+  z.object({ kind: z.literal('empty') }).strict(),
+  z.object({ kind: z.literal('leaf'), entry: entryId }).strict(),
+]);
+export const legacyRestore = z.object({ runId: z.uuid(), before: legacyCheckpoint }).strict();
 export const pendingRun = z.object({
   runId: z.uuid(), status: z.enum(['stopped', 'failed', 'interrupted']), inputs: z.array(userInput).min(1),
+  legacyBefore: legacyCheckpoint.optional(),
 }).strict();
 export const prepare = z.object({
   home: z.uuid(), required: z.boolean(), lastEntry: entryId.nullable(), pending: pendingRun.nullable(),
 }).strict();
-export const prepared = z.object({
-  restored: z.object({ runId: z.uuid(), marker: entryId, inputs: z.array(inputRef).min(1) }).strict().nullable(),
-}).strict();
+const recovery = z.object({ runId: z.uuid(), marker: entryId, inputs: z.array(inputRef).min(1) }).strict();
+const rollback = recovery.extend({
+  legacyBefore: legacyCheckpoint,
+  inputs: z.array(inputRef.extend({ entry: entryId.nullable() })).min(1),
+});
+export const prepared = z.object({ restored: z.union([recovery, rollback]).nullable() }).strict();
 export const toHome = z.discriminatedUnion('type', [
   z.object({ type: z.literal('prepare'), ticket: z.uuid(), state: prepare }).strict(),
   z.object({ type: z.literal('start'), runId: z.uuid(), spec: homeModel, input: userInput }).strict(),

@@ -113,10 +113,12 @@ export function homeDriver(root: string, call: CallModel, report: (event: HomeEv
       active = undefined;
       if (!manager) {
         manager = openTranscript(root, state.home, state.required);
-        if (state.lastEntry) {
-          let last = manager.getLeafEntry();
+        const before = state.pending?.legacyBefore;
+        if (state.lastEntry && !manager.getEntry(state.lastEntry)) throw new Error('recovery');
+        if (before || (!state.pending && state.lastEntry)) {
+          let last = before ? (before.kind === 'leaf' ? manager.getEntry(before.entry) : undefined) : manager.getLeafEntry();
           while (last?.parentId && (last.type === 'compaction' || last.type === 'usage')) last = manager.getEntry(last.parentId);
-          if (!manager.getEntry(state.lastEntry) || (!state.pending && last?.id !== state.lastEntry)) throw new Error('recovery');
+          if ((last?.id ?? null) !== state.lastEntry) throw new Error('recovery');
         }
       } else if (manager.getSessionId() !== state.home || (!state.pending && fileStamp() !== stamp)) {
         throw new Error('recovery');

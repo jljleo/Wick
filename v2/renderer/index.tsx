@@ -180,7 +180,7 @@ let point: Point = null;
 let hit = false;
 let enterTimer: number | undefined;
 let leaveTimer: number | undefined;
-const HOVER_ENTER_MS = 260;
+const HOVER_ENTER_MS = 400;
 
 function cancelEnter() {
   clearTimeout(enterTimer);

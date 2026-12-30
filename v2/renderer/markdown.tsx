@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import type { Token, Tokens } from 'marked';
-import { literalOperator, markdownTokens } from '../core/markdown.ts';
+import { literalOperators, markdownTokens } from '../core/markdown.ts';
 
 const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const;
 
@@ -17,8 +17,9 @@ export function Markdown({ text }: { text: string }) {
 
 function render(tokens: Token[], depth: number): ReactNode {
   if (depth > 32) throw new RangeError('Markdown nesting limit');
+  const literals = literalOperators(tokens);
   return tokens.map((token, index) => <Fragment key={index}>
-    {literalOperator(tokens, index) ? token.raw : node(token, depth + 1)}
+    {literals.has(token) ? token.raw : node(token, depth + 1)}
   </Fragment>);
 }
 
