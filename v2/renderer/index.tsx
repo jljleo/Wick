@@ -1,6 +1,6 @@
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { Box, ChevronRight, ChevronUp, Gear } from 'reicon-react';
+import { Box, ChevronRight, Gear } from 'reicon-react';
 import { modelAction, nextMode, type IslandBridge, type Mode, type Point, type PrivacyRow } from '../core/island.ts';
 import type { ModelStatus } from '../core/model.ts';
 import { PrivacyGuide } from './PrivacyGuide.tsx';
@@ -12,7 +12,6 @@ import { conversation } from './conversation.ts';
 import { Composer, History, compactResult, compactState, ReadError, StopExecution, preserveReadingPosition } from './home.tsx';
 import type { HomeBridge } from '../core/home.ts';
 import type { Surface } from '../core/voice.ts';
-import { Hint } from './ui/hint.tsx';
 import './ui/embedded-font.ts';
 import './island.css';
 
@@ -129,7 +128,6 @@ function renderIsland() {
   const error = chat.readError ?? chat.state?.blocked;
   const restore = preserveReadingPosition(open);
   const action = failed ? '重试打开设置' : status && modelAction(status);
-  const collapseHint = chat.state?.speech.playback ? '收起并继续朗读' : '收起 (Esc)';
   flushSync(() => root.render(
     <><main aria-label="Wick 灵动岛" data-mode={mode} data-locked={!active} data-setup={active && setup}
       data-chat={active && (!setup || history || !!error)} data-caption={!!caption} data-vocal={vocal || undefined}>
@@ -139,9 +137,6 @@ function renderIsland() {
         </span> : notice && <CompactStatus notice={notice} />}
       </Button>
       <section inert={!open || checking}>
-        <Hint text={open ? collapseHint : undefined} side="left">
-          <Button id="collapse" aria-label="收起 Wick"><ChevronUp size={18} /></Button>
-        </Hint>
         {active ? <>
           <header>{open && !checking && <IslandCompanion chat={chat} />}Wick
             {chat.state?.recovering && <small role="status">正在恢复…</small>}
@@ -228,7 +223,6 @@ function dismiss() {
 
 island.addEventListener('click', event => {
   const target = event.target as Element;
-  if (target.closest('#collapse')) return dismiss();
   if (target.closest('#thread, .composer button, .stop-run')) return;
   if (target.closest('#models, #setup-model')) {
     if (opening || !ready() || checking) return;

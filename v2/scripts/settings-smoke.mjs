@@ -88,7 +88,7 @@ async function permissions({ app, driver, island, theme, results, output }) {
   await expect(island.locator('.activation')).toBeVisible();
   await islandShot(island, output, theme, results, '00a-activation');
   await expect(island.locator('section')).not.toContainText('模型');
-  await expect(island.locator('section button:not(#collapse)')).toHaveCount(3);
+  await expect(island.locator('section button')).toHaveCount(3);
   await driver.permission('granted');
   await expect(island.locator('#setup-model')).toHaveText('设置模型');
   await expect(island.locator('#models, input, textarea')).toHaveCount(0);

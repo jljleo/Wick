@@ -92,8 +92,9 @@ try {
   await f.release();
   await f.wait('started');
   await delay(780);
-  await f.button('收起 Wick').click();
+  await expect(f.driver.island).toHaveAttribute('data-mode', 'hover');
   await f.driver.away();
+  await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
   await expect(f.page.locator('.subtitle')).toHaveText(sample.caption);
   await expect.poll(async () => (await f.events()).filter(e => e.type === 'ended').length).toBe(2);
   await f.driver.expand();

@@ -7,6 +7,23 @@ import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { pathToFileURL } from 'node:url';
 
+export async function blurIsland(app, page) {
+  const win = await app.browserWindow(page);
+  await app.evaluate(({ app }) => app.focus({ steal: true }));
+  await win.evaluate(w => w.focus());
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    await page.waitForFunction(() => document.hasFocus());
+    await win.evaluate(w => w.blur());
+    await page.waitForFunction(() => !document.hasFocus());
+    assert.equal(await win.evaluate(w => w.isFocused()), false);
+  } finally {
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await cdp.detach();
+  }
+}
+
 export async function focusEditor(profile) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;

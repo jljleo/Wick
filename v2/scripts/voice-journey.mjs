@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'playwright/test';
 import { replayLast, stopPlayback, voiceFixture } from './voice-fixture.mjs';
-import { focusEditor } from './controlled-electron.mjs';
+import { blurIsland, focusEditor } from './controlled-electron.mjs';
 import { speechParts } from '../core/voice.ts';
 
 const packaged = process.argv.includes('--packaged');
@@ -40,9 +40,14 @@ const shot = async name => {
   await f.page.screenshot({ path: join(out, name + '.png'), omitBackground: true, scale: 'css' });
 };
 async function collapse() {
-  await f.button('收起 Wick').click();
+  const mode = await f.driver.island.getAttribute('data-mode');
+  assert.ok(mode === 'hover' || mode === 'pinned');
   await f.driver.away();
+  const win = await f.app.browserWindow(f.page);
+  if (mode === 'pinned' || await win.evaluate(w => w.isFocused())) await blurIsland(f.app, f.page);
+  await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
   await expect(f.page.locator('section')).toHaveAttribute('inert', '');
+  assert.equal(await win.evaluate(w => w.isFocused()), false);
 }
 async function preferences(voice, captions) {
   await f.driver.expand();
@@ -131,14 +136,15 @@ async function run() {
   assert.equal((await playback()).phase, 'playing');
   const widths = await f.driver.island.evaluate(main => [main.clientWidth, main.querySelector('section').offsetWidth]);
   assert.equal(widths[0], widths[1], 'playing must not clip the expanded conversation');
-  await f.button('收起 Wick').click({ trial: true });
-  await f.button('收起 Wick').hover();
-  await expect(f.page.getByRole('tooltip')).toHaveText('收起并继续朗读');
-  await shot('01-collapse-hint');
+  await expect(f.button('收起 Wick')).toHaveCount(0);
+  await f.button('发送').hover();
+  await expect(f.page.getByRole('tooltip')).toHaveText('发送');
+  await shot('01-send-hint');
   assert.equal(await registered(), false);
   await f.field().dispatchEvent('keydown', { key: 'Escape', isComposing: true });
   await f.field().dispatchEvent('keydown', { key: 'Escape', keyCode: 229 });
   await expect(f.driver.island).toHaveAttribute('data-mode', 'pinned');
+  await expect(f.field()).toBeFocused();
   await expect(f.field()).toHaveValue(draft);
   assert.equal((await playback()).id, first.id);
   await expect(f.page.getByRole('tooltip')).toBeVisible();
@@ -146,6 +152,7 @@ async function run() {
   const killed = await f.wait('stop', began);
   assert.equal(killed.id, first.id);
   await visibleAnswer(long);
+  await expect(f.field()).toBeFocused();
   await expect(f.field()).toHaveValue(draft);
   await shot('01-draft-after-stop');
   await f.field().fill('');
@@ -156,6 +163,7 @@ async function run() {
   await pin();
   await replayLast(f.page);
   await expect.poll(async () => (await playback())?.phase).toBe('playing');
+  const playingId = (await playback()).id;
   const cdp = await f.page.context().newCDPSession(f.page);
   await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
   const editor = await focusEditor(f.owned.dir);
@@ -165,6 +173,7 @@ async function run() {
     await expect.poll(() => f.page.evaluate(() => document.hasFocus())).toBe(false);
     await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
     assert.equal((await playback()).phase, 'playing');
+    assert.equal((await playback()).id, playingId);
     await interruptBackground();
     assert.deepEqual(await editor.cursor(), [true, 2]);
     check('editor takes focus during playback, registered Escape callback stops without focus change');

@@ -112,6 +112,14 @@
 
 ### V2 验证依据
 
+#### 灵动岛标题栏
+
+2026-12-30，V03、V09、V15，基线 `95424d54` 加本地改动。移除[标题栏](renderer/index.tsx)右侧的圆形收起箭头和专用留白，保留设置入口。悬停展开后移出指针，或固定后切到其他应用，灵动岛收起并继续朗读。按 Esc 收起并停播。草稿保留。
+
+- 自动验证　[无窗口测试](../work/verify-evidence/remove-arrow-95424d54/test.out)通过 566 项和 9 组各 300 轮状态回归。Tart 核对[刘海布局](../work/verify-evidence/remove-arrow-95424d54/preview/reading-notch.png)和[窄窗](../work/verify-evidence/remove-arrow-95424d54/preview/reading-narrow.png)。首次刘海截图超时，原门槛复跑通过。[源码](../work/verify-evidence/remove-arrow-95424d54/preview/stdout.json)和[签名包](../work/verify-evidence/remove-arrow-95424d54/packaged/stdout.json)各保留 169 张截图。
+- 签名包　`0.2.0-m2.0`（`54d1809bf470`）。[朗读回归](../work/verify-evidence/remove-arrow-95424d54/voice/stdout.json)首次在语音和字幕同时开启时未观察到全局 Esc 注册。测试改为核对原生窗口失焦，保留原断言，复跑 44 项通过。[移出后继续朗读](../work/verify-evidence/remove-arrow-95424d54/clip/home-voice.mp4)使用模拟对话和本地合成。
+- 人工验收　2026-12-30，用户在日常版 `54d1809bf470` 上试用后确认「可以了，没问题」。本次灵动岛标题栏调整通过验收。
+
 #### 悬停等待与旧版 V2 会话恢复
 
 2026-12-30，V03、V31，开发包 `0.2.0-m2.0`（`e8a993cc7565`）。[悬停等待](renderer/index.tsx)从 260 调到 400 毫秒，移出取消，单击仍立即固定。移出收起、预绘和动画时长不变。[旧版会话恢复](M2.md#中断恢复协议)复用已落盘的回退标记。旧版已越过的未投递输入只保留在历史中。未改 SQLite 表结构。

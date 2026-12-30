@@ -106,6 +106,19 @@ for (const stage of ['pending', 'painting']) {
   });
 }
 
+test('the expanded conversation keeps settings without a collapse button', async t => {
+  const { main, layout, events } = await launch(t, { history: true });
+  window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: true });
+  layout();
+  main.querySelector('#trigger').click();
+  await new Promise(resolve => setImmediate(resolve));
+  events.model('ready');
+  assert.equal(main.dataset.mode, 'pinned');
+  const section = main.querySelector('section:not([inert])');
+  assert.equal(section.querySelector('header button').getAttribute('aria-label'), '设置');
+  assert.equal(section.querySelectorAll('button[aria-label="收起 Wick"]').length, 0);
+});
+
 test('hover during prepaint opens after 400 ms without taking focus', async t => {
   const { main, idle, layout, tick, enter } = await launch(t);
   layout();

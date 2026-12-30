@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { expect } from 'playwright/test';
+import { blurIsland } from './scripts/controlled-electron.mjs';
 import { verifyReading } from './scripts/reading-journey.mjs';
 import { verifyLifecycles } from './scripts/settings-smoke.mjs';
 
@@ -139,7 +140,7 @@ try {
   await expect(input).toHaveCount(0);
   assert.deepEqual(await privacy.evaluate(s => s.requests), ['microphone']);
   await privacy.evaluate(s => { s.mic = 'restricted'; });
-  await page.locator('#collapse').click();
+  await blurIsland(app, page);
   await mode('idle');
   await move(0, 14);
   await page.waitForTimeout(100);
@@ -189,16 +190,15 @@ try {
     await page.waitForTimeout(180);
     await mode('hover');
     await expect(checklist).toHaveCount(0);
-    await expect(page.locator('section button:not(#collapse)')).toHaveCount(1);
+    await expect(page.locator('section button')).toHaveCount(1);
     await expect(page.getByRole('button', { name: '设置模型' })).toBeVisible();
     await expect(page.locator('section')).not.toContainText('草稿');
     await expect(input).toHaveCount(0);
     await expect(page.locator('#setup-model')).toHaveCSS('background-color', 'rgb(144, 188, 255)');
     await shot('hover-' + theme);
-    await page.locator('#collapse').click();
-    await expect.poll(width).toBe(layout.width);
     await move(-330, 120);
     await mode('idle');
+    await expect.poll(width).toBe(layout.width);
     assert.equal((await state()).passthrough, true);
   }
   await app.evaluate(({ ipcMain }) => {
