@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
-const state = { running: null, blocked: null, recovering: false, preferences: { voice: true, captions: false } };
+const state = { running: null, blocked: null, recovering: false, preferences: { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' } };
 const messages = Array.from({ length: 130 }, (_, i) => ({ id: randomUUID(), seq: i + 1, text: '消息 ' + i, role: 'user',
   runId: randomUUID(), status: 'completed', time: i + 1, error: null }));
 function page(end, running = null) {
@@ -207,7 +207,7 @@ function failedPage(end) {
   return view;
 }
 
-test('an explicit resend submits only the last failed text once and leaves the draft and history intact', async () => {
+test('an explicit resend references only the last failed message once and leaves the draft and history intact', async () => {
   const view = failedPage(9);
   const last = view.page.items.at(-1);
   last.text = '  最后的补充\n保持原文  ';
@@ -236,7 +236,28 @@ test('an explicit resend submits only the last failed text once and leaves the d
   assert.deepEqual(chat.items, view.page.items);
   assert.equal(calls.length, 1);
   assert.match(calls[0].operationId, /^[a-f0-9-]{36}$/);
-  assert.deepEqual(calls[0], { type: 'send', operationId: calls[0].operationId, text: last.text });
+  assert.deepEqual(calls[0], { type: 'resend', operationId: calls[0].operationId, id: last.id });
+});
+
+test('fresh text and interjections are new sends even when they match a failed message', async () => {
+  const view = failedPage(9);
+  const text = view.page.items.at(-1).text;
+  const calls = [];
+  const { chat } = await fixture(async cmd => {
+    if (cmd.type === 'read') return view;
+    calls.push(cmd);
+    return { kind: 'saved', id: randomUUID() };
+  });
+  for (const running of [null, randomUUID()]) {
+    view.state.running = running;
+    await chat.refresh();
+    chat.edit(text);
+    await chat.send();
+  }
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].operationId, calls[1].operationId);
+  for (const { operationId } of calls) assert.match(operationId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(calls, calls.map(({ operationId }) => ({ type: 'send', operationId, text })));
 });
 
 test('resend rejects stale rows, stopped or interrupted turns, and unavailable or busy history', async () => {
@@ -562,4 +583,18 @@ test('a voice failure from an earlier answer does not replace or extend the curr
   t.mock.timers.tick(1500);
   assert.equal(chat.notice, undefined);
   assert.equal(chat.state.speech.unavailable, true);
+});
+
+test('刷新失败不会在旧 Home 快照中留下输入字幕，保留取消目标和草稿', async () => {
+  const view = page(1);
+  const id = randomUUID();
+  view.state.dictation = Object.freeze({ id, phase: 'listening', preview: '临时内容' });
+  let result = view;
+  const { chat } = await fixture(async () => result);
+  await chat.refresh();
+  chat.edit('原始草稿');
+  result = { kind: 'error', error: 'history' };
+  await chat.refresh();
+  assert.deepEqual(chat.state.dictation, { id, phase: 'listening' });
+  assert.equal(chat.draft, '原始草稿');
 });

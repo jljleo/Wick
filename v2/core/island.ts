@@ -40,7 +40,6 @@ export interface IslandBridge {
     pointer(point: Point): void;
     guide(state: GuideState): void;
     model(status: ModelStatus): void;
-    dismiss(): void;
     escapeUnavailable(value: boolean): void;
   }): void;
   release(): void;

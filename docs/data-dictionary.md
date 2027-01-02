@@ -18,17 +18,19 @@ M1 使用当前 V2 资料目录的 `pi/`，不读取下文 V1 的 `data/pi/` 或
 
 ## Wick V2 Home
 
-M2 在同一份 V2 资料目录内分别保存产品记录和 Pi 上下文。两处都有明文，包含未发布一轮的原话。请勿分享真实资料目录。仅主进程的 [HomeStore](../v2/main/home-store.ts) 写 `home.sqlite`。首次在同目录独占创建权限为 0600 的临时文件，在事务内建表并设 `PRAGMA user_version=1`，提交并关闭后再改名为正式库。初始化中被强制终止可能留下 `.new` 文件，重启不会使用该文件。已有库只接受版本 1，不迁移、不自动重建。外键限制删除，无级联。重启、换模、断开账号、停止执行和压缩均保留历史与用量。M2 没有删除入口。
+M2 在同一份 V2 资料目录内分别保存产品记录和 Pi 上下文。两处都有明文，包含未发布一轮的原话。请勿分享真实资料目录。仅主进程的 [HomeStore](../v2/main/home-store.ts) 写 `home.sqlite`。首次在同目录独占创建权限为 0600 的临时文件，在事务内建表并设 `PRAGMA user_version=1`，提交并关闭后再改名为正式库。初始化中被强制终止可能留下 `.new` 文件，重启不会使用该文件。已有库只接受版本 1。M3 打开旧库时仅在缺列时向 `home` 添加 `input_captions INTEGER NOT NULL DEFAULT 0` 和 `voice_key TEXT NOT NULL DEFAULT 'left_option'`，版本号不变，不重建已有表。外键限制删除，无级联。重启、换模、断开账号、停止执行和压缩均保留历史与用量。M2 没有删除入口。
 
 | 表 | 列、关联和写入时机 |
 | --- | --- |
-| `home` | 唯一行 `singleton=1`，`id` 为本资料的 Home UUID，也用作 Pi 会话 ID。`has_file` 表示重开时必须找到对应文件。整数开关 `voice`、`captions` 分别控制自动朗读和回答字幕，初值为 1、0。旧库如有 `keep_warm` 列则原样保留，应用忽略其值 |
+| `home` | 唯一行 `singleton=1`，`id` 为本资料的 Home UUID，也用作 Pi 会话 ID。`has_file` 表示重开时必须找到对应文件。整数开关 `voice`、`captions`、`input_captions` 分别控制自动朗读、回答字幕和输入字幕，初值为 1、0、0。临时转写不落库。`voice_key` 保存已校验的语音快捷键，例如 `left_option`、`Control+Shift+V` 或 `left_control+left_option`。纯修饰组合按 Control、Option、Shift、Command 排序，同类键左侧在前。只保存最终键位。旧库如有 `keep_warm` 列则原样保留，应用忽略其值 |
 | `executions` | `id` 为执行 UUID。`selection` 固定本轮选择的 JSON，字段同上文 `selection.json`，不可为空。`connection_version` 为连接代次，不含凭据。`status` 为 running、completed、failed、stopped 或 interrupted。部分唯一索引 `one_home_run` 只允许一个 running。异常重开时遗留的 running 转为 interrupted。`error` 为可空的[错误分类](../v2/core/home.ts)，不保存服务商原始错误。为兼容旧版，新增细分类在 SQLite 中仍记为 `model`、`limited` 或 `offline`。当前 HomeStore 按执行 ID 在内存中保留最近 40 次细分类，关闭后清空 |
 | `executions` 的恢复与覆盖 | `start_position` 保存旧版执行前的检查点 JSON。文件未写入时 `kind=unwritten`，空分支为 `empty`，已有末条记录时为 `leaf` 并带条目 ID `entry`。新执行留空。`restored=1` 表示执行已完成或无需再恢复。`restore_entry` 指向 Pi 状态条目或旧版回退标记。正常完成和旧版已越过的未投递轮次都留空。`covered` 为正式回答覆盖的有序输入数，发布前为 0 |
 | `messages` | `seq` 为全局递增的整数主键和历史分页游标，`id` 是消息 UUID，`run_id` 外键指向执行。`text` 为原文，`time` 为宿主写入的 Unix 毫秒。`role=user`、`source=text` 的消息用唯一 `operation_id` 防止重复提交，`ordinal` 从 1 起按执行递增。相同文字的新提交有自己的标识。正式回答为 assistant、home，操作标识为空，序号为 0。`(run_id, ordinal)` 唯一，限制每轮只有一个回答 |
 | `messages` 的 Pi 关联 | `entry_id` 对应实际 Pi 消息条目，非空值唯一。待投递时为空，恢复时也可补记。`requested` 标识该输入已进入正式推理请求，摘要不置位。发出回答请求前，在同一事务核对末条输入序号并置位。没有新增输入时，即使换一个请求 ID 也拒绝重复推理。主进程核对磁盘回答和有序输入，再在同一事务中写回答、覆盖数与完成状态。用户消息在历史中沿用所属执行的状态 |
-| `usage_records` | `request_id` 为模型调用 UUID 主键，重复回报只计一次。`run_id` 外键指向执行。新请求的 `kind` 为 `answer`（含插话续推）或 `handoff`（摘要）。原库中历史 `cache_warm` 用量保留，不再新增。`time` 为记账的 Unix 毫秒。失败或停止不回滚已收到的用量。M1 连接测试不写入此表 |
+| `usage_records` | `request_id` 为模型调用 UUID 主键，重复回报只计一次。`run_id` 外键指向执行。新请求的 `kind` 为 `answer`（含插话续推和按需查看截图后的第二次推理，各次使用独立请求 ID）或 `handoff`（摘要）。原库中历史 `cache_warm` 用量保留，不再新增。`time` 为记账的 Unix 毫秒。失败或停止不回滚已收到的用量。M1 连接测试不写入此表 |
 | `usage_records.usage` | [用量 JSON](../v2/core/home-protocol.ts) 含 input、output、cacheRead、cacheWrite、totalTokens，可选 reasoning、imageOutput、cacheWrite1h。`cost` 记录 input、output、cacheRead、cacheWrite、total 及可选 totalFromProvider。费用可能由 SDK 按目录估算，结算以供应商为准 |
+
+M3 语音输入仍以最终转写作为 `source=text` 写入。语音原音不保存。新发文字与语音的截图按 `messages.id` 存在主进程内存中，编号由 `S` 加 `messages.seq` 得到，可跳号。编号标注和回放仅在模型上下文中组装，与图片有关的工具调用及结果不进入 Pi 会话、SQLite 或日志。只有正式文字和正常的用量记录进入持久化流程。截图里的信息可能出现在回答和后续摘要中。内存容量与释放时机见[看屏说明](../v2/README.md#按消息查看屏幕)。
 
 ### 回答失败通知
 

@@ -162,12 +162,12 @@ test('a failed write rolls back both sides of publication and blocks invalid inp
 test('separate preferences survive a reopen, unknown and linked databases remain untouched', async t => {
   const root = await newProfile(t);
   const a = openHomeStore(root);
-  assert.deepEqual(a.preferences(), { voice: true, captions: false });
+  assert.deepEqual(a.preferences(), { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' });
   a.preference('voice', false);
   a.preference('captions', true);
   a.close();
   const b = openHomeStore(root);
-  assert.deepEqual(b.preferences(), { voice: false, captions: true });
+  assert.deepEqual(b.preferences(), { voice: false, captions: true, inputCaptions: false, voiceKey: 'left_option' });
   b.close();
   const linked = await newProfile(t);
   await symlink(join(root, 'home.sqlite'), join(linked, 'home.sqlite'));
@@ -196,7 +196,7 @@ test('prepare scales without per-turn SQLite queries and preserves multi-input r
     assert.ok(store.answer(store.history().items.at(-1).id) === ans.text);
   }
   const runId = randomUUID();
-  const inputs = ['原问题', '相同', '相同'].map(text => send(store, text, runId));
+  const inputs = ['原问题', '相同', '相同'].map(text => send(store, text, runId)).map(({ id, text }) => ({ id, text }));
   store.finish(runId, 'stopped');
   let preparedCount = 0;
   const origPrepare = DatabaseSync.prototype.prepare;
@@ -207,4 +207,92 @@ test('prepare scales without per-turn SQLite queries and preserves multi-input r
   const state = store.prepare();
   assert.deepEqual(state, { home: store.home, lastEntry: 'a-39', required: true, pending: { runId, status: 'stopped', inputs } });
   assert.ok(preparedCount <= 6, `expected bounded prepare statements, got ${preparedCount}`);
+});
+
+test('admission returns the durable message sequence without a post-commit lookup or changing recovery', async t => {
+  const store = openHomeStore(await newProfile(t));
+  t.after(() => store.close());
+  const run = randomUUID();
+  const first = send(store, '第一条', run);
+  const second = send(store, '第二条', run);
+  assert.deepEqual([first.seq, second.seq], store.history().items.map(m => m.seq));
+  store.finish(run, 'stopped');
+  assert.deepEqual(store.prepare().pending.inputs, [first, second].map(({ id, text }) => ({ id, text })));
+});
+
+test('input captions upgrade only version 1, preserving legacy readers and interrupted Home recovery', async t => {
+  const root = await newProfile(t);
+  const old = openHomeStore(root);
+  const runId = randomUUID();
+  const { id } = send(old, '待恢复', runId);
+  old.preference('voice', false);
+  old.preference('captions', true);
+  old.close();
+  const db = new DatabaseSync(join(root, 'home.sqlite'));
+  t.after(() => db.close());
+  const column = () => db.prepare("SELECT name FROM pragma_table_info('home') WHERE name='input_captions'").get();
+  if (column()) db.exec('ALTER TABLE home DROP COLUMN input_captions');
+  db.exec('PRAGMA user_version=2');
+  assert.throws(() => openHomeStore(root), /storage/);
+  assert.equal(column(), undefined);
+  assert.equal(db.prepare('SELECT status FROM executions').get().status, 'running');
+  db.exec('PRAGMA user_version=1');
+  const upgraded = openHomeStore(root);
+  assert.deepEqual(upgraded.preferences(), { voice: false, captions: true, inputCaptions: false, voiceKey: 'left_option' });
+  assert.equal(upgraded.home, old.home);
+  assert.equal(upgraded.original(id), '待恢复');
+  assert.equal(upgraded.prepare().pending.runId, runId);
+  upgraded.preference('inputCaptions', true);
+  upgraded.close();
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.deepEqual({ ...db.prepare('SELECT voice,captions FROM home').get() }, { voice: 0, captions: 1 });
+  const reopened = openHomeStore(root);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.preferences(), { voice: false, captions: true, inputCaptions: true, voiceKey: 'left_option' });
+  assert.equal(reopened.history().items[0].status, 'interrupted');
+});
+
+test('voice key upgrades v1 once, preserves switches, rejects invalid writes and tolerates corrupt disk values', async t => {
+  const root = await newProfile(t);
+  const original = openHomeStore(root);
+  original.preference('inputCaptions', true);
+  original.close();
+  const db = new DatabaseSync(join(root, 'home.sqlite'));
+  t.after(() => db.close());
+  const column = () => db.prepare("SELECT * FROM pragma_table_info('home') WHERE name='voice_key'").get();
+  if (column()) db.exec('ALTER TABLE home DROP COLUMN voice_key');
+  db.exec('PRAGMA user_version=2');
+  assert.throws(() => openHomeStore(root), /storage/);
+  assert.equal(column(), undefined);
+  db.exec('PRAGMA user_version=1');
+  const upgraded = openHomeStore(root);
+  assert.equal(upgraded.preferences().voiceKey, 'left_option');
+  assert.equal(column().type, 'TEXT');
+  assert.equal(column().notnull, 1);
+  assert.equal(column().dflt_value, "'left_option'");
+  upgraded.setVoiceKey('Control+Shift+V');
+  assert.throws(() => upgraded.setVoiceKey('Command+Q'));
+  upgraded.close();
+  const reopened = openHomeStore(root);
+  t.after(() => reopened.close());
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.equal(reopened.home, original.home);
+  assert.deepEqual(reopened.preferences(), { voice: true, captions: false, inputCaptions: true, voiceKey: 'Control+Shift+V' });
+  db.exec("UPDATE home SET voice_key='Command+Q'");
+  assert.deepEqual(reopened.preferences(), { voice: true, captions: false, inputCaptions: true, voiceKey: 'left_option' });
+  reopened.setVoiceKey('right_option');
+  assert.equal(reopened.preferences().voiceKey, 'right_option');
+});
+
+test('保存纯修饰键并重开 Home，左右键与输入字幕偏好独立保留', async t => {
+  const root = await newProfile(t);
+  const home = openHomeStore(root);
+  home.preference('inputCaptions', true);
+  home.setVoiceKey('right_control+left_option');
+  assert.throws(() => home.setVoiceKey('left_option+left_option'));
+  home.close();
+  const reopened = openHomeStore(root);
+  t.after(() => reopened.close());
+  assert.equal(reopened.preferences().voiceKey, 'right_control+left_option');
+  assert.equal(reopened.preferences().inputCaptions, true);
 });

@@ -60,8 +60,19 @@ test('菜单栏、Dock、再次启动共用一个打开动作，关闭窗口后�
   assert.equal(calls, 3);
 });
 
+test('开发 Dock 与独立包共用 1024 像素的透明暹罗猫原图', () => {
+  const png = readFileSync(join(root, 'icons/Pearl.png'));
+  assert.equal(png.readUInt32BE(16), 1024);
+  assert.equal(png.readUInt32BE(20), 1024);
+  assert.equal(png[25], 6, 'RGBA');
+  const icns = readFileSync(join(root, 'icons/Pearl.icns'));
+  assert.equal(icns.toString('ascii', 0, 4), 'icns');
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  assert.ok(icns.includes(png));
+});
+
 for (const packaged of [false, true]) {
-  test(`${packaged ? '独立包' : '开发模式'}使用小歪模板图，只有开发模式覆盖 Dock`, async () => {
+  test(`${packaged ? '独立包' : '开发模式'}使用暹罗猫菜单栏模板，只有开发模式覆盖 Dock`, async () => {
     const { installWake } = await import('../main/wake.ts');
     app.isPackaged = packaged;
     tray = undefined;
@@ -75,10 +86,7 @@ for (const packaged of [false, true]) {
         assert.equal(png.readUInt32BE(20), size);
       }
       if (packaged) assert.equal(app.dock.icon, undefined);
-      else {
-        const icns = readFileSync(join(root, 'icons/Pearl.icns'));
-        assert.ok(icns.includes(readFileSync(app.dock.icon)));
-      }
+      else assert.equal(app.dock.icon, join(root, 'icons/Pearl.png'));
     } finally {
       dispose();
     }

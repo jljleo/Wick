@@ -117,7 +117,7 @@ async function permissions({ app, driver, island, theme, results, output }) {
   assert.ok(await (await app.browserWindow(first)).evaluate(w => w.isVisible() && w.isFocused()));
   const existing = await app.browserWindow(first);
   await first.getByRole('button', { name: '对话', exact: true }).click();
-  await expect(first.getByRole('switch')).toHaveCount(2);
+  await expect(first.getByRole('switch')).toHaveCount(3);
   await existing.evaluate(w => w.hide());
   await driver.expand();
   await island.locator('#setup-model').click();
@@ -189,7 +189,7 @@ async function restart({ app, driver, island, theme, results, output, stage }, r
   const snap = capture({ page, theme, results, output });
   const ui = (name) => page.getByRole('button', { name, exact: typeof name === 'string' });
   await ui('对话').click();
-  await expect(page.getByRole('switch')).toHaveCount(2);
+  await expect(page.getByRole('switch')).toHaveCount(3);
   await (await app.browserWindow(page)).evaluate(w => w.hide());
   await driver.expand();
   await island.locator('#models').click();

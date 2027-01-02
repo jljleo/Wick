@@ -139,7 +139,8 @@ try {
   await expect(f.field()).toHaveValue(draft);
   await expect(f.page.locator('.outcome[data-status="failed"]')).toHaveCount(invalid.length);
   assert.deepEqual((await history()).find(m => m.id === failed.id), failed);
-  assert.equal((await f.events()).slice(first).filter(e => e.type === 'submit').length, 1);
+  const submissions = (await f.events()).slice(first).filter(e => e.type === 'submit');
+  assert.deepEqual(submissions.map(e => e.command), ['resend']);
   assert.equal(await f.count(), before + 1);
   await shot('06-resent');
   await stopPlayback(f.page, f.driver);

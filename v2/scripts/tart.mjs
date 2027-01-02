@@ -56,7 +56,8 @@ async function stage(input, preset, nonce) {
   await run('tar', ['-cf', join(input, 'test.tar'), 'package.json', 'v2/package.json', 'v2/smoke.mjs',
     isPreview(preset) ? 'v2/dist' : 'v2/release/mac-arm64/Wick V2.app', ...extras, 'v2/node_modules', 'node_modules/electron',
     'node_modules/playwright', 'node_modules/playwright-core', 'node_modules/zod',
-    ...new Set([...stdout.split('\0').filter(Boolean), 'v2/core/markdown.ts'])], {
+    ...new Set([...stdout.split('\0').filter(Boolean), 'v2/core/markdown.ts', 'v2/core/dictation.ts', 'v2/core/voice-shortcut.ts',
+      'v2/main/voice-combo.ts', 'v2/main/voice-scenes.ts', 'v2/pi/voice-windows.ts'])], {
     ...options, timeout: 180_000, env: { ...process.env, COPYFILE_DISABLE: '1' },
   });
   await writeFile(join(input, nonce), '');

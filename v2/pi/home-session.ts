@@ -12,7 +12,7 @@ import { generationError, type CallModel, type HomeModel } from '../core/home-pr
 import type { Failure } from '../core/model.ts';
 import { estimate, limits } from '../core/budget.ts';
 import { diskAnswer, inputBindings, runEntries } from './transcript.ts';
-import { compactionSettings, compactIfNeeded, visibleMessages } from './compaction.ts';
+import { answerMessages, compactionSettings, compactIfNeeded, visibleMessages } from './compaction.ts';
 
 export type UserInput = { id: string; text: string };
 export type HomeSession = Awaited<ReturnType<typeof startSession>>;
@@ -63,11 +63,9 @@ export async function startSession(manager: SessionManager, runId: string, spec:
       if (issue) throw new Error(issue);
       const inputs = inputBindings(runEntries(manager, runId), runId);
       if (kind === 'answer' && !inputs.length) throw new Error('storage');
-      const messages = visibleMessages(context.messages);
+      const messages = kind === 'answer' ? answerMessages(manager, context.messages) : visibleMessages(context.messages);
       if (estimate(messages, kind, spec) > limits(spec).capacity) throw new Error('context');
-      const result = await call({
-        runId, requestId: randomUUID(), kind, messages, inputs,
-      }, stop);
+      const result = await call({ runId, requestId: randomUUID(), kind, messages, inputs }, stop);
       stop.throwIfAborted();
       if (!result.ok) {
         if (kind === 'handoff' && !inputs.length &&

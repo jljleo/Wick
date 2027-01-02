@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { Api, Message, Model, Usage } from '@earendil-works/pi-ai';
+import type { Api, Context, Message, Model, Usage } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { type HomeModel, type ModelRequest, type Tokens } from '../core/home-protocol.ts';
 import { instructions, thinkingBudgets, tokensForBytes } from '../core/budget.ts';
 import { failedResponseUsage, finalText, unfinishedOutput } from './response.ts';
 import type { AuthMethod, Failure, Selection } from '../core/model.ts';
+import { maxRequestBytes, windowContext, type SceneAccess } from './voice-windows.ts';
 import { modelHttpError } from './http-error.ts';
 
 export function newOpenCodeSession(providerId: string) {
@@ -28,11 +29,35 @@ function history(request: ModelRequest, model: Model<Api>): Message[] {
 }
 
 export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod, sessionId: string | undefined,
-  request: ModelRequest, parent: AbortSignal, beforeSend: () => void, record: (usage: Tokens) => void) {
+  request: ModelRequest, parent: AbortSignal, beforeSend: (followUp: boolean) => void,
+  record: (usage: Tokens, followUp: boolean) => void, scenes?: SceneAccess) {
+  const base = { systemPrompt: instructions(request.kind, spec), messages: history(request, model) };
+  const windows = scenes && request.kind === 'answer' && model.input.includes('image')
+    ? await windowContext(scenes, request, spec, base) : undefined;
+  const run = (context: Context, ids: string[], followUp: boolean) =>
+    generate(runtime, model, spec, method, sessionId, context, request.kind === 'handoff', parent, () => {
+      windows?.check(ids);
+      beforeSend(followUp);
+    }, usage => record(usage, followUp));
+  let result = await run(windows?.initial ?? base, windows?.previous ?? [], false);
+  let viewed;
+  if (windows && result.stopReason === 'toolUse') {
+    const { context, exchange, attached } = await windows.followUp(result);
+    result = await run(context, attached, true);
+    if (exchange.ids.length) viewed = exchange;
+  }
+  const text = finalText(result);
+  if (!text || result.stopReason !== 'stop') throw new Error('model');
+  if (viewed) scenes?.stage(viewed);
+  return { ok: true, text, usage: result.usage } as const;
+}
+
+async function generate(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod,
+  sessionId: string | undefined, context: Context, summary: boolean, parent: AbortSignal,
+  beforeSend: () => void, record: (usage: Tokens) => void) {
   const limit = spec.clientOnlyLimit ? new AbortController() : undefined;
   const signal = limit ? AbortSignal.any([parent, limit.signal]) : parent;
   signal.throwIfAborted();
-  const summary = request.kind === 'handoff';
   const { maxTokens } = spec;
   const { compat } = model;
   const fallbacks = compat && 'allowedFallbackModels' in compat ? compat.allowedFallbackModels : undefined;
@@ -47,9 +72,7 @@ export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: Home
   function remember(usage: Usage) {
     if (usage.totalTokens || usage.input || usage.output || usage.cacheRead || usage.cacheWrite || usage.cost.total) measured = usage;
   }
-  const stream = runtime.streamSimple(selected, {
-    systemPrompt: instructions(request.kind, spec), messages: history(request, model),
-  }, {
+  const stream = runtime.streamSimple(selected, context, {
     signal, sessionId, maxTokens, thinkingBudgets, maxRetries: 0, transport: 'sse', disableContinuation: true,
     cacheRetention: summary ? 'none' : 'short',
     reasoning: spec.thinkingLevel === 'off' ? undefined : spec.thinkingLevel,
@@ -77,6 +100,7 @@ export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: Home
       const url = new URL(input instanceof Request ? input.url : input);
       if (sent || url.protocol !== 'https:' || url.origin !== origin) throw new Error('model');
       signal.throwIfAborted();
+      if (typeof init?.body === 'string' && Buffer.byteLength(init.body) > maxRequestBytes) throw new Error('context');
       beforeSend();
       signal.throwIfAborted();
       sent = true;
@@ -121,9 +145,7 @@ export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: Home
       if (tokensForBytes(size) > maxTokens) throw new Error('truncated');
     }
     if (result.stopReason === 'length' || (measured?.output ?? 0) > maxTokens) throw new Error('truncated');
-    const text = finalText(result);
-    if (!text || result.stopReason !== 'stop') throw new Error('model');
-    return { ok: true, text, usage: result.usage } as const;
+    return result;
   } finally {
     if (sent && measured) record(measured);
   }

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect } from 'playwright/test';
 import { replayLast, stopPlayback, voiceFixture } from './voice-fixture.mjs';
-import { blurIsland, focusEditor } from './controlled-electron.mjs';
+import { blurIsland, focusEditor, checkLayouts, checkCompactBounds } from './controlled-electron.mjs';
 import { speechParts } from '../core/voice.ts';
 
 const packaged = process.argv.includes('--packaged');
@@ -25,18 +25,31 @@ const releaseAck = () => f.app.evaluate(() => globalThis.fixture.releaseAck());
 const playback = async () => (await f.state())?.speech.playback;
 const stopped = async () => expect.poll(playback, { timeout: 4000 }).toBeNull();
 const registered = () => f.app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Escape'));
-async function interruptBackground() {
+function pressGuestEscape() {
+  assert.equal(out, '/Volumes/My Shared Files/WickResults');
+  assert.match(execFileSync('/usr/sbin/sysctl', ['-n', 'hw.model'], { encoding: 'utf8' }), /^VirtualMac/);
+  execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `
+    ObjC.import('CoreGraphics');
+    ObjC.bindFunction('CGPreflightPostEventAccess', ['bool', []]);
+    if (!$.CGPreflightPostEventAccess()) throw Error('Tart cannot post keyboard events');
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateKeyboardEvent(null, 53, true));
+    $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateKeyboardEvent(null, 53, false));
+  `]);
+}
+async function interruptBackground(press = () => f.app.evaluate(() => globalThis.fixture.escape())) {
   await expect.poll(registered).toBe(true);
   const playing = await playback();
   const from = await mark();
-  await f.app.evaluate(() => globalThis.fixture.escape());
+  await press();
   await stopped();
   assert.ok((await events(from)).some(e => e.type === 'stop' && e.id === playing.id));
   assert.equal(await registered(), false);
   await expect(f.page.locator('.subtitle')).toHaveCount(0);
 }
+const settle = () => f.page.waitForFunction(() => !document.getAnimations().some(a =>
+  a.effect?.getTiming().iterations !== Infinity));
 const shot = async name => {
-  await f.page.waitForFunction(() => !document.getAnimations().length);
+  await settle();
   await f.page.screenshot({ path: join(out, name + '.png'), omitBackground: true, scale: 'css' });
 };
 async function collapse() {
@@ -59,7 +72,7 @@ async function preferences(voice, captions) {
   }
   await panel.close();
   await f.driver.expand();
-  assert.deepEqual((await f.state()).preferences, { voice, captions });
+  assert.deepEqual((await f.state()).preferences, { voice, captions, inputCaptions: false, voiceKey: 'left_option' });
 }
 const visibleAnswer = text => expect(f.page.locator('[data-role="assistant"] .bubble').last()).toHaveText(text);
 const stop = () => stopPlayback(f.page, f.driver);
@@ -83,6 +96,45 @@ const hold = async (input, text) => {
   await f.wait('wire', from);
   return from;
 };
+async function stopThinking() {
+  for (const background of [false, true]) {
+    await pin();
+    const from = await hold(background ? '后台思考中按 Esc' : '岛内思考中按 Esc', '停止后不得播报');
+    const run = (await f.state()).running;
+    assert.ok(run);
+    await f.field().fill('保留这份草稿');
+    if (background) {
+      await collapse();
+      await expect(f.page.locator('#island-status')).toHaveText('正在思考');
+      await expect.poll(registered).toBe(true);
+      pressGuestEscape();
+    } else {
+      await f.field().dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+      assert.equal((await f.state()).running, run);
+      await f.page.keyboard.press('Escape');
+    }
+    await expect.poll(async () => (await f.state()).running).toBeNull();
+    await f.release();
+    await expect.poll(registered).toBe(false);
+    await expect(f.driver.island).toHaveAttribute('data-mode', background ? 'idle' : 'pinned');
+    if (background) {
+      await expect(f.page.locator('.outcome[data-status="stopped"]')).toHaveCount(2);
+      await checkLayouts(f.app, f.driver.island, async (layout, form) => {
+        await shot('00-background-stop-' + form);
+        assert.equal((await f.driver.island.boundingBox()).height, layout.height);
+        await expect(f.page.locator('#island-status')).toHaveAccessibleName('已停止');
+        await expect(f.page.locator('#trigger [data-marker]')).toHaveCount(0);
+      });
+      check('stopped returns to the resting notch and pill while keeping the accessible status');
+      await f.driver.expand();
+    }
+    await expect(f.page.locator('.outcome[data-status="stopped"]').last()).toBeVisible();
+    await expect(f.field()).toHaveValue('保留这份草稿');
+    await f.field().fill('');
+    await noAudio(from);
+    check((background ? 'background' : 'local') + ' Escape stops inference, preserves draft and leaves focus unchanged');
+  }
+}
 async function run() {
   if (copy) {
     execFileSync('/bin/cp', ['-Rc', resolve(f.owned.exe, '../../..'), copy]);
@@ -100,16 +152,36 @@ async function run() {
     };
   });
   report.version = f.version;
-  assert.deepEqual((await f.state()).preferences, { voice: true, captions: false });
+  assert.deepEqual((await f.state()).preferences, { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' });
+  await stopThinking();
+  await pin();
+  await patch({ holdSynthesis: true });
+  const preparing = await hold('出声前打断', '这段回答只保留文字。');
+  await collapse();
+  await expect.poll(registered).toBe(true);
+  await f.release();
+  await f.wait('worker', preparing);
+  assert.equal((await playback()).phase, 'synthesizing');
+  await expect(f.page.locator('#island-status')).toHaveText('正在回答');
+  assert.equal(await registered(), true);
+  await f.app.evaluate(() => globalThis.fixture.escape());
+  await stopped();
+  await expect.poll(registered).toBe(false);
+  await expect.poll(() => f.app.evaluate(() => !!globalThis.fixture.voice)).toBe(false);
+  await noAudio(preparing);
+  await f.driver.expand();
+  await visibleAnswer('这段回答只保留文字。');
+  check('background Escape before first audio keeps the answer and cancels synthesis');
   const long = '不能超过 4999 元，建议选 16 GB 内存。' +
     '比较型号时先核对屏幕尺寸，再确认重量和续航。'.repeat(5) + '最后还要保留退货凭证。';
   assert.ok(long.length > 120);
   const began = await mark();
   await pin();
+  await patch({ holdSynthesis: true });
   await f.send('列一下选购注意事项', long);
   await f.wait('presented', began);
   await visibleAnswer(long);
-  const voicePid = () => f.app.evaluate(({ app }) => app.getAppMetrics().find(m => m.name === 'Wick Voice')?.pid);
+  const voicePid = () => f.app.evaluate(() => globalThis.fixture.voice?.pid);
   const before = Date.now();
   await f.field().fill('合成期间编辑');
   await expect(f.field()).toHaveValue('合成期间编辑');
@@ -120,6 +192,7 @@ async function run() {
   const samples = [];
   while (samples.length < 50 && !(await events(began)).some(e => e.type === 'play')) {
     samples.push(execFileSync('/bin/ps', ['-p', String(pid), '-o', '%cpu=,rss='], { encoding: 'utf8' }).trim().split(/\s+/).map(Number));
+    if (samples.length === 1) await f.app.evaluate(() => globalThis.fixture.releaseSynthesis());
     await delay(75);
   }
   assert.ok(samples.length > 0);
@@ -159,7 +232,7 @@ async function run() {
   const afterStop = await mark();
   await delay(150);
   await noAudio(afterStop);
-  check('expanded playback fits, local Escape stops with tooltip open, draft typed during playback survives IME Escape and reopening');
+  check('expanded playback fits, local Escape stops with tooltip open, draft and focus survive IME Escape and stop');
   await pin();
   await replayLast(f.page);
   await expect.poll(async () => (await playback())?.phase).toBe('playing');
@@ -174,9 +247,24 @@ async function run() {
     await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
     assert.equal((await playback()).phase, 'playing');
     assert.equal((await playback()).id, playingId);
-    await interruptBackground();
+    await interruptBackground(pressGuestEscape);
     assert.deepEqual(await editor.cursor(), [true, 2]);
-    check('editor takes focus during playback, registered Escape callback stops without focus change');
+    check('editor takes focus during playback, system Escape stops without focus change');
+
+    await patch({ conflict: true });
+    await replayLast(f.page);
+    const blocked = f.page.getByText(/全局 Esc 不可用/);
+    await expect(blocked).toBeVisible();
+    await expect.poll(async () => (await playback())?.phase).toBe('playing');
+    const conflictedId = (await playback()).id;
+    assert.equal(await registered(), false);
+    await patch({ conflict: false });
+    await expect.poll(registered, { timeout: 2500, message: 'regain Escape while the same answer plays' }).toBe(true);
+    await expect(blocked).toHaveCount(0);
+    assert.equal((await playback()).id, conflictedId);
+    await interruptBackground(pressGuestEscape);
+    assert.deepEqual(await editor.cursor(), [true, 2]);
+    check('system Escape stops the same answer after a simulated registration failure clears');
   } finally {
     await editor.close();
     await cdp.detach();
@@ -218,13 +306,22 @@ async function run() {
     await expect(failure).toHaveText(/^回答失败.+。$/, { timeout: 2600 });
     await expect(failure).toBeVisible();
     await expect(f.button('停止播报')).toHaveCount(0);
-    if (captions) await expect(f.page.locator('#trigger .subtitle')).not.toHaveText('');
+    const status = f.page.locator('#island-status');
+    if (captions) {
+      await expect(f.page.locator('#trigger .subtitle')).not.toHaveText('');
+      await expect(status.locator('small')).toHaveText('旧回答');
+      await expect(status.locator('svg')).toHaveCount(0);
+    } else {
+      await expect(status).toHaveText('正在回答');
+      await expect(status).toHaveAccessibleName('播报旧回答');
+      await expect(status.locator('path')).toHaveCount(3);
+    }
     await shot('01-failure-' + (captions ? 'caption' : 'voice'));
-    await expect(f.page.locator('#trigger')).toContainText('旧回答');
     const [island, result] = await Promise.all([f.driver.island.boundingBox(), failure.boundingBox()]);
     assert.equal(result.y, island.y + island.height);
     await interruptBackground();
     await expect(failure).toBeVisible();
+    await expect(status).toHaveCount(0);
     await expect(f.page.locator('#trigger')).not.toContainText('旧回答');
     await f.driver.expand();
     await patch({ fault: {} });
@@ -289,7 +386,7 @@ async function run() {
     await collapse();
     if (captions) {
       await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
-      await f.page.waitForFunction(() => !document.getAnimations().length);
+      await settle();
       assert.equal(await f.page.evaluate(() => !!document.elementFromPoint(Math.round(innerWidth / 2) - 200, 36)?.closest('main')), false);
       await patch({ point: 'caption' });
       await delay(160);
@@ -300,9 +397,34 @@ async function run() {
     await f.wait('published', from);
     if (voice) await f.wait('started', from);
     else if (captions) await expect.poll(async () => (await playback())?.phase).toBe('captions');
-    else await expect(f.page.locator('#trigger')).toHaveText('已回答');
+    else {
+      const completed = f.page.locator('#island-status[data-marker="completed"]');
+      await expect(completed).toHaveAccessibleName('已回答');
+      await expect(completed).toHaveText('');
+      await expect(completed).toHaveCSS('height', '4px');
+    }
     if (captions) await expect(f.page.locator('#trigger .subtitle')).toHaveText('预算不能超过五千元。');
     else await expect(f.page.locator('#trigger .subtitle')).toHaveCount(0);
+    if (voice && !captions) {
+      const status = f.page.locator('#island-status');
+      await expect(status).toHaveText('正在回答');
+      await expect(status).toHaveAccessibleName('正在播报');
+      await expect(status.locator('svg')).toHaveCSS('color', 'rgb(255, 229, 179)');
+      await expect(status.locator('path')).toHaveCount(3);
+      await f.page.emulateMedia({ reducedMotion: 'no-preference' });
+      await settle();
+      assert.equal(await status.evaluate(el => el.getAnimations({ subtree: true }).length), 3);
+      await f.page.emulateMedia({ reducedMotion: 'reduce' });
+      await expect(status.locator('path').first()).toBeVisible();
+      assert.equal(await status.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
+      await shot('02-answer-still');
+      await checkLayouts(f.app, f.driver.island, async (layout, form) => {
+        await settle();
+        await checkCompactBounds(f.driver.island, layout, true);
+        await shot('02-answer-' + form);
+      });
+      await f.page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
     await shot('02-closed-' + Number(voice) + Number(captions));
     if (captions) {
       await expect(f.driver.island).toHaveAttribute('data-mode', 'idle');
@@ -319,19 +441,19 @@ async function run() {
       await expect.poll(registered).toBe(true);
       await expect(f.page.locator('#trigger .subtitle')).toHaveText('先看内存。');
       const segments = (await events(from)).filter(e => e.type === 'play');
-      assert.deepEqual(segments.map(e => e.escapeRegistered), [false, false]);
+      assert.deepEqual(segments.map(e => e.escapeRegistered), [true, true]);
       assert.equal(await registered(), true);
-      check('Escape is free at both audio dispatches and registered during each segment');
+      check('Escape remains registered before and during both segments');
     }
     if (!voice) {
       await noAudio(from);
-      assert.equal(await registered(), false);
+      assert.equal(await registered(), captions);
     }
     assert.ok(!(await events(from)).some(e => e.type === 'presented'));
     if (voice && !captions) {
       await expect(f.button('停止播报')).toHaveCount(0);
       await stop();
-      check('after expanding, local Escape collapses and silences playback without a compact mute button');
+      check('after expanding, first Escape silences playback, second Escape collapses');
     }
     await f.driver.expand();
     await visibleAnswer(text);
@@ -435,19 +557,30 @@ async function run() {
 
   await f.restart();
   await pin();
-  const spoken = '收到，这条消息会先显示合成进度，然后显示回答字幕。';
+  const spoken = '收到，这条消息会在开始朗读时显示回答字幕。';
+  await patch({ holdSynthesis: true });
   from = await hold('1234567', spoken);
   await collapse();
   const compact = f.page.locator('#island-status');
   await expect(compact).toHaveAccessibleName('正在思考');
   await shot('02-thinking');
   await f.release();
-  await expect(compact).toHaveAccessibleName('正在合成语音');
-  await expect(compact.locator('.xiaowai')).toBeVisible();
+  await f.wait('worker', from);
+  assert.equal((await playback()).phase, 'synthesizing');
+  await expect(compact).toHaveAccessibleName('已回答');
+  await expect(compact).toHaveText('正在回答');
+  await expect(compact.locator('svg')).toHaveCount(0);
+  await noAudio(from);
   await shot('02-synthesis');
+  await checkLayouts(f.app, f.driver.island, async (layout, form) => {
+    await settle();
+    await checkCompactBounds(f.driver.island, layout, false);
+    await shot('02-synthesis-' + form);
+  });
+  await f.app.evaluate(() => globalThis.fixture.releaseSynthesis());
   await f.wait('started', from);
   await expect(compact).toHaveText(spoken);
-  await expect(compact.locator('.xiaowai')).toHaveCount(0);
+  await expect(compact.locator('svg')).toHaveCount(0);
   await f.driver.expand();
   await visibleAnswer(spoken);
   await collapse();
@@ -460,11 +593,13 @@ async function run() {
   await f.restart();
   await pin();
   from = await mark();
+  await patch({ holdSynthesis: true });
   await f.send('合成中取消', long);
   await f.wait('worker', from);
   assert.equal((await playback()).phase, 'synthesizing');
   await stop();
   await expect.poll(voicePid).toBeUndefined();
+  await patch({ holdSynthesis: false });
   await noAudio(from);
   await visibleAnswer(long);
   check('stop before PCM exits worker');

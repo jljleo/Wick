@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
 import { expect } from 'playwright/test';
-import { blurIsland } from './scripts/controlled-electron.mjs';
+import { blurIsland, controlScreenProbe } from './scripts/controlled-electron.mjs';
 import { verifyReading } from './scripts/reading-journey.mjs';
 import { verifyLifecycles } from './scripts/settings-smoke.mjs';
 
@@ -95,6 +95,15 @@ try {
   const width = () => island.evaluate(el => el.offsetWidth);
   const actual = await page.evaluate(() => window.island.permissions());
   assert.deepEqual(actual.map(row => row.id), ['accessibility', 'screen', 'microphone']);
+  const screenStatus = actual.find(row => row.id === 'screen').status;
+  if (packaged) {
+    const exit = await app.evaluate(() => process.getBuiltinModule('node:child_process').spawnSync(
+      process.resourcesPath + '/native/wick-voice', ['--check-screen'], { stdio: 'ignore', timeout: 2000, killSignal: 'SIGKILL' },
+    ).status);
+    assert.ok(exit === 0 || exit === 1, 'packaged permission probe must run before mocking the OS response');
+    assert.equal(screenStatus, exit === 0 ? 'granted' : 'denied');
+  }
+  const probe = await controlScreenProbe(app);
   const privacy = await app.evaluateHandle(({ systemPreferences, shell }) => {
     const state = { granted: false, accessibility: false, mic: 'not-determined', requests: [], visits: [], reject: null };
     systemPreferences.isTrustedAccessibilityClient = () => state.granted || state.accessibility;
@@ -194,7 +203,8 @@ try {
     await expect(page.getByRole('button', { name: '设置模型' })).toBeVisible();
     await expect(page.locator('section')).not.toContainText('草稿');
     await expect(input).toHaveCount(0);
-    await expect(page.locator('#setup-model')).toHaveCSS('background-color', 'rgb(144, 188, 255)');
+    await expect(island).toHaveCSS('background-color', 'rgb(18, 19, 21)');
+    await expect(page.locator('#setup-model')).toHaveCSS('background-color', 'rgb(250, 250, 250)');
     await shot('hover-' + theme);
     await move(-330, 120);
     await mode('idle');
@@ -239,10 +249,14 @@ try {
   await expect(input).toBeVisible();
   await expect(page.locator('.empty-chat')).toHaveText('');
   await expect(page.locator('.empty-chat svg')).toBeVisible();
-  const mascot = island.locator('header .xiaowai');
-  await expect(mascot).toHaveAttribute('data-motion', 'wake');
-  await expect(mascot).toHaveAttribute('aria-hidden', 'true');
-  await expect(mascot).toHaveCSS('width', '28px');
+  const wave = island.locator('.empty-chat svg');
+  await expect(wave).toHaveAttribute('aria-hidden', 'true');
+  await expect(wave.locator('path.moon')).toBeVisible();
+  await expect(wave.locator('pattern circle')).toHaveCount(1);
+  await expect(wave).toHaveCSS('width', '400px');
+  await expect(island.locator('header')).toHaveText(/^Wick\s*发送文字或松开左 Option 时截取指针所在屏幕，当前模型可按需查看\s*设置$/);
+  await expect(island.locator('header .window-notice')).toBeVisible();
+  await expect(island.locator('header > svg')).toHaveCount(0);
   await expect.poll(width).toBe(640);
   await page.waitForFunction(() => !document.getAnimations().length);
   const middle = await page.locator('.empty-chat').boundingBox();
@@ -272,11 +286,38 @@ try {
   await expect.poll(async () => (await state()).passthrough).toBe(false);
   await page.keyboard.press('Escape');
   await mode('suppressed');
-  await expect(mascot).toHaveCount(0);
+  await expect(island.locator('section')).toHaveAttribute('inert', '');
+  await expect(island.locator('#trigger')).toBeEmpty();
   await expect.poll(async () => (await state()).focused).toBe(false);
   await expect.poll(width).toBe(layout.width);
   await move(-330, 150);
   await mode('idle');
+  if (packaged) {
+    await probe.evaluate(p => { p.status = 1; });
+    assert.equal(await app.evaluate(({ systemPreferences }) => systemPreferences.getMediaAccessStatus('screen')), 'granted');
+    await move(0, 14);
+    await mode('hover');
+    await expect(checklist).toBeVisible();
+    await expect(input).toHaveCount(0);
+    await expect(checklist.getByText('已开启')).toHaveCount(2);
+    await expect(checklist.getByRole('button', { name: '开启，打开屏幕录制设置' })).toBeVisible();
+    assert.deepEqual(await page.evaluate(() => window.home.run({ type: 'surface', mode: 'pinned' })),
+      { kind: 'error', error: 'permission' });
+    await shot('revoked-screen');
+    await probe.evaluate(p => { p.status = undefined; });
+    await expect(input).toHaveValue('wick-v2');
+    await input.click();
+    await mode('pinned');
+    await probe.evaluate(p => { p.status = null; });
+    await expect(checklist).toBeVisible();
+    await expect(checklist.getByText('无法读取')).toHaveCount(1);
+    await expect(input).toHaveCount(0);
+    await probe.evaluate(p => { p.status = undefined; });
+    await expect(input).toHaveValue('wick-v2');
+    await page.keyboard.press('Escape');
+    await move(-330, 150);
+    await mode('idle');
+  }
   for (const event of ['activate', 'second-instance']) {
     await wake(event);
     await wake(event);
@@ -292,12 +333,12 @@ try {
   await mode('hover');
   await expect(input).toHaveValue('wick-v2');
   assert.equal(await island.evaluate(el => el.getAnimations({ subtree: true }).length), 0);
-  await expect(mascot).toBeVisible();
-  assert.ok(await mascot.evaluate(async svg => {
+  await expect(wave).toBeVisible();
+  assert.ok(await wave.evaluate(async svg => {
     const frame = svg.innerHTML;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return frame === svg.innerHTML;
-  }), 'reduced motion keeps the mascot still');
+  }), 'reduced motion keeps the moon and waves still');
   await move(-330, 150);
   await mode('idle');
   await app.evaluate(({ BrowserWindow }) => {
@@ -530,7 +571,7 @@ try {
   await move(-330, 160);
   await mode('idle');
   assert.deepEqual([consoleErrors, pageErrors], [[], []]);
-  baseline = { layout, host, previewWidth, previewHeight, scales, menuIcon };
+  baseline = { layout, host, previewWidth, previewHeight, scales, menuIcon, screenStatus };
 } finally {
   await app.close();
   if (profile && dirname(profile) === resolve(tmpdir()) && basename(profile).startsWith('wick-v2-smoke-')) {

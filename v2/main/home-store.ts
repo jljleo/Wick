@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
+import { voiceShortcut } from '../core/voice-shortcut.ts';
 import {
   historyPage, preferences, type Preference, type Submission, type HomeError,
 } from '../core/home.ts';
@@ -14,10 +15,13 @@ import {
 import type { Selection } from '../core/model.ts';
 import { confirmLastDiskAnswer } from '../pi/session-file.ts';
 
+const storedPreferences = preferences.extend({ voiceKey: voiceShortcut.catch('left_option') });
+
 const schema = `
   CREATE TABLE home (
     singleton INTEGER PRIMARY KEY CHECK (singleton=1), id TEXT NOT NULL, has_file INTEGER NOT NULL DEFAULT 0,
-    voice INTEGER NOT NULL DEFAULT 1, captions INTEGER NOT NULL DEFAULT 0
+    voice INTEGER NOT NULL DEFAULT 1, captions INTEGER NOT NULL DEFAULT 0, input_captions INTEGER NOT NULL DEFAULT 0,
+    voice_key TEXT NOT NULL DEFAULT 'left_option'
   ) STRICT;
   CREATE TABLE executions (
     id TEXT PRIMARY KEY, selection TEXT NOT NULL, connection_version TEXT NOT NULL,
@@ -48,7 +52,7 @@ function requireChange(changes: number | bigint) {
 
 export type HomeStore = ReturnType<typeof openHomeStore>;
 type Pin = { selection: Selection; version: string };
-const columns = { voice: 'voice', captions: 'captions' } as const;
+const columns = { voice: 'voice', captions: 'captions', inputCaptions: 'input_captions' } as const;
 // Older V2 builds validate every error in a page against a closed enum.
 const storedErrors: Partial<Record<HomeError, HomeError>> = {
   'missing-session': 'model', 'bad-request': 'model', 'model-not-found': 'model',
@@ -109,6 +113,12 @@ export function openHomeStore(profile: string) {
     db.exec('PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF');
     if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) throw new Error('storage');
     home = z.uuid().parse(db.prepare('SELECT id FROM home WHERE singleton=1').get()?.id);
+    if (!db.prepare("SELECT name FROM pragma_table_info('home') WHERE name='input_captions'").get()) {
+      db.exec('ALTER TABLE home ADD COLUMN input_captions INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!db.prepare("SELECT name FROM pragma_table_info('home') WHERE name='voice_key'").get()) {
+      db.exec("ALTER TABLE home ADD COLUMN voice_key TEXT NOT NULL DEFAULT 'left_option'");
+    }
     db.exec("UPDATE executions SET status='interrupted' WHERE status='running'");
     receivedStmt = db.prepare('SELECT id,text FROM messages WHERE operation_id=?');
     refsStmt = db.prepare("SELECT id,entry_id AS entry FROM messages WHERE run_id=? AND role='user' AND requested=1 ORDER BY ordinal");
@@ -116,7 +126,7 @@ export function openHomeStore(profile: string) {
       FROM messages m JOIN executions e ON e.id=m.run_id WHERE m.seq<? ORDER BY m.seq DESC LIMIT ?`);
     answerStmt = db.prepare("SELECT text FROM messages WHERE id=? AND role='assistant'");
     originalStmt = db.prepare('SELECT text FROM messages WHERE id=?');
-    prefsStmt = db.prepare('SELECT voice,captions FROM home WHERE singleton=1');
+    prefsStmt = db.prepare('SELECT voice,captions,input_captions,voice_key FROM home WHERE singleton=1');
     for (const row of db.prepare(`SELECT id,status FROM executions
       WHERE restored=0 AND status IN ('stopped','failed','interrupted') ORDER BY rowid`).all()) {
       pending.set(z.uuid().parse(row.id), pendingRun.shape.status.parse(row.status));
@@ -148,10 +158,10 @@ export function openHomeStore(profile: string) {
         .run(runId, JSON.stringify(pin.selection), pin.version);
       else if (run.status !== 'running') throw new Error('stale');
       const id = randomUUID();
-      db.prepare(`INSERT INTO messages(id,run_id,operation_id,ordinal,role,source,text,time)
+      const { lastInsertRowid } = db.prepare(`INSERT INTO messages(id,run_id,operation_id,ordinal,role,source,text,time)
         SELECT ?,?,?,count(*)+1,'user','text',?,? FROM messages WHERE run_id=?`)
         .run(id, runId, input.operationId, input.text, Date.now(), runId);
-      return { id, text: input.text };
+      return { id, text: input.text, seq: Number(lastInsertRowid) };
     });
   }
 
@@ -278,7 +288,12 @@ export function openHomeStore(profile: string) {
     preferences() {
       const row = prefsStmt.get();
       if (!row) throw new Error('storage');
-      return preferences.parse({ voice: row.voice === 1, captions: row.captions === 1 });
+      return storedPreferences.parse({
+        voice: row.voice === 1, captions: row.captions === 1, inputCaptions: row.input_captions === 1, voiceKey: row.voice_key,
+      });
+    },
+    setVoiceKey(value: string) {
+      requireChange(db.prepare('UPDATE home SET voice_key=? WHERE singleton=1').run(voiceShortcut.parse(value)).changes);
     },
     preference(key: Preference, value: boolean) {
       requireChange(db.prepare('UPDATE home SET ' + columns[key] + '=? WHERE singleton=1').run(Number(value)).changes);

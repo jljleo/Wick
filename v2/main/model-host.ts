@@ -33,9 +33,21 @@ export async function createModelHost(profile: string, options: Options) {
     return { ...models.snapshot(), revision, auth: auth && { ...auth.state }, connection, test,
       refreshing: [...refreshes.keys()], saving: !!writing };
   }
+  function destination(selection: ModelSnapshot['selection']) {
+    return selection && JSON.stringify([selection.providerId, selection.modelId, directory.version(selection.providerId)]);
+  }
+  let target = destination(models.snapshot().selection);
+  let targetRevision = 0;
+
   function changed() {
     revision++;
-    options.changed(snapshot());
+    const state = snapshot();
+    const next = destination(state.selection);
+    if (target !== next) {
+      target = next;
+      targetRevision++;
+    }
+    options.changed(state);
   }
 
   function observe<T>(promise: Promise<T>) {
@@ -243,6 +255,7 @@ export async function createModelHost(profile: string, options: Options) {
 
   return {
     snapshot, interrupt,
+    get targetRevision() { return targetRevision; },
     bind(runId: string, effects: Omit<Parameters<typeof bindHomeModel>[2], 'changed'>) {
       if (closing || writing || (auth && auth.state.providerId === models.snapshot().selection?.providerId)) throw new Error('busy');
       const lease = bindHomeModel(models, runId, { ...effects, changed });

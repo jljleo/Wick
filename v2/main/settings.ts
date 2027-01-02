@@ -5,9 +5,11 @@ import type { ModelStatus } from '../core/model.ts';
 import type { ModelHost } from './model-host.ts';
 import type { HomeHost } from './home-host.ts';
 import { readModelStatus } from '../pi/model-status.ts';
-import { settingsSession } from './settings-ipc.ts';
+import { settingsSession, type ShortcutHooks } from './settings-ipc.ts';
 
-export function createSettings(profile: string, status: (value: ModelStatus) => void, home: () => HomeHost | undefined) {
+export function createSettings(
+  profile: string, status: (value: ModelStatus) => void, home: () => HomeHost | undefined, hooks?: ShortcutHooks,
+) {
   let window: BrowserWindow | undefined;
   const page = join(import.meta.dirname, '../renderer/settings.html');
   const trusted = pathToFileURL(page).href;
@@ -23,7 +25,8 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
   }
 
   const session = settingsSession<ModelHost>({
-    owner, status, home,
+    owner, status, home, hooks,
+    focused: () => window?.isFocused() === true,
     readStatus: () => readModelStatus(profile),
     send: view => owner()?.send('settings:view', view),
     quit: () => app.quit(),
@@ -69,7 +72,10 @@ export function createSettings(profile: string, status: (value: ModelStatus) => 
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-navigate', event => event.preventDefault());
     wc.on('will-frame-navigate', event => event.preventDefault());
+    win.on('blur', session.stopRecording);
+    win.on('hide', session.stopRecording);
     wc.on('did-start-navigation', event => {
+      if (event.isMainFrame) session.stopRecording();
       if (event.isMainFrame && event.url !== trusted) wc.stop();
     });
     wc.on('did-navigate', (_, url) => {

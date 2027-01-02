@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { SceneAccess } from '../pi/voice-windows.ts';
 import { failure, type Failure } from '../core/model.ts';
 import { estimate, limits } from '../core/budget.ts';
 import { homeModel, type ModelRequest, type ModelReply, type Tokens } from '../core/home-protocol.ts';
@@ -19,6 +21,7 @@ export function reason(error: unknown, fallback: Failure): Failure {
 }
 
 type Effects = {
+  scenes?(request: ModelRequest): SceneAccess | undefined;
   sent(request: ModelRequest): void;
   usage(request: ModelRequest, usage: Tokens): void;
   changed(): void;
@@ -62,10 +65,11 @@ export function bindHomeModel(models: Awaited<ReturnType<typeof openModels>>, ru
       guard();
       const result = await directory.use(id, async runtime => {
         guard();
-        return infer(runtime, model, spec, method!, sessionId, request, signal, () => {
+        return infer(runtime, model, spec, method!, sessionId, request, signal, followUp => {
           guard();
-          effects.sent(request);
-        }, usage => effects.usage(request, usage));
+          if (!followUp) effects.sent(request);
+        }, (usage, followUp) => effects.usage(followUp ? { ...request, requestId: randomUUID() } : request, usage),
+        effects.scenes?.(request));
       });
       guard();
       return result;

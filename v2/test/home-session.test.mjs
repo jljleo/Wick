@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { modelRequest } from '../core/home-protocol.ts';
 import { openTranscript, recoverInputs } from '../pi/transcript.ts';
 
 async function profile(t) {
@@ -72,9 +73,29 @@ test('real AgentSession delivers slash text, ordered duplicate steering and no e
   assert.equal(new Set(receipt.inputs.map(x => x.entry)).size, asks.length);
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1].messages.map(m => m.text), [asks[0].text, '中间候选', '/login', '苹果', '苹果']);
+  const candidate = manager.getBranch().find(e => e.type === 'message' && e.message.role === 'assistant');
+  const entries = receipt.inputs.map(i => i.entry);
+  assert.deepEqual(requests[1].messages.map(m => m.entry), [entries[0], candidate.id, ...entries.slice(1)]);
+  assert.deepEqual(modelRequest.parse(requests[1]), requests[1]);
+  assert.equal(modelRequest.safeParse({ ...requests[1], kept: entries }).success, false);
   assert.equal(requests[1].inputs.length, 4);
   assert.doesNotMatch(JSON.stringify(requests), /PROJECT_SENTINEL|\/Users\/|\/private\/|tools|apiKey/);
   assert.equal(session.agent.cacheWarmingStatus.state, 'inactive');
+});
+
+test('an answer cannot borrow entry IDs when Pi changes the projected context', async t => {
+  const manager = openTranscript(await profile(t), randomUUID(), false);
+  manager.appendMessage({ role: 'user', content: '重复', timestamp: 1 });
+  const requests = [];
+  const session = await startSession(manager, randomUUID(), fixtureModel, async request => {
+    requests.push(request);
+    return reply();
+  });
+  t.after(() => session.close());
+  session.agent.agent.transformContext = async messages => messages.filter(m => m.timestamp !== 1);
+  await session.prompt(input('重复'));
+  assert.deepEqual(requests, []);
+  assert.throws(() => session.answer(), { message: 'storage' });
 });
 
 test('abort during preflight and after the first request retains accepted text but cannot publish late results', async t => {
@@ -103,13 +124,18 @@ test('abort during preflight and after the first request retains accepted text b
     assert.equal(requests.length, phase === 'before' ? 0 : 1);
     assert.throws(() => turn.answer());
     const after = openTranscript(root, home, false);
-    recoverInputs(after, { runId, status: 'stopped', inputs });
+    const restored = recoverInputs(after, { runId, status: 'stopped', inputs });
     const next = await startSession(openTranscript(root, home, false), randomUUID(), fixtureModel, async request => {
-      assert.deepEqual(request.messages.map(m => m.text), [...inputs.map(i => i.text), '本轮执行已停止', '下一轮']);
+      requests.push(request);
       return reply();
     });
     await next.prompt(input('下一轮'));
-    assert.equal(next.answer().text, '完成');
+    const receipt = next.answer();
+    assert.equal(receipt.text, '完成');
+    const request = requests.at(-1);
+    assert.deepEqual(request.messages.map(m => m.text), [...inputs.map(i => i.text), '本轮执行已停止', '下一轮']);
+    assert.deepEqual(request.messages.map(m => m.entry),
+      [...restored.inputs.map(i => i.entry), restored.marker, receipt.inputs[0].entry]);
     await next.close();
   }
 });

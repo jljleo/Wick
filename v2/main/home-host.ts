@@ -8,8 +8,10 @@ import type {
 import type { HomeStore } from './home-store.ts';
 import type { ModelHost } from './model-host.ts';
 import type { ModelLease } from './model-service.ts';
+import { createVoiceScenes, type DeferCapture, type WindowSource } from './voice-scenes.ts';
 
 type Ports = {
+  windows?: WindowSource;
   model(): ModelHost | undefined;
   open(events: HomeEvents): HomePort;
   changed(): void;
@@ -23,12 +25,21 @@ type Run = {
   model: ModelLease;
   inputs: { id: string; text: string }[];
   started: boolean;
+  revision?: number;
   last?: Pick<Publication, 'inputs' | 'text'>;
 };
 export type HomeHost = ReturnType<typeof createHome>;
 
 export function createHome(store: HomeStore, ports: Ports) {
   let run: Run | undefined;
+  const scenes = ports.windows && createVoiceScenes(ports.windows);
+  let revision = ports.model()?.targetRevision;
+  function syncTarget() {
+    const next = ports.model()?.targetRevision;
+    if (revision !== undefined && revision !== next) scenes?.clear();
+    revision = next;
+    return revision;
+  }
   let blocked: HomeError | null = null;
   let closing = false;
   let port: HomePort | undefined;
@@ -42,7 +53,7 @@ export function createHome(store: HomeStore, ports: Ports) {
   }
 
   function preferences() {
-    return readPreferences() ?? { voice: false, captions: false };
+    return readPreferences() ?? { voice: false, captions: false, inputCaptions: false, voiceKey: 'left_option' };
   }
 
   function finish(status: 'failed' | 'interrupted' | 'stopped', error: HomeError | null = null) {
@@ -57,6 +68,7 @@ export function createHome(store: HomeStore, ports: Ports) {
       storageFailure = true;
     }
     run = undefined;
+    scenes?.abort(current.id);
     current.model.cancel();
     if (!closing && !blocked) prepare();
     ports.changed();
@@ -100,6 +112,7 @@ export function createHome(store: HomeStore, ports: Ports) {
     }
     catch { return finish('failed', 'storage'); }
     if (!id) return;
+    scenes?.publish(run.id);
     run.model.cancel();
     run = undefined;
     ports.changed();
@@ -133,6 +146,7 @@ export function createHome(store: HomeStore, ports: Ports) {
       if (state.pending?.runId !== result.restored?.runId ||
           state.pending?.inputs.length !== result.restored?.inputs.length) throw new Error('recovery');
       store.restored(result);
+      if (result.restored) scenes?.bind(result.restored.runId, result.restored.inputs);
       if (store.hasPending()) return restore(canReplace);
       return result;
     } catch (error) {
@@ -156,7 +170,9 @@ export function createHome(store: HomeStore, ports: Ports) {
   function bind(id: string) {
     const model = ports.model();
     if (!model) throw new Error('unavailable');
+    const target = model.targetRevision;
     return model.bind(id, {
+      scenes: request => target === syncTarget() ? scenes?.open(request) : undefined,
       sent(request: ModelRequest) {
         if (closing || blocked || id !== run?.id) throw new Error('stale');
         store.sent(request);
@@ -168,7 +184,7 @@ export function createHome(store: HomeStore, ports: Ports) {
     });
   }
 
-  function receive(raw: Submission) {
+  function receive(raw: Submission, capture: boolean, token?: string) {
     const value = submit.safeParse(raw);
     if (!value.success) throw new Error('invalid');
     if (closing) throw new Error('closing');
@@ -177,21 +193,25 @@ export function createHome(store: HomeStore, ports: Ports) {
     const previous = store.received(input.operationId, input.text);
     if (previous) return previous;
     const id = run?.id ?? randomUUID();
+    const target = syncTarget();
+    if (token !== undefined && scenes && !scenes.hasCapture(token)) throw new Error('permission');
     const model = run?.model ?? bind(id);
     const turn = [...run?.inputs ?? [], input].map(m => ({ role: 'user' as const, text: m.text }));
     if (estimate(turn, 'answer', model.spec) > limits(model.spec).capacity) {
       if (!run) model.cancel();
       throw new Error('context');
     }
-    let saved;
-    try { saved = store.accept(input, id, model); }
+    let row;
+    try { row = store.accept(input, id, model); }
     catch {
       if (!run) model.cancel();
       throw new Error('storage');
     }
+    const saved = { id: row.id, text: row.text };
+    if (capture && (!run || run.revision === target)) scenes?.attach(token, saved.id, id, row.seq);
     ports.accepted();
     if (!run) {
-      run = { id, model, inputs: [saved], started: false };
+      run = { id, model, inputs: [saved], started: false, revision: target };
       prepare();
     } else {
       run.inputs.push(saved);
@@ -206,12 +226,22 @@ export function createHome(store: HomeStore, ports: Ports) {
 
   prepare();
   return {
-    submit(raw: Submission) {
-      try { return receive(raw); }
+    received: store.received,
+    beginCapture(defer?: DeferCapture) {
+      if (closing || blocked || !scenes) return;
+      syncTarget();
+      const token = scenes.begin(defer);
+      if (token === undefined) throw new Error('permission');
+      return token;
+    },
+    discardCapture(token: string) { scenes?.discard(token); },
+    clearScenes() { scenes?.clear(); },
+    submit(raw: Submission, source: 'voice' | 'text' | 'resend' = 'text', captureToken?: string) {
+      try { return receive(raw, source !== 'resend', captureToken); }
       catch (error) {
         const code = homeError.safeParse(error instanceof Error ? error.message : '');
         throw new Error(code.success ? code.data : 'storage');
-      }
+      } finally { if (captureToken) scenes?.discard(captureToken); }
     },
     stop(runId: string) {
       if (!run || run.id !== runId) throw new Error('stale');
@@ -219,20 +249,27 @@ export function createHome(store: HomeStore, ports: Ports) {
       if (blocked) throw new Error(blocked);
     },
     modelChanged() {
+      syncTarget();
       if (run && !run.model.valid()) finish('failed', 'reconnect');
     },
     readPreferences,
+    setVoiceKey(value: string) {
+      store.setVoiceKey(value);
+      ports.changed();
+    },
     preference(key: Preference, value: boolean) {
       store.preference(key, value);
       ports.preference?.(key, value);
       ports.changed();
     },
+    get running() { return run?.id ?? null; },
     state: () => ({ running: run?.id ?? null, blocked, preferences: preferences(), recovering: !!preparing && !run }),
     history: store.history, answer: store.answer, original: store.original,
     ready: async () => { await preparing; },
     async shutdown() {
       if (!closing) {
         closing = true;
+        scenes?.clear();
         if (run) finish('stopped');
         await preparing;
         await port?.close();

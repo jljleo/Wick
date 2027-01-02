@@ -137,9 +137,8 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
       await submit(command, sent);
     },
     async resend(id: string) {
-      const last = chat.items.at(-1);
-      if (!last || id !== chat.resendableId) return;
-      await submit(commandForText({ operationId: crypto.randomUUID(), text: last.text }, null));
+      if (!id || id !== chat.resendableId) return;
+      await submit({ type: 'resend', operationId: crypto.randomUUID(), id });
     },
     async stop() {
       if (!chat.state?.running || chat.stopping) return;
@@ -200,6 +199,10 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
 
   function readFailed(error: HomeError, observed: number) {
     if (observed === noticeVersion && chat.readError !== error) show({ marker: 'error', error });
+    const dictation = chat.state?.dictation;
+    if (chat.state && dictation && 'preview' in dictation) {
+      chat.state = { ...chat.state, dictation: { id: dictation.id, phase: dictation.phase } };
+    }
     chat.readError = error;
   }
 
@@ -256,8 +259,9 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
   async function submit(command: HomeRequest, version?: number) {
     const opened = epoch;
     const stopping = command.type === 'stop';
+    const submitting = command.type === 'send' || command.type === 'resend';
     const previous = chat.items.at(-1);
-    if (command.type === 'send') pendingSends++;
+    if (submitting) pendingSends++;
     if (stopping) chat.stopping = true;
     else chat.clearNotice();
     chat.error = undefined;
@@ -265,7 +269,7 @@ export function conversation(bridge: HomeBridge, changed: () => void, isOpen = (
     const result = await bridge.run(command).catch(() => undefined);
     if (opened !== epoch) return;
     if (version === sending) sending = undefined;
-    if (command.type === 'send') pendingSends--;
+    if (submitting) pendingSends--;
     if (result?.kind === 'saved' && previous?.status === 'failed' && previous.id === chat.items.at(-1)?.id) {
       retiredFailure = previous.id;
     }

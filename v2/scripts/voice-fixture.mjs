@@ -20,16 +20,16 @@ export async function stopPlayback(page, driver) {
   } else {
     await driver.expand();
   }
-  await driver.away();
+  const before = await driver.island.getAttribute('data-mode');
   await page.keyboard.press('Escape');
-  await expect(page.locator('section')).toHaveAttribute('inert', '');
   await expect(stop).toHaveCount(0);
   await expect.poll(() => page.evaluate(async () => (await window.home.run({ type: 'read' })).state.speech.playback)).toBeNull();
-  await expect(driver.island).toHaveAttribute('data-mode', 'idle');
-  if (expanded) {
-    await driver.expand();
-    if (mode === 'pinned') await page.getByRole('textbox', { name: '给 Wick 发消息' }).click();
-    await expect(driver.island).toHaveAttribute('data-mode', mode);
+  await expect(driver.island).toHaveAttribute('data-mode', before);
+  if (!expanded) {
+    await page.keyboard.press('Escape');
+    await driver.away();
+    await expect(page.locator('section')).toHaveAttribute('inert', '');
+    await expect(driver.island).toHaveAttribute('data-mode', 'idle');
   }
 }
 
@@ -51,22 +51,32 @@ export async function voiceFixture(packaged, executable) {
     driver = await driveIsland(app, page);
     await driver.expand();
     await expect(field()).toBeVisible();
-    await app.evaluate(({ app, ipcMain, BrowserWindow, utilityProcess, globalShortcut }) => {
+    await app.evaluate(({ app, ipcMain, BrowserWindow, globalShortcut }) => {
       const f = globalThis.fixture;
       f.events = [];
       const log = (type, data = {}) => f.events.push({ type, time: Date.now(), ...data });
-      const fs = process.getBuiltinModule('node:fs');
-      const exists = fs.existsSync;
-      fs.existsSync = path => !(f.missing && String(path).endsWith('/model/model.onnx')) && exists(path);
-      process.getBuiltinModule('node:module').syncBuiltinESMExports();
-      const fork = utilityProcess.fork.bind(utilityProcess);
-      utilityProcess.fork = (path, args, options) => {
-        if (options?.serviceName === 'Wick Voice') {
-          log('worker');
-          if (f.failLoad) args = [app.getPath('userData'), args[1]];
+      const processes = process.getBuiltinModule('node:child_process');
+      const spawn = processes.spawn;
+      processes.spawn = (path, ...args) => {
+        if (!String(path).endsWith('/native/wick-voice')) return spawn(path, ...args);
+        const child = spawn(f.missing ? path + '.missing' : path, ...args);
+        log('worker', { pid: child.pid });
+        f.voice = child;
+        child.once('close', () => { if (f.voice === child) f.voice = undefined; });
+        if (f.failLoad) child.stdin.write('{}\n');
+        if (f.holdSynthesis) {
+          const { PassThrough } = process.getBuiltinModule('node:stream');
+          const output = new PassThrough();
+          const pipe = child.stdout;
+          output.cork();
+          pipe.on('error', error => output.destroy(error)).pipe(output);
+          child.once('exit', () => { pipe.destroy(); output.destroy(); });
+          child.stdout = output;
+          f.releaseSynthesis = () => { f.holdSynthesis = false; output.uncork(); };
         }
-        return fork(path, args, options);
+        return child;
       };
+      process.getBuiltinModule('node:module').syncBuiltinESMExports();
       const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
       const db = new DatabaseSync(app.getPath('userData') + '/home.sqlite', { readOnly: true });
       const last = db.prepare("SELECT id FROM messages WHERE role='assistant' ORDER BY seq DESC LIMIT 1");
@@ -101,7 +111,7 @@ export async function voiceFixture(packaged, executable) {
       if (!previous) throw new Error('Electron test instrumentation missing');
       handlers.set('home:run', (event, ...args) => {
         const cmd = args[0];
-        if (cmd?.type === 'send') log('submit');
+        if (cmd?.type === 'send' || cmd?.type === 'resend') log('submit', { command: cmd.type });
         if (cmd?.type === 'presented') {
           log('presented', { answerId: cmd.answerId, id: cmd.id });
           if (f.holdAck) return new Promise(resolve => {

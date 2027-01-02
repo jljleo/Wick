@@ -121,7 +121,7 @@ test('closing a window interrupts a pending test, drops its result and keeps qui
 test('only the owner can change a single registered Home preference and model commands cannot supply settings', async () => {
   const owner = { id: 1, mainFrame: {} };
   const event = { sender: owner, senderFrame: owner.mainFrame };
-  const preferences = { voice: true, captions: false };
+  const preferences = { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' };
   const session = settingsSession({
     owner: () => owner, send() {}, status() {}, quit() {},
     home: () => ({ readPreferences: () => preferences, preference(key, value) { preferences[key] = value; } }),
@@ -133,8 +133,14 @@ test('only the owner can change a single registered Home preference and model co
   }
   assert.equal((await session.handle({ ...event, senderFrame: {} }, wanted)).error, 'invalid');
   assert.equal((await session.handle(event, { type: 'read' })).preferences.captions, false);
-  assert.deepEqual((await session.handle(event, wanted)).preferences, { voice: true, captions: true });
+  assert.deepEqual((await session.handle(event, wanted)).preferences, { voice: true, captions: true, inputCaptions: false, voiceKey: 'left_option' });
   assert.equal(preferences.captions, true);
+  const input = { ...wanted, key: 'inputCaptions' };
+  for (const command of [{ ...input, value: 1 }, { ...input, preview: '伪造' }]) {
+    assert.equal((await session.handle(event, command)).error, 'invalid');
+  }
+  assert.equal(preferences.inputCaptions, false);
+  assert.deepEqual((await session.handle(event, input)).preferences, { voice: true, captions: true, inputCaptions: true, voiceKey: 'left_option' });
 });
 
 test('status uses the lightweight reader before loading the full host and falls back to the host once loaded', async () => {
@@ -155,4 +161,106 @@ test('status uses the lightweight reader before loading the full host and falls 
   model = { ...empty, status: 'reconnect' };
   assert.equal(await session.status(), 'reconnect');
   assert.equal(fastReads, 1);
+});
+
+function shortcutSession() {
+  const { event, owner, service } = fixture();
+  const effects = [];
+  const prefs = { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' };
+  const hooks = {
+    recording(active) { effects.push(active); },
+    available(value) { effects.push('check ' + value); return value !== 'Alt+Space'; },
+    changed() { effects.push('registered ' + prefs.voiceKey); },
+  };
+  const home = {
+    readPreferences: () => ({ ...prefs }),
+    setVoiceKey(value) { effects.push('write ' + value); prefs.voiceKey = value; },
+  };
+  const session = settingsSession({
+    owner: () => owner, hooks, home: () => home,
+    provide: async changed => { service.changed = changed; await service.loading; return service; },
+    send() {}, status() {}, quit() {},
+  });
+  const id = crypto.randomUUID();
+  const begin = { type: 'voice-key-recording', active: true, id };
+  const end = { ...begin, active: false };
+  const save = { type: 'voice-key', value: 'Control+Shift+V', id };
+  const run = command => session.handle(event, command);
+  return { run, event, service, session, home, hooks, prefs, effects, begin, end, save };
+}
+
+test('shortcut IPC pauses synchronously only for a trusted strict request, checks before write and registers after', async () => {
+  const { event, run, session, begin, end, save, effects } = shortcutSession();
+  for (const command of [begin, end, save]) {
+    assert.equal((await session.handle({ ...event, senderFrame: {} }, command)).error, 'invalid');
+    assert.equal((await session.handle({ ...event, sender: {} }, command)).error, 'invalid');
+    assert.equal((await run({ ...command, code: 9 })).error, 'invalid');
+  }
+  for (const command of [{ type: 'voice-key', value: 'Control+Shift+V' }, { ...save, value: 'Command+Q' }, { ...save, accelerator: 'Control+Shift+V' },
+    { ...save, label: '合法' }, { ...save, value: 9 }, { type: 'preference', key: 'voiceKey', value: true }]) {
+    assert.equal((await run(command)).error, 'invalid');
+  }
+  assert.deepEqual(effects, []);
+  const started = run(begin);
+  assert.deepEqual(effects, [true]);
+  assert.equal((await started).kind, 'recording');
+  assert.equal((await run(save)).preferences.voiceKey, save.value);
+  await run(end);
+  assert.deepEqual(effects, [true, 'check Control+Shift+V', 'write Control+Shift+V', 'registered Control+Shift+V', false]);
+  assert.equal((await run({ type: 'voice-key', value: 'left_option' })).preferences.voiceKey, 'left_option');
+});
+
+test('conflicting shortcuts, unavailable storage and failed pause leave the saved key intact and resume listening', async () => {
+  const { run, prefs, hooks, home, effects, begin, save, end } = shortcutSession();
+  await run(begin);
+  assert.equal((await run({ ...save, value: 'Alt+Space' })).error, 'busy');
+  await run(end);
+  assert.deepEqual(effects, [true, 'check Alt+Space', false]);
+  home.setVoiceKey = () => { throw new Error('locked'); };
+  await run(begin);
+  assert.equal((await run(save)).error, 'storage');
+  await run(end);
+  assert.deepEqual(effects.slice(3), [true, 'check Control+Shift+V', false]);
+  hooks.recording = active => { effects.push(active); if (active) throw new Error('failed'); };
+  assert.equal((await run(begin)).kind, 'error');
+  assert.deepEqual(effects.slice(6), [true, false]);
+  assert.equal(prefs.voiceKey, 'left_option');
+});
+
+test('lost focus invalidates pending shortcut writes, late ends cannot resume a new recording', async () => {
+  const { run, service, session, prefs, begin, end, save, effects } = shortcutSession();
+  const gate = Promise.withResolvers();
+  service.loading = gate.promise;
+  await run(begin);
+  const late = run(save);
+  session.stopRecording();
+  await run({ ...begin, id: crypto.randomUUID() });
+  await run(end);
+  gate.resolve();
+  assert.equal((await late).error, 'stale');
+  assert.deepEqual(effects, [true, false, true]);
+  assert.equal(prefs.voiceKey, 'left_option');
+  session.release();
+  assert.deepEqual(effects, [true, false, true, false]);
+  await run(begin);
+  await session.shutdown();
+  assert.deepEqual(effects.slice(4), [true, false]);
+  assert.equal((await run(begin)).error, 'closing');
+});
+
+test('纯修饰键等原生检测就绪再保存，启动失败和失焦保留原偏好', async () => {
+  for (const blur of [false, true]) {
+    const { run, session, hooks, prefs, begin, save } = shortcutSession();
+    const started = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    hooks.available = () => { started.resolve(); return ready.promise; };
+    await run(begin);
+    const result = run({ ...save, value: 'left_control+left_option' });
+    await started.promise;
+    assert.equal(prefs.voiceKey, 'left_option');
+    if (blur) session.stopRecording();
+    ready.resolve(blur);
+    assert.equal((await result).error, blur ? 'stale' : 'unavailable');
+    assert.equal(prefs.voiceKey, 'left_option');
+  }
 });

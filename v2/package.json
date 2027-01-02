@@ -1,9 +1,9 @@
 {
   "name": "wick-v2",
   "private": true,
-  "version": "0.2.0-m2.0",
+  "version": "0.3.0-m3.0",
   "author": "Wick",
-  "description": "Wick V2 · Home 对话与本地播报开发版",
+  "description": "Wick V2 · Home 对话与 macOS 语音开发版",
   "main": "dist/main/index.mjs",
   "type": "module",
   "scripts": {

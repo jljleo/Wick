@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { expect } from 'playwright/test';
-import { control, driveIsland, isolated } from './controlled-electron.mjs';
+import { blurIsland, control, driveIsland, isolated } from './controlled-electron.mjs';
 import { openModels } from '../main/models.ts';
 import { controlledService } from '../test/model-service.mjs';
 
@@ -56,7 +56,7 @@ try {
   await button('测试连接').click();
   await expect.poll(() => app.evaluate(() => !!globalThis.fixture.release)).toBe(true);
   await button('对话').click();
-  await expect(settings.getByRole('switch')).toHaveCount(2);
+  await expect(settings.getByRole('switch')).toHaveCount(3);
   await button('模型').click();
   await expect(button('取消测试')).toBeEnabled();
   await app.evaluate(() => { const f = globalThis.fixture; f.hold = undefined; f.release(); delete f.release; });
@@ -80,7 +80,7 @@ try {
   await input.press('Enter');
   await expect.poll(() => app.evaluate(() => !!globalThis.fixture.release)).toBe(true);
   await driver.away();
-  await page.keyboard.press('Escape');
+  await blurIsland(app, page);
   await expect(driver.island).toHaveAttribute('data-mode', 'idle');
   await app.evaluate(() => { const f = globalThis.fixture; f.hold = undefined; f.release(); });
   const compact = page.locator('#island-result[data-marker="failed"]');

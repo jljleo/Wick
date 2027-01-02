@@ -58,7 +58,17 @@ export async function verifySettings({ app, page, island, driver, theme, results
     await button(theme === 'dark' ? '深色外观' : '浅色外观').click();
   }
   await expect(page.locator('.settings')).toHaveAttribute('data-theme', theme);
-  await expect(page.locator('.brand .xiaowai[data-motion="brand"]')).toBeVisible();
+  const mark = page.locator('.brand img[alt=""][aria-hidden="true"]');
+  await expect(mark).toBeVisible();
+  assert.match(await mark.evaluate(async image => {
+    await image.decode();
+    return image.currentSrc;
+  }), /^file:.*\.png$/);
+  const panel = theme === 'dark' ? 'rgb(25, 35, 54)' : 'rgb(250, 250, 250)';
+  const surface = theme === 'dark' ? 'rgb(36, 49, 70)' : 'rgb(239, 239, 239)';
+  const edge = theme === 'dark' ? 'rgb(141, 155, 176)' : 'rgb(35, 48, 71)';
+  await expect(page.locator('.settings')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(37, 37, 37)' : 'rgb(239, 239, 239)');
+  await expect(page.locator('main')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(32, 32, 32)' : 'rgb(250, 250, 250)');
   await expect(page.locator('.group').first()).toHaveCSS('background-color', theme === 'dark' ? 'rgb(41, 41, 41)' : 'rgb(244, 244, 244)');
   const win = await app.browserWindow(page);
   const prefs = await win.evaluate(w => {
@@ -89,10 +99,23 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(conversation).toHaveAttribute('aria-current', 'page');
   await expect(conversation).toBeFocused();
   await expect(conversation).toHaveCSS('outline-style', 'solid');
-  await expect(page.getByRole('switch')).toHaveCount(2);
+  await expect(conversation).toHaveCSS('outline-color', theme === 'dark' ? 'rgb(144, 188, 255)' : 'rgb(18, 94, 209)');
+  await expect(conversation).toHaveCSS('background-color', theme === 'dark' ? 'rgb(64, 85, 113)' : 'rgb(198, 212, 226)');
+  await expect(page.getByRole('switch')).toHaveCount(3);
   await expect(page.getByRole('switch', { name: '回答字幕' })).toHaveAccessibleDescription(/灵动岛收起时显示/);
+  const inputCaptions = page.getByRole('switch', { name: '输入字幕' });
+  await expect(inputCaptions).toHaveAccessibleDescription(/松开.*发送/);
+  await expect(inputCaptions).toHaveAttribute('aria-checked', 'false');
+  const voiceKey = page.getByRole('button', { name: '语音快捷键', exact: true });
+  await expect(voiceKey).toHaveText('左 Option');
   await expect(hero).toHaveCount(0);
   await shot('01a-conversation');
+  await voiceKey.press('Enter');
+  await expect(voiceKey).not.toHaveText('左 Option');
+  await shot('01b-voice-key');
+  await page.keyboard.press('Escape');
+  await expect(voiceKey).toBeFocused();
+  await expect(voiceKey).toHaveText('左 Option');
   await models.press('Enter');
   await expect(models).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('switch')).toHaveCount(0);
@@ -102,6 +125,9 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(page.locator('#providers-title')).toHaveCount(0);
   await expect(page.locator('.settings')).toHaveCSS('height', (await page.evaluate(() => innerHeight)) + 'px');
   const searchY = (await search('搜索服务商').boundingBox()).y;
+  await expect(dialog).toHaveCSS('background-color', panel);
+  await expect(dialog.locator('.search')).toHaveCSS('background-color', surface);
+  await expect(dialog).toHaveCSS('border-top-color', edge);
   await shot('02-providers');
   await page.keyboard.press('Tab');
   await expect(button(/查看全部/)).toBeFocused();
@@ -132,7 +158,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   }
   await page.keyboard.press('Enter');
   await expect(page.getByRole('radio', { name: '账号登录' })).toBeChecked();
-  await expect(button('继续登录')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(144, 188, 255)' : 'rgb(18, 94, 209)');
+  await expect(button('继续登录')).toHaveCSS('background-color', theme === 'dark' ? 'rgb(250, 250, 250)' : 'rgb(35, 48, 71)');
   assert.equal(await app.evaluate(() => globalThis.fixture.pages.length), 0);
   await shot('03-methods');
   await button('返回').click();
@@ -248,6 +274,8 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await expect(guide).toHaveCount(0);
   await expect(page.getByRole('radio', { name: '默认' })).toHaveCount(0);
   await expect(page.locator('.hero')).toBeFocused();
+  await expect(page.locator('.hero .logo')).toHaveCSS('background-color', surface);
+  await expect(page.getByRole('radiogroup', { name: '推理强度' })).toHaveCSS('background-color', surface);
   assert.ok(await page.locator('.hero').evaluate(row => {
     const outline = getComputedStyle(row);
     const group = getComputedStyle(row.parentElement);
@@ -455,8 +483,7 @@ export async function verifySettings({ app, page, island, driver, theme, results
   await choices.getByRole('checkbox').first().click();
   await choices.getByRole('checkbox').nth(1).click();
   await expect(dialog).toContainText('已选 5 / 7');
-  await expect(choices.getByRole('checkbox').first()).toHaveCSS('border-top-color',
-    theme === 'dark' ? 'rgb(150, 150, 150)' : 'rgb(133, 133, 133)');
+  await expect(choices.getByRole('checkbox').first()).toHaveCSS('border-top-color', edge);
   await expect(dialog.getByRole('group', { name: '连接管理' }).getByRole('button')).toHaveText(['断开连接', '保存']);
   assert.deepEqual(await button('断开连接').boundingBox(), disconnect);
   assert.deepEqual(await button('保存').boundingBox(), saveModels);
@@ -617,8 +644,28 @@ export async function verifySettings({ app, page, island, driver, theme, results
   }), 'narrow settings keep global navigation above scrollable model and provider controls');
   await shot('25-narrow');
   await conversation.click();
-  await expect(page.getByRole('switch')).toHaveCount(2);
+  await expect(page.getByRole('switch')).toHaveCount(3);
+  await inputCaptions.click();
+  await expect(inputCaptions).toBeChecked();
   await shot('25a-conversation');
+  await voiceKey.click();
+  await expect(voiceKey).not.toHaveText('左 Option');
+  await page.keyboard.press('Control+Shift+KeyV');
+  await expect(voiceKey).toHaveText('⌃⇧V');
+  await expect(inputCaptions).toBeChecked();
+  await shot('25b-voice-key');
+  await voiceKey.click();
+  await expect(voiceKey).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.down('ControlLeft');
+  await page.keyboard.down('AltLeft');
+  await page.keyboard.up('ControlLeft');
+  await page.keyboard.up('AltLeft');
+  await expect(voiceKey).toHaveText('左⌃左⌥');
+  await shot('25c-modifiers');
+  await page.getByRole('button', { name: '恢复默认快捷键' }).click();
+  await expect(voiceKey).toHaveText('左 Option');
+  await inputCaptions.click();
+  await expect(inputCaptions).not.toBeChecked();
   await models.click();
   await expect(detail('deepseek')).toContainText('当前默认');
   await button(/切换模型/).click();

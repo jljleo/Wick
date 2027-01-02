@@ -87,14 +87,14 @@ test('publication revokes the lease and idle time never triggers a provider call
   assert.equal(lease.valid(), false);
   await idle(2);
   assert.equal('promptCache' in lease.spec, false);
-  assert.deepEqual(f.app.state().preferences, { voice: false, captions: true });
+  assert.deepEqual(f.app.state().preferences, { voice: false, captions: true, inputCaptions: false, voiceKey: 'left_option' });
   assert.match(JSON.stringify(f.payloads[1].messages), /第一条.*第二条/);
   assert.match(JSON.stringify(f.payloads[1]), /cache_control/);
   f.app.preference('voice', true);
   await f.quit();
   await f.start();
   await idle(2);
-  assert.deepEqual(f.app.state().preferences, { voice: true, captions: true });
+  assert.deepEqual(f.app.state().preferences, { voice: true, captions: true, inputCaptions: false, voiceKey: 'left_option' });
   assert.deepEqual(openTranscript(join(f.root, 'home'), home, true).getEntry(entry.id), entry);
   const reader = new DatabaseSync(join(f.root, 'home.sqlite'), { readOnly: true });
   try {
@@ -103,4 +103,15 @@ test('publication revokes the lease and idle time never triggers a provider call
     assert.deepEqual(reader.prepare('SELECT kind FROM usage_records ORDER BY rowid').all().map(r => r.kind),
       ['answer', 'cache_warm', 'answer']);
   } finally { reader.close(); }
+});
+
+test('Home publishes a persisted voice key only after a successful write', async t => {
+  const f = await homeFixture(t, selected);
+  const changes = [];
+  f.onChange = () => changes.push(f.app.state().preferences.voiceKey);
+  f.app.setVoiceKey('right_shift');
+  assert.throws(() => f.app.setVoiceKey('Escape'));
+  assert.deepEqual(changes, ['right_shift']);
+  assert.equal(f.app.readPreferences().voiceKey, 'right_shift');
+  assert.equal(f.payloads.length, 0);
 });

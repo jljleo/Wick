@@ -4,9 +4,16 @@ import type { ModelHost } from './model-host.ts';
 import type { HomeHost } from './home-host.ts';
 
 type SettingsHost = Pick<ModelHost, 'run' | 'snapshot' | 'interrupt' | 'shutdown'>;
+export type ShortcutHooks = {
+  recording(active: boolean): void;
+  available(value: string): boolean | Promise<boolean>;
+  changed(): void;
+};
 type Ports<H extends SettingsHost = SettingsHost> = {
   owner(): Electron.WebContents | undefined;
-  home?(): Pick<HomeHost, 'readPreferences' | 'preference'> | undefined;
+  hooks?: ShortcutHooks;
+  focused?(): boolean;
+  home?(): Pick<HomeHost, 'readPreferences' | 'preference' | 'setVoiceKey'> | undefined;
   readStatus?(): Promise<ModelStatus>;
   provide(changed: (state: ModelSnapshot) => void): Promise<H>;
   send(view: SettingsView): void;
@@ -20,6 +27,13 @@ export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Po
   let closing = false;
   let epoch = 0;
   let sequence = 0;
+  let recording: string | undefined;
+
+  function stopRecording() {
+    if (!recording) return;
+    recording = undefined;
+    ports.hooks?.recording(false);
+  }
 
   function view(model?: ModelSnapshot): SettingsView {
     const next = ++sequence;
@@ -54,19 +68,51 @@ export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Po
       return { kind: 'quitting' };
     }
     if (closing) return { kind: 'error', error: 'closing' };
+    const request = parsed.data;
+    if (request.type === 'voice-key-recording') {
+      if (!request.active) {
+        if (recording === request.id) stopRecording();
+      } else {
+        if (ports.focused?.() === false) return { kind: 'error', error: 'stale' };
+        if (recording) return { kind: 'error', error: 'busy' };
+        recording = request.id;
+        try { ports.hooks?.recording(true); }
+        catch {
+          stopRecording();
+          return { kind: 'error', error: 'unavailable' };
+        }
+      }
+      return { kind: 'recording' };
+    }
     const opened = epoch;
     const active = () => !closing && epoch === opened && owner === ports.owner() && event.senderFrame === owner.mainFrame;
     try {
       const service = await provide();
       if (!active()) return { kind: 'error', error: 'stale' };
-      if (parsed.data.type === 'preference') {
+      if (request.type === 'voice-key') {
+        if (request.id !== recording || ports.focused?.() === false) return { kind: 'error', error: 'stale' };
         const home = ports.home?.();
         if (!home) return { kind: 'error', error: 'storage' };
-        try { home.preference(parsed.data.key, parsed.data.value); }
+        const available = ports.hooks?.available(request.value);
+        if (available === false) return { kind: 'error', error: 'busy' };
+        if (available instanceof Promise) {
+          const ready = await available;
+          if (!active() || request.id !== recording || ports.focused?.() === false) return { kind: 'error', error: 'stale' };
+          if (!ready) return { kind: 'error', error: 'unavailable' };
+        }
+        try { home.setVoiceKey(request.value); }
+        catch { return { kind: 'error', error: 'storage' }; }
+        ports.hooks?.changed();
+        return view(service.snapshot());
+      }
+      if (request.type === 'preference') {
+        const home = ports.home?.();
+        if (!home) return { kind: 'error', error: 'storage' };
+        try { home.preference(request.key, request.value); }
         catch { return { kind: 'error', error: 'storage' }; }
         return view(service.snapshot());
       }
-      const result = await service.run(owner.id, parsed.data);
+      const result = await service.run(owner.id, request);
       if (!active()) return { kind: 'error', error: 'stale' };
       const next = view(result);
       return next.kind === 'ready' ? next : invalid;
@@ -75,6 +121,8 @@ export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Po
       if (!host) return view();
       const known = failure.safeParse(error instanceof Error ? error.message : '');
       return { kind: 'error', error: known.success ? known.data : 'invalid' };
+    } finally {
+      if (request.type === 'voice-key' && request.id === recording) stopRecording();
     }
   }
 
@@ -82,6 +130,7 @@ export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Po
 
   return {
     handle,
+    stopRecording,
     current,
     get closing() { return closing; },
     async prepare() {
@@ -108,11 +157,13 @@ export function settingsSession<H extends SettingsHost = SettingsHost>(ports: Po
     },
     release() {
       epoch++;
+      stopRecording();
       host?.interrupt();
     },
     async shutdown() {
       closing = true;
       epoch++;
+      stopRecording();
       const service = host ?? await loading?.catch(() => undefined);
       return service ? service.shutdown() : { storageFailure: false };
     },

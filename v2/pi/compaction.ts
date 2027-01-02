@@ -1,5 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Message } from '@earendil-works/pi-ai';
-import { convertToLlm, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type AgentSession } from '@earendil-works/pi-coding-agent';
+import {
+  convertToLlm, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type AgentSession, type SessionManager,
+} from '@earendil-works/pi-coding-agent';
 import { estimate, limits } from '../core/budget.ts';
 import type { HomeModel, Transcript } from '../core/home-protocol.ts';
 
@@ -32,14 +35,24 @@ export async function compactIfNeeded(session: AgentSession, model: HomeModel, t
   await session.compact();
 }
 
-export function visibleMessages(messages: Message[]): Transcript {
+export function answerMessages(manager: SessionManager, context: Message[]): Transcript {
+  const projection = manager.buildSessionProjection();
+  if (!isDeepStrictEqual(convertToLlm(projection.messages), context)) throw new Error('storage');
+  return projection.entries.flatMap(({ sourceEntry, messages }) => {
+    if (!messages.length) return [];
+    const entry = sourceEntry.type === 'message' || sourceEntry.type === 'custom_message' ? sourceEntry.id : undefined;
+    return visibleMessages(convertToLlm(messages), entry);
+  });
+}
+
+export function visibleMessages(messages: Message[], entry?: string): Transcript {
   const result: Transcript = [];
   for (const m of messages) {
     if (m.role === 'system') continue;
     if (m.role !== 'user' && m.role !== 'assistant') throw new Error('invalid');
     const text = typeof m.content === 'string' ? m.content :
       m.content.map(c => c.type === 'text' ? c.text : '').join('');
-    result.push({ role: m.role, text });
+    result.push(entry === undefined ? { role: m.role, text } : { role: m.role, text, entry });
   }
   return result;
 }

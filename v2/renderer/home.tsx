@@ -1,6 +1,7 @@
-import { memo, useLayoutEffect, useReducer } from 'react';
+import { memo, useLayoutEffect, useReducer, type ReactNode } from 'react';
 import { AlertCircle, ArrowUp, Check, Copy } from 'reicon-react';
 import type { HomeError, HomeMessage } from '../core/home.ts';
+import type { CompactNotice } from './CompactStatus.tsx';
 import type { Conversation } from './conversation.ts';
 import { Markdown } from './markdown.tsx';
 import { ErrorDetails, modelReasons } from './model-errors.tsx';
@@ -27,20 +28,23 @@ const compactReasons: Record<HomeError, string> = {
   'model-not-found': '未找到模型或服务地址，请切换服务商。',
 };
 
-export function compactState(chat: Conversation) {
+export function compactState(chat: Conversation): CompactNotice | undefined {
   if (chat.readError || chat.state?.blocked) return;
   const playback = chat.state?.speech.playback;
   if (playback?.phase === 'playing' || playback?.phase === 'synthesizing') {
-    if (chat.items.at(-1)?.id !== playback.answerId) return { marker: 'earlier', text: '播报旧回答', short: '旧回答' };
-    return playback.phase === 'playing'
-      ? { marker: 'playing', text: '正在播报', short: '播报' }
-      : { marker: 'synthesizing', text: '正在合成语音', short: '合成' };
+    const earlier = chat.items.at(-1)?.id !== playback.answerId;
+    const playing = playback.phase === 'playing';
+    return {
+      marker: earlier ? 'earlier' : playing ? 'playing' : 'completed',
+      text: earlier ? (playing ? '播报旧回答' : '旧回答') : (playing ? '正在播报' : '已回答'),
+      status: 'answering', playing,
+    };
   }
   if (chat.stopping) return { marker: 'stopping', text: '正在停止' };
-  if (chat.state?.running) return { marker: 'thinking', text: '正在思考', short: '思考' };
+  if (chat.state?.running) return { marker: 'thinking', text: '正在思考', status: 'thinking' };
   switch (chat.notice?.marker) {
     case 'interrupted': return { marker: 'interrupted', text: '已中断' };
-    case 'stopped': return { marker: 'stopped', text: '已停止' };
+    case 'stopped': return { marker: undefined, text: '已停止' };
     case 'completed': return { marker: 'completed', text: '已回答' };
   }
 }
@@ -51,6 +55,11 @@ function ArtifactName({ name, remaining }: { name: string; remaining: number }) 
     <bdi>{name.slice(0, name.length - suffix.length)}</bdi>{suffix}
     {remaining > 0 && <span>另 {remaining} 件</span>}
   </span>;
+}
+
+export function ResultMessage({ title, detail, completed }: { title: string; detail: ReactNode; completed?: boolean }) {
+  const Icon = completed ? Check : AlertCircle;
+  return <><strong><Icon size={15} aria-hidden="true" />{title}</strong>{detail}</>;
 }
 
 export function compactResult(chat: Conversation) {
@@ -82,10 +91,8 @@ export function compactResult(chat: Conversation) {
     }
     default: return null;
   }
-  const Icon = notice.marker === 'completed' ? Check : AlertCircle;
   return <div id="island-result" role="status" data-marker={notice.marker}>
-    <strong><Icon size={15} aria-hidden="true" />{title}</strong>
-    {detail}
+    <ResultMessage title={title} detail={detail} completed={notice.marker === 'completed'} />
   </div>;
 }
 
@@ -247,7 +254,7 @@ export function Composer({ chat }: { chat: Conversation }) {
   return <div className="composer">
     <ReadError chat={chat} />
     <div className="field">
-      <Textarea aria-label="给 Wick 发消息" aria-description="Enter 发送，Shift+Enter 换行"
+      <Textarea aria-label="给 Wick 发消息" aria-description="Enter 发送，Shift+Enter 换行。发送时截取指针所在屏幕，当前模型可按需查看。"
         rows={1} autoComplete="off" spellCheck={false}
         placeholder={chat.state?.running ? '继续补充…' : '给 Wick 发消息…'}
         value={chat.draft} onValueChange={value => chat.edit(value, renderComposer)}

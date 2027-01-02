@@ -1,19 +1,38 @@
-import type { Playback } from '../core/voice.ts';
+import { escapeTarget, type EscapeTarget, type HomeState } from '../core/home.ts';
 
-export function playbackEscape(
+export function globalEscape(
   shortcut: Pick<Electron.GlobalShortcut, 'register' | 'unregister'>,
-  interrupt: () => void,
+  interrupt: (target: EscapeTarget) => void,
   unavailable: (value: boolean) => void,
 ) {
-  let state: 'idle' | 'registered' | 'unavailable' = 'idle';
-  return (playback: Playback | null, focused: boolean) => {
-    if (playback?.phase !== 'playing' || focused) {
-      if (state === 'registered') shortcut.unregister('Escape');
-      if (state === 'unavailable') unavailable(false);
-      state = 'idle';
-    } else if (state === 'idle') {
-      state = shortcut.register('Escape', interrupt) ? 'registered' : 'unavailable';
-      if (state === 'unavailable') unavailable(true);
+  let current: { target: EscapeTarget; retry?: NodeJS.Timeout } | undefined;
+
+  function bind(target: EscapeTarget | undefined, delay = 100) {
+    const previous = current;
+    current = undefined;
+    if (previous?.retry) clearTimeout(previous.retry);
+    else if (previous) shortcut.unregister('Escape');
+
+    if (target) {
+      const binding = { target };
+      const registered = shortcut.register('Escape', () => {
+        if (current === binding) interrupt(target);
+      });
+      if (registered) current = binding;
+      else {
+        const retry = setTimeout(() => {
+          if (current?.retry === retry) bind(target, Math.min(delay * 2, 2000));
+        }, delay);
+        current = { target, retry };
+      }
     }
+    if (!!current?.retry !== !!previous?.retry) unavailable(!!current?.retry);
+  }
+
+  return (state: Pick<HomeState, 'dictation' | 'speech' | 'running'> | undefined, focused: boolean) => {
+    const next = focused ? undefined : escapeTarget(state);
+    const owner = current?.target;
+    if (owner?.kind === next?.kind && owner?.id === next?.id) return;
+    bind(next);
   };
 }

@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { build, Platform } from 'electron-builder';
-import { resolveSignAsync } from '../scripts/mac-sign.mjs';
-import { verifyBundle, voiceResources } from './scripts/prepare-voice.mjs';
+import { resolveSignAsync, wrapOptionsForFile } from '../scripts/mac-sign.mjs';
+import { verifyBundle, voicePrivacy, verifyHelperPrivacy } from './scripts/prepare-voice.mjs';
 
 function signingIdentity() {
   const requested = process.env.WICK_V2_SIGN_IDENTITY?.trim().toUpperCase();
@@ -53,21 +53,24 @@ try {
       forceCodeSigning: true,
       npmRebuild: false,
       files: ['dist/main/**', 'dist/renderer/**', 'dist/preload/**', 'dist/icons/WickTemplate*.png'],
-      extraResources: [{ from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds'] }, ...voiceResources],
-      afterPack: verifyBundle,
+      extraResources: [{ from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds', 'wick-voice'] }],
+      async afterPack(context) {
+        await verifyBundle(context);
+        const helper = resolve(context.appOutDir, 'Wick V2.app/Contents/Resources/native/wick-helper');
+        verifyHelperPrivacy(execFileSync('otool', ['-P', helper], { encoding: 'utf8' }));
+      },
       mac: {
         icon: resolve('v2/icons/Pearl.icns'),
         entitlements: resolve('build/entitlements.mac.plist'),
         entitlementsInherit: resolve('build/entitlements.mac.inherit.plist'),
         identity,
         // builder 按名称做子串匹配，连字符也可能匹配真实证书。
-        sign: options => resolveSignAsync()({ ...options, identity }),
+        sign: options => resolveSignAsync()({
+          ...options, identity, optionsForFile: wrapOptionsForFile(options.optionsForFile),
+        }),
         timestamp: 'none',
         notarize: false,
-        extendInfo: {
-          NSMicrophoneUsageDescription: 'Wick V2 需要麦克风权限以支持语音输入。此开发版仅检查授权状态，不录音。',
-          NSScreenCaptureUsageDescription: 'Wick V2 需要屏幕录制权限以支持屏幕上下文。此开发版仅检查授权状态，不截屏。',
-        },
+        extendInfo: voicePrivacy,
       },
     },
   });

@@ -9,7 +9,7 @@ import { createHome } from '../main/home-host.ts';
 import { homeDriver } from '../pi/home-driver.ts';
 import { observeRenewals } from '../pi/renewal.ts';
 
-export async function homeFixture(t, selected = { providerId: 'openai', modelId: 'gpt-5.4' }) {
+export async function homeFixture(t, selected = { providerId: 'openai', modelId: 'gpt-5.4' }, windows) {
   const service = controlledService();
   let store, modelHost, host, driver, events;
   t.after(async () => {
@@ -38,7 +38,7 @@ export async function homeFixture(t, selected = { providerId: 'openai', modelId:
       modelHost = await createModelHost(root, { changed: () => host?.modelChanged(), openExternal: async () => {} });
       store = openHomeStore(root);
       host = createHome(store, {
-        model: () => modelHost,
+        model: () => modelHost, windows,
         open: handlers => {
           events = handlers;
           driver = homeDriver(join(root, 'home'), async (request, signal) => {

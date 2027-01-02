@@ -88,7 +88,9 @@ export async function verifyReading(out, packaged) {
     await thread.focus();
     await page.keyboard.press('Tab');
     const firstCopy = button('复制消息').first();
+    const copyHint = page.getByRole('tooltip', { name: '复制消息' });
     await expect(firstCopy).toBeFocused();
+    await expect(copyHint).toBeVisible();
     assert.deepEqual(await visibleActions(), ['复制消息']);
     await page.keyboard.press('Enter');
     await expect(button('已复制')).toBeVisible();
@@ -171,11 +173,41 @@ export async function verifyReading(out, packaged) {
     const edge = await firstQuestion.boundingBox();
     assert.ok(Math.abs(edge.y + edge.height - viewport.y - 10) <= 1, '首条蓝色气泡只剩底部 10px');
     const sample = { x: Math.round(edge.x + edge.width / 2), y: Math.round(viewport.y + 7), width: 1, height: 1 };
-    await expect.poll(() => app.evaluate(async ({ BrowserWindow }, rect) => {
-      const pixel = await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect);
-      const [b, g, r] = pixel.toBitmap();
-      return Math.max(b, g, r);
-    }, sample), { message: '标题下方不露出蓝色气泡残片' }).toBeLessThan(30);
+    async function expectClearTop(rect, message) {
+      const gutter = Math.floor((await thread.boundingBox()).x) - 8;
+      await expect.poll(() => app.evaluate(async ({ BrowserWindow }, { rect, gutter }) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        const pixels = (await win.webContents.capturePage(rect)).toBitmap();
+        const paper = (await win.webContents.capturePage({ ...rect, x: gutter, width: 1 })).toBitmap();
+        if (!pixels.length || !paper.length) throw new Error('未获取到对话或侧边留白像素');
+        const scale = Math.sqrt(paper.length / (4 * rect.height));
+        const stride = 4 * scale * rect.width;
+        if (!Number.isInteger(scale) || pixels.length !== rect.width * paper.length) throw new Error('截图尺寸不一致');
+        return pixels.reduce((max, value, i) => {
+          const reference = Math.floor(i / stride) * 4 * scale + i % 4;
+          return Math.max(max, Math.abs(value - paper[reference]));
+        }, 0);
+      }, { rect, gutter }), { message }).toBeLessThanOrEqual(2);
+    }
+    await expectClearTop(sample, '标题下方不露出蓝色气泡残片');
+    const beforeClick = join(out, 'reading-before-click.png');
+    const afterClick = join(out, 'reading-after-click.png');
+    shots.push(beforeClick, afterClick);
+    await shot(answer, beforeClick, []);
+    await answer.click();
+    await expect(thread).toBeFocused();
+    await shot(answer, afterClick, []);
+    assert.deepEqual(await firstQuestion.boundingBox(), edge, '点击回答时旧气泡不换行、不移位');
+    await expectClearTop(sample, '点击回答后标题下方不露出旧气泡');
+    await answer.dblclick();
+    assert.ok(await answer.evaluate(el => {
+      const selection = window.getSelection();
+      return el.contains(selection.anchorNode) && selection.toString().trim().length > 0;
+    }), '双击可以选中回答文字');
+    await expectClearTop(sample, '选中回答文字后标题下方不露出旧气泡');
+    await editor.click();
+    await expect(editor).toBeFocused();
+    await expectClearTop(sample, '回到输入框后标题下方仍不露出旧气泡');
     const hiddenCopy = await previous.locator('button').boundingBox();
     const point = { x: hiddenCopy.x + hiddenCopy.width / 2, y: viewport.y + 6 };
     assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('button'), point),
@@ -184,7 +216,20 @@ export async function verifyReading(out, packaged) {
     await page.mouse.click(point.x, point.y);
     await field().click();
     assert.equal(await app.evaluate(() => globalThis.fixture.copied), null);
+    const line = await answer.boundingBox();
+    await page.mouse.click(line.x + line.width / 2, line.y + line.height + 6);
+    await expect(thread).toBeFocused();
+    await expectClearTop(sample, '点击消息间的空白后标题下方不露出旧气泡');
+    await page.keyboard.press('Tab');
+    await expect(firstCopy).toBeFocused();
+    await expect(firstCopy).toBeInViewport({ ratio: 1 });
+    assert.deepEqual(await visibleActions(), ['复制消息']);
+    await expect(copyHint).toBeVisible();
     await thread.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(firstCopy).not.toBeInViewport();
+    await expect(copyHint, '键盘聚焦的复制按钮滚出对话后提示关闭').toBeHidden();
+    await expect(firstCopy).toBeFocused();
+    await editor.click();
     await expect(thread).toHaveAttribute('data-fade-top', '');
     assert.match(await thread.evaluate(el => getComputedStyle(el).maskImage), /^linear-gradient\(/);
     const long = Array.from({ length: 24 }, (_, i) => `${i + 1}. 核对第 ${i + 1} 项 Deployment 配置和发布记录。`).join('\n');
@@ -217,11 +262,7 @@ export async function verifyReading(out, packaged) {
       const previousAnswer = await answers.nth(-2).locator('.bubble').boundingBox();
       const list = await thread.boundingBox();
       const strip = { x: Math.ceil(previousAnswer.x), y: Math.round(list.y + offset), width: Math.floor(previousAnswer.width), height: 3 };
-      const brightest = await app.evaluate(async ({ BrowserWindow }, rect) => {
-        const pixels = (await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect)).toBitmap();
-        return pixels.reduce((max, value, i) => i % 4 === 3 ? max : Math.max(max, value), 0);
-      }, strip);
-      assert.ok(brightest < 30, '追问后标题下方不露出上一段的半行文字');
+      await expectClearTop(strip, '追问后标题下方不露出上一段的半行文字');
       const clipped = await answers.nth(-2).locator('li').evaluateAll(rows => {
         const log = rows[0].closest('[role="log"]');
         const inset = getComputedStyle(log).clipPath.match(/^inset\(([\d.]+)px/);
@@ -235,6 +276,20 @@ export async function verifyReading(out, packaged) {
       assert.equal(clipped, false, '标题下方的列表文字必须整行显示');
     };
     await checkTop(13);
+    const lastCopy = button('复制消息').last();
+    await lastCopy.hover();
+    await expect(copyHint).toBeVisible();
+    const bottom = await thread.evaluate(el => el.scrollTop);
+    await page.mouse.wheel(0, -6);
+    await expect.poll(() => thread.evaluate(el => el.scrollTop)).toBeLessThan(bottom);
+    await expect(copyHint, '鼠标不动，刚开始滚动就收起复制提示').toBeHidden();
+    await page.mouse.wheel(0, -viewport.height);
+    await expect(lastCopy).not.toBeInViewport();
+    await expect(copyHint, '复制按钮滚出对话后提示保持关闭').toBeHidden();
+    await editor.hover();
+    await lastCopy.hover();
+    await expect(copyHint).toBeVisible();
+    await editor.hover();
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0].webContents.send('island:layout', { notch: true, width: 185, height: 32 });

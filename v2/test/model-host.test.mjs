@@ -813,3 +813,18 @@ test('a pending renewal loses write permission as soon as a disconnect or replac
     assert.equal(accounts.writeFailed, false);
   }
 });
+
+test('dictation destination only changes when its provider, model or account changes', async t => {
+  const { host, connect, select } = await fixture(t);
+  const original = host.targetRevision;
+  await connect();
+  assert.equal(host.targetRevision, original);
+  await select();
+  const selected = host.targetRevision;
+  assert.ok(selected > original);
+  host.interrupt();
+  await select();
+  assert.equal(host.targetRevision, selected);
+  await connect('openai', 'replacement-credential');
+  assert.ok(host.targetRevision > selected);
+});

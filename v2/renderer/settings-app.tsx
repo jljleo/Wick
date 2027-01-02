@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Xiaowai } from './Xiaowai.tsx';
+import pearl from '../icons/Pearl.png?no-inline';
 import { AlertTriangle, ChatRound, Check, CheckCircle, ChevronDown, ChevronRight, Cpu, Loader, Moon, Plus, Power, Refresh, Sun } from 'reicon-react';
 import type { AuthMethod, Failure, Level, ModelCommand, ModelSnapshot, ProviderInfo } from '../core/model.ts';
 import type { SettingsBridge, SettingsRequest, SettingsView } from '../core/settings.ts';
 import type { Preference, Preferences } from '../core/home.ts';
 import { Dialog, Logo, canRetryCatalog, catalogMessages, messages, methodName, type Run } from './settings-common.tsx';
 import { ErrorDetails } from './model-errors.tsx';
+import { VoiceShortcut } from './settings-shortcut.tsx';
 import { Connect } from './settings-connect.tsx';
 import { Picker, Providers, type Browse } from './settings-pickers.tsx';
 import { Button } from './ui/basic.tsx';
@@ -114,13 +115,20 @@ function ProviderDetail({ provider, model, run, error, close, page, changePage, 
   </Dialog>;
 }
 
-function ConversationSettings({ values, change }: { values: Preferences; change(key: Preference, value: boolean): void }) {
-  const labels: Record<Preference, string> = { voice: '语音回答', captions: '回答字幕' };
+function ConversationSettings({ values, change, apply }: {
+  values: Preferences; change(key: Preference, value: boolean): void; apply(view: SettingsView): void;
+}) {
+  const options = [
+    ['voice', '语音回答', '自动朗读完整回答。'],
+    ['captions', '回答字幕', '灵动岛收起时显示回答字幕。'],
+    ['inputCaptions', '输入字幕', '按住说话时显示最近识别的几个字，松开直接发送。'],
+  ] as const;
   return <div className="group">
-    {(['voice', 'captions'] as const).map(key => <div key={key} className="row">
+    <VoiceShortcut value={values.voiceKey} apply={apply} />
+    {options.map(([key, label, hint]) => <div key={key} className="row">
       <div className="grow">
-        <span id={'label-' + key}>{labels[key]}</span>
-        <small id={'hint-' + key}>{key === 'voice' ? '自动朗读完整回答。' : '灵动岛收起时显示回答字幕。'}</small>
+        <span id={'label-' + key}>{label}</span>
+        <small id={'hint-' + key}>{hint}</small>
       </div>
       <Switch aria-labelledby={'label-' + key} aria-describedby={'hint-' + key}
         checked={values[key]} onCheckedChange={value => change(key, value)} />
@@ -282,7 +290,7 @@ export function Settings() {
       const result = await window.settings.run(cmd);
       if (result.kind === 'error') {
         if (current()) report(result.error);
-      } else if (result.kind !== 'quitting') {
+      } else if (result.kind === 'ready' || result.kind === 'unreadable') {
         apply(result);
         if (result.kind === 'ready' && (opened === panel.current || cmd.type === 'start')) return result.model;
       }
@@ -301,7 +309,7 @@ export function Settings() {
 
   return <div className="settings" data-theme={dark ? 'dark' : 'light'}>
     <div className="titlebar" />
-    <div className="brand"><Xiaowai motion="brand" />Wick</div>
+    <div className="brand"><img src={pearl} alt="" aria-hidden="true" draggable={false} />Wick</div>
     <nav aria-label="设置">
       {pages.map(({ id, label, icon: Icon }) => <Button key={id}
         aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>
@@ -317,7 +325,7 @@ export function Settings() {
       clear={() => { panel.current++; setError(undefined); }} /> : <main>
       <h1>对话</h1>
       {view.preferences
-        ? <ConversationSettings values={view.preferences} change={(key, value) => void run({ type: 'preference', key, value }, setConversationError)} />
+        ? <ConversationSettings values={view.preferences} apply={apply} change={(key, value) => void run({ type: 'preference', key, value }, setConversationError)} />
         : <div className="notice">
           <p role="alert">无法读取对话设置。请重新读取，确认语音和字幕的开关状态。</p>
           <Button className="link" onClick={() => run({ type: 'read' }, setConversationError)}>重新读取对话设置</Button>

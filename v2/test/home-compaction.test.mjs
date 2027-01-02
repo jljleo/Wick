@@ -67,10 +67,15 @@ test('the answer and summary budgets include their own system instructions and r
 test('Pi compacts before a large Chinese paste, updates the native summary and keeps the original branch', async t => {
   const f = await fixture(t);
   const { first, recent } = await history(f);
-  await f.ask(question, small);
+  const current = await f.ask(question, small);
   assert.deepEqual(f.calls.map(c => c.kind), ['answer', 'answer', 'handoff', 'answer']);
   const preflight = f.calls[2];
   assert.deepEqual(preflight.inputs, []);
+  assert.deepEqual(f.calls[1].messages.map(m => m.entry), [first.inputs[0].entry, first.entry, recent.inputs[0].entry]);
+  assert.deepEqual(f.calls[3].messages.map(m => m.entry), [undefined, recent.inputs[0].entry, recent.entry, current.inputs[0].entry]);
+  assert.ok(f.calls.every(r => !('kept' in r)));
+  assert.ok(!('entry' in preflight.messages[0]));
+  assert.ok(!('entry' in f.calls[3].messages[0]));
   assert.equal(preflight.runId, f.calls[3].runId);
   assert.deepEqual(preflight.messages.map(m => m.role), ['user']);
   assert.match(preflight.messages[0].text, /# Conversation.*选了蓝色.*# Instructions.*concise checkpoint/s);
@@ -177,12 +182,15 @@ test('steering during preflight survives compaction in order and binds repeated 
   for (const prompt of prompts.slice(1)) await session.steer(prompt);
   held.resolve(response('小王偏好蓝色'));
   await first;
-  assert.deepEqual(session.answer().inputs.map(i => i.id), prompts.map(p => p.id));
+  const { inputs } = session.answer();
+  assert.deepEqual(inputs.map(i => i.id), prompts.map(p => p.id));
   assert.deepEqual(f.calls[2].inputs, []);
   assert.doesNotMatch(JSON.stringify(f.calls[2].messages), /我选了什么|本轮更正|相同/);
   const final = f.calls.at(-1);
   assert.equal(final.kind, 'answer');
-  assert.deepEqual(final.messages.filter(m => m.role === 'user').slice(-4).map(m => m.text), prompts.map(p => p.text));
+  const users = final.messages.filter(m => m.role === 'user').slice(-4);
+  assert.deepEqual(users.map(m => m.text), prompts.map(p => p.text));
+  assert.deepEqual(users.map(m => m.entry), inputs.map(i => i.entry));
 });
 
 for (const phase of ['while summarizing', 'after summary', 'queued while summarizing']) {
@@ -284,10 +292,12 @@ test('an unpublished steering candidate cannot reach a summary before stop or af
   await session.agent.waitForIdle();
   await session.close();
   const disk = f.disk();
-  recoverInputs(disk, { runId, status: 'stopped', inputs });
+  const restored = recoverInputs(disk, { runId, status: 'stopped', inputs });
   assert.deepEqual(f.calls.map(c => c.kind), ['answer', 'answer']);
   f.respond = undefined;
-  await f.ask('继续', small);
+  const next = await f.ask('继续', small);
+  assert.deepEqual(f.calls[2].messages.map(m => m.entry),
+    [...restored.inputs.map(i => i.entry), restored.marker, next.inputs[0].entry]);
   await f.ask('再看看' + '大'.repeat(1300), small);
   await f.ask('继续挑选' + '黄'.repeat(1550), small);
   assert.ok(f.summaries().length > 0);

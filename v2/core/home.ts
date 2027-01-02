@@ -1,9 +1,12 @@
 import { z } from 'zod';
+import { voiceShortcut } from './voice-shortcut.ts';
+import { activeDictation, dictationState } from './dictation.ts';
 import { failure } from './model.ts';
 import { speechState, surface, ticket } from './voice.ts';
 
-export const preference = z.enum(['voice', 'captions']);
-export const preferences = z.object({ voice: z.boolean(), captions: z.boolean() }).strict();
+const switches = z.object({ voice: z.boolean(), captions: z.boolean(), inputCaptions: z.boolean() }).strict();
+export const preference = switches.keyof();
+export const preferences = switches.extend({ voiceKey: voiceShortcut });
 export const homeError = z.enum([...failure.options, 'recovery', 'interrupted', 'context', 'permission', 'history']);
 export const homeStatus = z.enum(['running', 'completed', 'stopped', 'failed', 'interrupted']);
 const artifactName = z.string().min(1).max(255).refine(name =>
@@ -26,21 +29,27 @@ export type Submission = z.infer<typeof submit>;
 
 export const homeState = z.object({
   running: z.uuid().nullable(), blocked: homeError.nullable(), preferences, recovering: z.boolean(), speech: speechState,
-}).strict();
+  dictation: dictationState.nullable().optional(),
+}).strict().refine(({ preferences, dictation }) => preferences.inputCaptions || !dictation || !('preview' in dictation));
+const escapeOwner = z.object({ kind: z.enum(['dictation', 'playback', 'execution']), id: z.uuid() }).strict();
 export const homeRequest = z.discriminatedUnion('type', [
   z.object({ type: z.literal('read'), before: z.int().positive().optional() }).strict(),
   z.object({ type: z.literal('copy'), id: z.uuid() }).strict(),
   z.object({ type: z.literal('surface'), mode: surface }).strict(),
   z.object({ type: z.literal('read-aloud'), answerId: z.uuid() }).strict(),
+  z.object({ type: z.literal('cancel-dictation'), id: z.uuid() }).strict(),
   z.object({ type: z.literal('silence'), id: z.uuid() }).strict(),
   ticket.extend({ type: z.literal('presented') }),
   submit.extend({ type: z.literal('send') }),
+  z.object({ type: z.literal('resend'), operationId: z.uuid(), id: z.uuid() }).strict(),
   z.object({ type: z.literal('stop'), runId: z.uuid() }).strict(),
+  z.object({ type: z.literal('escape'), observed: escapeOwner.nullable() }).strict(),
 ]);
 export const homeResult = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('view'), state: homeState, page: historyPage }).strict(),
   z.object({ kind: z.literal('saved'), id: z.uuid() }).strict(),
   z.object({ kind: z.literal('ok') }).strict(),
+  z.object({ kind: z.literal('idle') }).strict(),
   z.object({ kind: z.literal('error'), error: homeError }).strict(),
 ]);
 export type HomeState = z.infer<typeof homeState>;
@@ -51,6 +60,16 @@ export type FailureNotice = z.infer<typeof failureNotice>;
 export interface HomeBridge {
   run(request: HomeRequest): Promise<HomeResult>;
   subscribe(changed: () => void, failure: (event: FailureNotice) => void): () => void;
+}
+
+export type EscapeTarget = z.infer<typeof escapeOwner>;
+
+export function escapeTarget(state?: Pick<HomeState, 'dictation' | 'speech' | 'running'>): EscapeTarget | undefined {
+  const recording = activeDictation(state?.dictation);
+  if (recording) return { kind: 'dictation', id: recording.id };
+  const playback = state?.speech.playback;
+  if (playback) return { kind: 'playback', id: playback.id };
+  if (state?.running) return { kind: 'execution', id: state.running };
 }
 
 const explicitStop = /^(?:请)?(?:停(?:下|一下)?|停止(?:(?:本次|这次|当前)?(?:回答|执行|生成))?|取消(?:本次|这次|当前)(?:回答|执行|生成))[。！!]*$/u;

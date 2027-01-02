@@ -20,7 +20,9 @@ export const inputRef = z.object({ id: z.uuid(), entry: entryId }).strict();
 export const publication = z.object({
   runId: z.uuid(), inputs: z.array(inputRef).min(1), entry: entryId, text: z.string().trim().min(1),
 }).strict();
-export const transcript = z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string() }).strict()).min(1);
+export const transcript = z.array(z.object({
+  role: z.enum(['user', 'assistant']), text: z.string(), entry: entryId.optional(),
+}).strict()).min(1);
 export const modelRequest = z.object({
   runId: z.uuid(), requestId: z.uuid(), kind: z.enum(['answer', 'handoff']),
   messages: transcript, inputs: z.array(inputRef),

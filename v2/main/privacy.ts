@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { SYSTEM_SETTINGS_URLS } from '../../src/electron/host-permissions.ts';
 import type { PrivacyId, PrivacyRow } from '../core/island.ts';
 
@@ -7,11 +8,20 @@ const panes = [
   { id: 'microphone', url: SYSTEM_SETTINGS_URLS.microphone },
 ] as const satisfies readonly { id: PrivacyId; url: string }[];
 
+// Wick's running process reported a grant after macOS denied screen capture.
+export function screenPreflight(executable: string): PrivacyRow['status'] {
+  const { status, error, signal } = spawnSync(executable, ['--check-screen'], {
+    stdio: 'ignore', timeout: 500, killSignal: 'SIGKILL',
+  });
+  if (error || signal) return 'unknown';
+  return status === 0 ? 'granted' : status === 1 ? 'denied' : 'unknown';
+}
+
 export function privacyHandlers(
   host: Electron.WebContents,
   system: Pick<Electron.SystemPreferences, 'isTrustedAccessibilityClient' | 'getMediaAccessStatus' | 'askForMediaAccess'>,
   openExternal: (url: string) => Promise<void>,
-  options?: { cacheMs?: number; now?: () => number },
+  options?: { cacheMs?: number; now?: () => number; onDenied?(): void; preflightScreen?(): PrivacyRow['status'] },
 ) {
   const cacheMs = options?.cacheMs ?? 0;
   const now = options?.now ?? (() => performance.now());
@@ -26,12 +36,13 @@ export function privacyHandlers(
   function read({ id }: { id: PrivacyId }): PrivacyRow {
     let status: PrivacyRow['status'];
     try {
-      status = id === 'accessibility'
-        ? (system.isTrustedAccessibilityClient(false) ? 'granted' : 'denied')
-        : system.getMediaAccessStatus(id);
+      if (id === 'accessibility') status = system.isTrustedAccessibilityClient(false) ? 'granted' : 'denied';
+      else if (id === 'screen' && options?.preflightScreen) status = options.preflightScreen();
+      else status = system.getMediaAccessStatus(id);
     } catch {
       status = 'unknown';
     }
+    if (status !== 'granted') options?.onDenied?.();
     if (cacheMs > 0) {
       if (status === 'granted') grantedAt.set(id, now());
       else grantedAt.delete(id);

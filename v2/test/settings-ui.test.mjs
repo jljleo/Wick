@@ -16,6 +16,7 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 const { render, fireEvent, waitFor, cleanup, act, within } = await import('@testing-library/react/pure.js');
 registerHooks({ load(url, context, nextLoad) {
   if (url.endsWith('.svg?no-inline')) return { format: 'module', source: "export default 'providers.svg'", shortCircuit: true };
+  if (url.endsWith('/icons/Pearl.png?no-inline')) return { format: 'module', source: "export default 'Pearl.png'", shortCircuit: true };
   if (!url.endsWith('.tsx')) return nextLoad(url, context);
   const compiled = transformSync(readFileSync(new URL(url), 'utf8'), { loader: 'tsx', jsx: 'automatic', format: 'esm' });
   return { source: compiled.code, format: 'module', shortCircuit: true };
@@ -34,7 +35,7 @@ async function screen(t, ready = false, extra = []) {
   let sequence = 0, notify;
   const model = { revision: 0, providers: [ready ? connected : provider, ...extra], selection: ready ? selection : null,
     status: ready ? 'ready' : 'setup', saving: false, refreshing: [] };
-  const preferences = { voice: true, captions: false };
+  const preferences = { voice: true, captions: false, inputCaptions: false, voiceKey: 'left_option' };
   const view = () => ({ kind: 'ready', sequence: ++sequence, model: structuredClone(model), preferences: { ...preferences } });
   const calls = [];
   const gate = Promise.withResolvers();
@@ -42,6 +43,8 @@ async function screen(t, ready = false, extra = []) {
     subscribe(next) { notify = next; return () => {}; },
     async run(command) {
       calls.push(command);
+      if (command.type === 'voice-key-recording') return { kind: 'recording' };
+      if (command.type === 'voice-key') preferences.voiceKey = command.value;
       if (command.type === 'preference') preferences[command.key] = command.value;
       if (command.type === 'start') model.auth = { ...command, operationId: crypto.randomUUID(), step: { kind: 'secret', id: crypto.randomUUID() } };
       if (command.type === 'select' && !extra.length) return { kind: 'error', error: 'storage' };
@@ -59,93 +62,16 @@ async function screen(t, ready = false, extra = []) {
     unreadable: () => act(() => notify({ kind: 'unreadable', sequence: ++sequence })) };
 }
 
-test('settings keeps one decorative Xiaowai next to Wick when switching pages', async t => {
+test('settings keeps one decorative Siamese cat next to Wick when switching pages', async t => {
   const { ui, click } = await screen(t, true);
   const brand = ui.getByText('Wick');
-  const mark = brand.querySelector('svg[data-motion="brand"]');
-  assert.equal(mark?.getAttribute('aria-hidden'), 'true');
+  assert.equal(brand.querySelectorAll('img').length, 1);
+  const mark = brand.querySelector('img');
+  assert.equal(mark.getAttribute('src'), 'Pearl.png');
+  assert.equal(mark.getAttribute('alt'), '');
+  assert.equal(mark.getAttribute('aria-hidden'), 'true');
   click('对话');
-  assert.equal(brand.querySelector('svg'), mark);
-});
-
-test('Xiaowai responds to current turns without celebrating restored history or replaying on refresh', async t => {
-  t.after(cleanup);
-  const { IslandCompanion } = await import('../renderer/IslandCompanion.tsx');
-  const answer = { role: 'assistant', status: 'completed', runId: 'old', seq: 2 };
-  const chat = { items: [answer], state: { running: null, speech: {} } };
-  const view = () => createElement(IslandCompanion, { chat });
-  const ui = render(view());
-  const motion = () => ui.container.querySelector('svg').dataset.motion;
-  assert.equal(motion(), 'wake');
-  chat.state.running = 'new';
-  ui.rerender(view());
-  assert.equal(motion(), 'think');
-  chat.state.running = null;
-  chat.items.push({ ...answer, runId: 'new', seq: 4 });
-  ui.rerender(view());
-  assert.equal(motion(), 'complete');
-  ui.rerender(view());
-  assert.equal(motion(), 'complete');
-  chat.items.push({ role: 'user', status: 'stopped', runId: 'stop', seq: 5 });
-  ui.rerender(view());
-  assert.equal(motion(), 'stop');
-  chat.items.push({ role: 'user', status: 'failed', runId: 'error', seq: 6 });
-  ui.rerender(view());
-  assert.equal(motion(), 'wake');
-  chat.state.running = 'next';
-  chat.state.speech.playback = { answerId: 'old', phase: 'playing' };
-  ui.rerender(view());
-  assert.equal(motion(), 'think');
-  chat.items.push({ role: 'user', status: 'running', runId: 'next', seq: 7 });
-  ui.rerender(view());
-  chat.state.running = null;
-  chat.state.recovering = true;
-  chat.items[chat.items.length - 1] = { ...chat.items.at(-1), status: 'stopped' };
-  ui.rerender(view());
-  assert.equal(motion(), 'stop');
-  chat.state.recovering = false;
-  ui.rerender(view());
-  assert.equal(motion(), 'stop');
-  ui.unmount();
-  const restored = render(view());
-  assert.equal(restored.container.querySelector('svg').dataset.motion, 'wake');
-});
-
-test('Xiaowai rests only while idle, wakes on input and cancels pending gestures when a run starts', async t => {
-  const { IslandCompanion } = await import('../renderer/IslandCompanion.tsx');
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(cleanup);
-  const chat = { items: [], state: { running: null, speech: {} } };
-  const view = () => createElement(IslandCompanion, { chat });
-  const ui = render(view());
-  const motion = () => ui.container.querySelector('svg').dataset.motion;
-  const tick = ms => act(() => t.mock.timers.tick(ms));
-  const draft = document.createElement('textarea');
-  ui.container.append(draft);
-  tick(45_000);
-  assert.equal(motion(), 'sleep');
-  fireEvent.keyDown(draft, { key: 'Tab' });
-  assert.equal(motion(), 'wake');
-  tick(40_000);
-  fireEvent.keyDown(draft, { key: 'ArrowDown' });
-  tick(10_000);
-  assert.equal(motion(), 'wake');
-  tick(35_000);
-  assert.equal(motion(), 'sleep');
-  fireEvent.input(draft, { target: { value: '在吗' } });
-  assert.equal(motion(), 'listen');
-  tick(1800);
-  assert.equal(motion(), 'wake');
-  fireEvent.input(draft, { target: { value: '你好' } });
-  chat.state.running = 'current';
-  ui.rerender(view());
-  tick(60_000);
-  assert.equal(motion(), 'think');
-  chat.state.running = null;
-  chat.state.speech.playback = { phase: 'playing' };
-  ui.rerender(view());
-  tick(60_000);
-  assert.equal(motion(), 'wake');
+  assert.equal(ui.getByText('Wick').querySelector('img'), mark);
 });
 
 test('a temporary provider error offers retry without diagnosing a local network failure', async t => {
@@ -947,17 +873,19 @@ test('unreadable conversation preferences do not show false opt-out or disable t
   assert.equal(calls.filter(c => c.type === 'preference').length, 1);
 });
 
-test('only voice and captions appear in conversation preferences and work independently', async t => {
+test('voice, answer captions and input captions work independently in conversation preferences', async t => {
   const { ui, calls, click } = await screen(t, true);
   click('对话');
   const toggle = name => ui.queryByRole('switch', { name });
   assert.ok(!toggle('保持上下文缓存'));
   assert.ok(!ui.queryByText(/保温请求|再次发送给模型服务商/));
-  assert.equal(ui.getAllByRole('switch').length, 2);
+  assert.equal(ui.getAllByRole('switch').length, 3);
   assert.equal(toggle('语音回答').getAttribute('aria-checked'), 'true');
   assert.equal(toggle('回答字幕').getAttribute('aria-checked'), 'false');
   assert.ok(ui.getByRole('switch', { name: '回答字幕', description: /灵动岛收起时显示/ }));
-  for (const name of ['语音回答','回答字幕']) {
+  assert.equal(toggle('输入字幕').getAttribute('aria-checked'), 'false');
+  assert.ok(ui.getByRole('switch', { name: '输入字幕', description: /^按住说话时显示最近识别的几个字，松开直接发送。$/ }));
+  for (const name of ['语音回答','回答字幕','输入字幕']) {
     const checked = toggle(name).getAttribute('aria-checked') === 'true';
     fireEvent.click(toggle(name));
     await waitFor(() => assert.equal(toggle(name).getAttribute('aria-checked'), String(!checked)));
@@ -965,6 +893,7 @@ test('only voice and captions appear in conversation preferences and work indepe
   assert.deepEqual(calls.filter(c => c.type === 'preference'), [
     { type: 'preference', key: 'voice', value: false },
     { type: 'preference', key: 'captions', value: true },
+    { type: 'preference', key: 'inputCaptions', value: true },
   ]);
   assert.ok(!toggle('保持上下文缓存'));
 });
@@ -990,4 +919,161 @@ test('a failed preference save stays on the conversation page, including when an
   await act(async () => fireEvent.click(voice));
   assert.equal(voice.getAttribute('aria-checked'), 'false');
   assert.equal(ui.queryByRole('alert'), null);
+});
+
+test('voice key records a physical chord on release, a single right modifier and restores the default', async t => {
+  const { ui, click, calls } = await screen(t, true);
+  click('对话');
+  const button = ui.getByRole('button', { name: '语音快捷键' });
+  assert.equal(button.textContent, '左 Option');
+  assert.equal(ui.queryByRole('button', { name: '恢复默认快捷键' }), null);
+  click('语音快捷键');
+  const begin = calls.at(-1);
+  assert.equal(begin.type, 'voice-key-recording');
+  assert.equal(begin.active, true);
+  assert.match(ui.getByText(/Esc 取消/).textContent, /Esc 取消/);
+  fireEvent.keyDown(window, { code: 'ControlLeft', ctrlKey: true });
+  fireEvent.keyDown(window, { code: 'ShiftRight', shiftKey: true, ctrlKey: true });
+  fireEvent.keyDown(window, { code: 'KeyV', key: 'Ж', shiftKey: true, ctrlKey: true });
+  fireEvent.keyDown(window, { code: 'KeyV', repeat: true, shiftKey: true, ctrlKey: true });
+  fireEvent.keyUp(window, { code: 'KeyV', shiftKey: true, ctrlKey: true });
+  fireEvent.keyUp(window, { code: 'ShiftRight', ctrlKey: true });
+  assert.equal(calls.at(-1), begin);
+  fireEvent.keyUp(window, { code: 'ControlLeft' });
+  await waitFor(() => assert.equal(button.textContent, '⌃⇧V'));
+  assert.deepEqual(calls.slice(-2), [
+    { type: 'voice-key', value: 'Control+Shift+V', id: begin.id }, { ...begin, active: false },
+  ]);
+  click('语音快捷键');
+  fireEvent.keyDown(button, { code: 'AltRight', altKey: true });
+  fireEvent.keyUp(button, { code: 'AltRight' });
+  await waitFor(() => assert.equal(button.textContent, '右 Option'));
+  click('恢复默认快捷键');
+  await waitFor(() => assert.equal(button.textContent, '左 Option'));
+  assert.equal(ui.queryByRole('button', { name: '恢复默认快捷键' }), null);
+  assert.equal(calls.filter(command => command.type === 'voice-key').length, 3);
+});
+
+test('voice key rejects bare letters and reserved shortcuts without falling back to a modifier, displays conflicts', async t => {
+  const { ui, click, calls } = await screen(t, true);
+  click('对话');
+  const send = window.settings.run;
+  window.settings.run = async command => command.type === 'voice-key' ? { kind: 'error', error: 'busy' } : send(command);
+  for (const metaKey of [false, true]) {
+    click('语音快捷键');
+    if (metaKey) fireEvent.keyDown(window, { code: 'MetaLeft', metaKey });
+    fireEvent.keyDown(window, { code: 'KeyV', metaKey });
+    fireEvent.keyUp(window, { code: 'KeyV', metaKey });
+    if (metaKey) fireEvent.keyUp(window, { code: 'MetaLeft' });
+    assert.match((await ui.findByRole('alert')).textContent, /不支持/);
+    assert.equal(calls.at(-1).active, false);
+  }
+  click('语音快捷键');
+  fireEvent.keyDown(window, { code: 'Space', altKey: true });
+  fireEvent.keyUp(window, { code: 'Space' });
+  assert.match((await ui.findByRole('alert')).textContent, /占用/);
+  assert.equal(ui.getByRole('button', { name: '语音快捷键' }).textContent, '左 Option');
+  assert.equal(calls.at(-1).active, false);
+});
+
+test('voice key cancels pending recordings on Escape, blur or unmount and ignores late replies', async t => {
+  const { click, calls, gate, ui } = await screen(t, true);
+  click('对话');
+  const send = window.settings.run;
+  window.settings.run = async command => {
+    const result = send(command);
+    if (command.active) await gate.promise;
+    return result;
+  };
+  for (const cancel of [() => fireEvent.keyDown(window, { code: 'Escape', key: 'Escape' }),
+    () => fireEvent.blur(window), () => click('模型')]) {
+    click('语音快捷键');
+    const start = calls.at(-1);
+    fireEvent.keyDown(window, { code: 'AltLeft', altKey: true });
+    cancel();
+    fireEvent.keyUp(window, { code: 'AltLeft' });
+    assert.deepEqual(calls.at(-1), { ...start, active: false });
+  }
+  await act(async () => gate.resolve());
+  click('对话');
+  assert.equal(ui.getByRole('button', { name: '语音快捷键' }).textContent, '左 Option');
+  assert.equal(calls.filter(c => c.type === 'voice-key').length, 0);
+});
+
+test('only the first completed key is saved while waiting for recording acknowledgement', async t => {
+  const { ui, calls, click, gate } = await screen(t, true);
+  click('对话');
+  const send = window.settings.run;
+  window.settings.run = async command => {
+    if (command.active) await gate.promise;
+    return send(command);
+  };
+  click('语音快捷键');
+  for (const code of ['ControlRight', 'AltRight']) {
+    fireEvent.keyDown(window, { code });
+    fireEvent.keyUp(window, { code });
+  }
+  await act(async () => gate.resolve());
+  assert.deepEqual(calls.filter(c => c.type === 'voice-key').map(c => c.value), ['right_control']);
+  assert.equal(ui.getByRole('button', { name: '语音快捷键' }).textContent, '右 Control');
+});
+
+test('voice key uses physical key positions and ends recording even when a bridge call fails', async t => {
+  const { ui, calls, click } = await screen(t, true);
+  click('对话');
+  const button = ui.getByRole('button', { name: '语音快捷键' });
+  click('语音快捷键');
+  for (const code of ['ShiftRight', 'ControlLeft', 'Digit5']) fireEvent.keyDown(button, { code });
+  for (const code of ['ControlLeft', 'ShiftRight', 'Digit5']) fireEvent.keyUp(button, { code });
+  await waitFor(() => assert.equal(button.textContent, '⌃⇧5'));
+  const run = window.settings.run;
+  for (const failed of ['voice-key', 'voice-key-recording']) {
+    window.settings.run = async command => {
+      if (command.type === failed && command.active !== false) throw new Error('closed');
+      return run(command);
+    };
+    click('语音快捷键');
+    fireEvent.keyDown(button, { code: 'Fn' });
+    fireEvent.keyUp(button, { code: 'Fn' });
+    await ui.findByRole('alert');
+    assert.equal(button.textContent, '⌃⇧5');
+    assert.equal(calls.at(-1).active, false);
+  }
+});
+
+test('录入 Control + 左 Option 时保留两侧键位，先松任一键都只保存一次', async t => {
+  const { ui, calls, click } = await screen(t, true);
+  click('对话');
+  for (const [first, second] of [['ControlLeft', 'AltLeft'], ['AltLeft', 'ControlRight']]) {
+    click('语音快捷键');
+    for (const code of [first, second]) fireEvent.keyDown(window, { code });
+    for (const code of [first, second]) fireEvent.keyUp(window, { code });
+    await waitFor(() => assert.equal(calls.at(-1).active, false));
+    assert.equal(ui.queryByRole('alert')?.textContent, undefined);
+    assert.equal(ui.getByRole('button', { name: '语音快捷键' }).textContent,
+      first === 'ControlLeft' ? '左⌃左⌥' : '右⌃左⌥');
+  }
+  assert.deepEqual(calls.filter(c => c.type === 'voice-key').map(c => c.value),
+    ['left_control+left_option', 'right_control+left_option']);
+});
+
+test('松键后等待原生程序就绪时按 Esc，迟到的取消结果不显示保存失败', async t => {
+  const { ui, click, gate } = await screen(t, true);
+  click('对话');
+  const started = Promise.withResolvers();
+  const send = window.settings.run;
+  window.settings.run = async command => {
+    if (command.type !== 'voice-key') return send(command);
+    started.resolve();
+    await gate.promise;
+    return { kind: 'error', error: 'stale' };
+  };
+  click('语音快捷键');
+  for (const code of ['ControlLeft', 'AltLeft']) fireEvent.keyDown(window, { code });
+  for (const code of ['ControlLeft', 'AltLeft']) fireEvent.keyUp(window, { code });
+  await act(async () => started.promise);
+  fireEvent.keyDown(window, { code: 'Escape' });
+  await act(async () => gate.resolve());
+  assert.equal(ui.getByRole('button', { name: '语音快捷键' }).textContent, '左 Option');
+  assert.equal(ui.queryByRole('alert')?.textContent, undefined);
 });

@@ -146,7 +146,29 @@ export async function control(app, realTransport = false) {
   }, { url, realTransport });
 }
 
+export async function controlScreenProbe(app) {
+  return app.evaluateHandle(({ app, systemPreferences }) => {
+    if (!process.argv.includes('--wick-v2-smoke') ||
+        !process.getBuiltinModule('node:path').basename(app.getPath('userData')).startsWith('wick-v2-smoke-')) {
+      throw new Error('smoke only');
+    }
+    const child = process.getBuiltinModule('node:child_process');
+    const spawn = child.spawnSync;
+    const probe = { status: undefined };
+    child.spawnSync = (path, args, options) => {
+      if (path !== process.resourcesPath + '/native/wick-voice' || args?.[0] !== '--check-screen') {
+        return spawn(path, args, options);
+      }
+      if (probe.status !== undefined) return { status: probe.status };
+      return { status: systemPreferences.getMediaAccessStatus('screen') === 'granted' ? 0 : 1 };
+    };
+    process.getBuiltinModule('node:module').syncBuiltinESMExports();
+    return probe;
+  });
+}
+
 export async function driveIsland(app, page, initial = 'granted') {
+  await controlScreenProbe(app);
   await app.evaluate(({ BrowserWindow, screen, systemPreferences }, initial) => {
     const fake = globalThis.fixture;
     fake.permission = initial;
@@ -194,4 +216,59 @@ export async function driveIsland(app, page, initial = 'granted') {
     return panel;
   };
   return { expand, away, permission, open, openConversation, island };
+}
+
+export async function checkLayouts(app, island, check) {
+  const original = await island.evaluate(el => ({
+    notch: el.dataset.form === 'notch',
+    width: parseFloat(el.style.getPropertyValue('--rest')),
+    height: parseFloat(el.style.getPropertyValue('--safe')),
+  }));
+  const layouts = await app.evaluateHandle(({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const send = contents.send;
+    contents.send = function (channel, ...args) {
+      if (channel !== 'island:layout') return send.call(this, channel, ...args);
+    };
+    return {
+      show(value) { send.call(contents, 'island:layout', value); },
+      restore(value) {
+        contents.send = send;
+        contents.send('island:layout', value);
+      },
+    };
+  });
+  const alternate = original.notch ? { notch: false, width: 88, height: 28 } : { notch: true, width: 185, height: 32 };
+  try {
+    for (const layout of [original, alternate]) {
+      await layouts.evaluate((mock, value) => mock.show(value), layout);
+      const form = layout.notch ? 'notch' : 'pill';
+      await island.page().locator('main[data-form="' + form + '"]').waitFor();
+      await check(layout, form);
+    }
+  } finally {
+    await layouts.evaluate((mock, value) => mock.restore(value), original);
+    await layouts.dispose();
+  }
+}
+
+export async function checkCompactBounds(island, layout, motion) {
+  const bounds = await island.boundingBox();
+  const status = island.locator('#island-status');
+  const mark = motion ? await status.locator('svg').boundingBox() : null;
+  const text = await status.locator('span').boundingBox();
+  assert.equal(bounds.height, layout.height);
+  assert.equal(bounds.width, layout.width + (layout.notch ? 128 : 0));
+  assert.ok(text.x >= bounds.x && text.x + text.width <= bounds.x + bounds.width);
+  if (motion) assert.ok(mark && mark.x + mark.width <= bounds.x + bounds.width);
+  if (mark) assert.ok(text.x + text.width < mark.x);
+  for (const item of [text, mark].filter(Boolean)) {
+    assert.ok(item.y >= bounds.y && item.y + item.height <= bounds.y + bounds.height);
+  }
+  if (layout.notch) {
+    const center = bounds.x + bounds.width / 2;
+    assert.ok(text.x + text.width <= center - layout.width / 2);
+    if (mark) assert.ok(mark.x >= center + layout.width / 2);
+  }
+  return { bounds, mark };
 }

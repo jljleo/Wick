@@ -11,7 +11,11 @@ try {
   const result = await app.evaluate(async ({ app }) => {
     const { createVoiceEngine } = await globalThis.fixture.load('voice-engine');
     const engine = createVoiceEngine(150);
-    const base = process.getBuiltinModule('node:path').join(process.resourcesPath, 'voice');
+    const base = process.getBuiltinModule('node:path').join(process.resourcesPath, 'native');
+    const exited = pid => {
+      try { process.kill(pid, 0); return false; }
+      catch (error) { return error.code === 'ESRCH'; }
+    };
     const synth = (value, signal = new AbortController().signal) => engine.synthesize(value, signal);
     const wait = async test => {
       for (let i = 0; i < 200 && !test(); i++) await new Promise(r => setTimeout(r, 20));
@@ -31,7 +35,8 @@ try {
       const cancelled = (await Promise.allSettled([late]))[0].status === 'rejected';
       await synth('接着说。');
       const restarted = engine.pid() !== worker;
-      await wait(() => !engine.pid());
+      const last = engine.pid();
+      await wait(() => !engine.pid() && exited(worker) && exited(last));
       return { untouched, separate: !!worker && worker !== process.pid, reused, valid, cancelled, restarted,
         idleReleased: !engine.pid(), insideBundle: app.isPackaged && engine.folder === base,
         frames: [first.samples.length, second.samples.length], sampleRate: first.rate };

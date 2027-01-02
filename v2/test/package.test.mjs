@@ -13,7 +13,8 @@ const development = `  1) ${first} "Apple Development: Example"`;
 const several = `${development}\n  2) ${second} "Apple Development: Another"`;
 const relative = join(process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Wick V2.app');
 const bundle = join('v2/release', relative);
-let identities, config, verify, signedWith, failure;
+export { wrapOptionsForFile } from '../../scripts/mac-sign.mjs';
+let identities, config, verify, signedWith, fileOptions, failure;
 
 // 替换打包脚本的外部命令与构建器，避免访问钥匙串或覆盖本机开发包。
 registerHooks({ resolve(specifier, context, next) {
@@ -25,7 +26,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 export const Platform = { MAC: { createTarget: () => [] } };
 export function resolveSignAsync() {
-  return async options => { signedWith = options.identity; };
+  return async options => { signedWith = options.identity; fileOptions = options.optionsForFile; };
 }
 export async function build(options) {
   config = options.config;
@@ -124,14 +125,34 @@ for (const [name, fail, expected] of [
   });
 }
 
-test('M2 ships the verified local voice and both native modules outside asar without packaging user files', async t => {
+test('the package includes only native helpers outside asar and verifies voice before signing', async t => {
   await pack(t, development);
-  const resources = config.extraResources.map(entry => entry.to);
-  assert.ok(resources.includes('voice/model'));
-  assert.ok(resources.includes('voice/notices'));
-  assert.ok(resources.includes('voice/node_modules/sherpa-onnx-node'));
-  assert.ok(resources.includes('voice/node_modules/sherpa-onnx-darwin-' + process.arch));
+  assert.deepEqual(config.extraResources, [
+    { from: 'dist/native', to: 'native', filter: ['wick-helper', 'settings-bounds', 'wick-voice'] },
+  ]);
   assert.ok(config.extraResources.every(r => !/profile|evidence|auth\.json/.test(r.from)));
   assert.equal(typeof config.afterPack, 'function');
-  await assert.rejects(config.afterPack({ appOutDir: resolve('v2/empty') }), /语音资源/);
+  await assert.rejects(config.afterPack({ appOutDir: resolve('v2/empty') }), /wick-voice/);
+});
+
+test('the signed package explains when a screen is captured and who can see it', async t => {
+  await pack(t, development);
+  const prompt = config.mac.extendInfo.NSScreenCaptureUsageDescription;
+  for (const detail of ['发送文字', '松开语音输入键', '指针所在屏幕', '当前模型', '按需', '重发消息不会重新截图']) assert.ok(prompt.includes(detail), detail);
+  assert.doesNotMatch(prompt, /不截屏/);
+});
+
+test('both macOS speech prompts explain held input, on-device recognition and Home submission', async t => {
+  await pack(t, development);
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    const prompt = config.mac.extendInfo[key];
+    for (const detail of ['按住', '设备上', '不保留原音', '转写', '提交到 Home']) assert.ok(prompt?.includes(detail), key + ' ' + detail);
+  }
+});
+
+test('only the microphone helper receives the dedicated audio input entitlements', async t => {
+  await pack(t, development);
+  const dir = join(bundle, 'Contents/Resources/native');
+  assert.match(fileOptions(join(dir, 'wick-helper')).entitlements, /entitlements[.]helper[.]plist$/);
+  assert.equal(fileOptions(join(dir, 'wick-voice')).entitlements, undefined);
 });

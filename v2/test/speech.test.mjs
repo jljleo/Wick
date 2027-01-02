@@ -7,7 +7,7 @@ const fakeAudio = { samples: new Float32Array([0.22, 0.55, -0.42]), rate: 44100 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 async function setup(t, voice = true, captions = true) {
   const { createSpeech } = await import('../main/speech.ts');
-  const preferences = { voice, captions };
+  const preferences = { voice, captions, inputCaptions: false, voiceKey: 'left_option' };
   const pending = [], plays = [], changes = [];
   const permission = { granted: true, reads: 0 };
   const speech = createSpeech({
@@ -500,6 +500,13 @@ for (const voice of [false,true]) for (const captions of [false,true]) {
       f.plays[0].start();
     }
     assert.equal(f.active?.caption ?? null, captions ? text : null);
+    const before = f.active;
+    for (const enabled of [true, false]) {
+      f.preferences.inputCaptions = enabled;
+      f.speech.preference('inputCaptions', enabled);
+      assert.deepEqual(f.active, before);
+      assert.equal(f.pending.length, Number(voice));
+    }
     f.speech.stop();
     assert.equal(f.active, null);
     f.speech.read(answerId, text);

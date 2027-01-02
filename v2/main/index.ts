@@ -1,11 +1,14 @@
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, Notification, screen, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, net, Notification, powerMonitor, screen, shell, systemPreferences } from 'electron';
+import { execFile, spawn } from 'node:child_process';
+import { voiceBinding } from '../core/voice-shortcut.ts';
+import { createVoiceCombo } from './voice-combo.ts';
 import { join } from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
 import { MacosHelperSupervisor } from '../../src/electron/macos-helper.ts';
 import { resolveIslandLayout } from '../../src/electron/island-machine.ts';
 import { installWake } from './wake.ts';
 import { dragPanel } from './drag.ts';
-import { privacyHandlers } from './privacy.ts';
+import { privacyHandlers, screenPreflight } from './privacy.ts';
 import { finishOnQuit, modelEntry, smokeProfile } from './model-entry.ts';
 import { createSettings } from './settings.ts';
 import { observeRenewals, piScope } from '../pi/renewal.ts';
@@ -15,10 +18,12 @@ import { failureNotices } from './failure-notice.ts';
 import { openHomeStore } from './home-store.ts';
 import { homeProcess } from './home-process.ts';
 import { homeIpc } from './home-ipc.ts';
+import { captureScreen, logHelperFailure } from './voice-window.ts';
+import { createVoiceInput } from './voice-input.ts';
 import { createVoiceEngine } from './voice-engine.ts';
 import { createOutput } from './audio.ts';
 import { createSpeech } from './speech.ts';
-import { playbackEscape } from './playback-escape.ts';
+import { globalEscape } from './playback-escape.ts';
 
 app.setName('Wick V2');
 const smoke = process.argv.includes('--wick-v2-smoke');
@@ -44,6 +49,7 @@ async function openIsland(launchId: unknown) {
   let displayUpdated = false;
   let displays: Awaited<ReturnType<MacosHelperSupervisor['getDisplays']>> = [];
   const helper = new MacosHelperSupervisor({
+    logger: logHelperFailure,
     binaryPath: join(app.isPackaged ? process.resourcesPath : join(import.meta.dirname, '..'), 'native/wick-helper'),
     onDisplaysChanged: metrics => {
       displayUpdated = true;
@@ -73,25 +79,55 @@ async function openIsland(launchId: unknown) {
   win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   win.webContents.session.setPermissionCheckHandler(() => false);
   win.setIgnoreMouseEvents(true, { forward: true });
-  const privacy = privacyHandlers(win.webContents, systemPreferences, url => shell.openExternal(url), { cacheMs: 300 });
+  let home: HomeHost | undefined;
+  const voiceExecutable = join(process.resourcesPath, 'native/wick-voice');
+  const privacy = privacyHandlers(win.webContents, systemPreferences, url => shell.openExternal(url), {
+    cacheMs: 300, onDenied: () => home?.clearScenes(),
+    preflightScreen: app.isPackaged ? () => screenPreflight(voiceExecutable) : undefined,
+  });
   const invalidatePrivacy = () => privacy.invalidate();
   app.on('browser-window-focus', invalidatePrivacy);
   const axSub = process.platform === 'darwin'
-    ? systemPreferences.subscribeNotification('com.apple.accessibility.api', invalidatePrivacy)
+    ? systemPreferences.subscribeNotification('com.apple.accessibility.api', () => {
+      invalidatePrivacy();
+      privacy.granted('accessibility', { fresh: true });
+    })
     : undefined;
   ipcMain.handle('island:permissions', privacy.list);
-  let home: HomeHost | undefined;
   let closing = false;
+  const combo = app.isPackaged && !smoke ? createVoiceCombo(globalShortcut, args =>
+    spawn(voiceExecutable, args, {
+      stdio: ['pipe', 'pipe', 'ignore'], timeout: args[0] === '--watch-voice-key' ? 65_000 : 0,
+    })) : undefined;
+  let recordingShortcut = false;
+  let savedShortcut = false;
   const settings = createSettings(profile, status => {
     home?.modelChanged();
+    input?.modelChanged(status);
     if (ready && !win.isDestroyed()) win.webContents.send('island:model-status', status);
-  }, getHome);
-  const granted = (fresh = false) =>
+  }, getHome, {
+    recording(active) {
+      recordingShortcut = active;
+      if (active) savedShortcut = false;
+      if (suspended || (!active && !savedShortcut)) combo?.reset();
+      input?.surface(suspended || recordingShortcut);
+    },
+    available(value) {
+      const binding = voiceBinding(value);
+      return !!binding && (!combo || combo.reserve(binding));
+    },
+    changed() {
+      if (recordingShortcut) savedShortcut = true;
+      else input?.shortcutChanged();
+    },
+  });
+  const granted = (fresh = false, freshScreen = fresh) =>
     privacy.granted('accessibility', { fresh }) &&
-    privacy.granted('screen', { fresh }) &&
+    privacy.granted('screen', { fresh: freshScreen }) &&
     privacy.granted('microphone', { fresh });
   let changePending = false;
   function changed() {
+    syncEscape();
     if (!ready || changePending || closing) return;
     changePending = true;
     queueMicrotask(() => {
@@ -105,19 +141,58 @@ async function openIsland(launchId: unknown) {
   const engine = createVoiceEngine();
   const output = createOutput(win.webContents, command => win.webContents.send('voice:out', command));
   const speech = createSpeech({
-    allowed: () => ready && !!home && !win.isDestroyed() && granted(),
+    allowed: () => ready && !!home && !win.isDestroyed() && !dictating() && granted(),
     preferences: () => home!.state().preferences,
     synthesize: engine.synthesize, play: output.play,
-    changed: () => { syncEscape(); changed(); },
+    changed,
   });
-  const updateEscape = playbackEscape(globalShortcut, () => {
-    speech.stop();
-    if (ready && !win.isDestroyed()) win.webContents.send('island:dismiss');
+  // Only the signed application bundle carries the speech recognition purpose string.
+  const input = combo ? createVoiceInput(helper, {
+    home: () => home, model: settings.model, status: settings.status, prepare: settings.prepare,
+    allowed: freshScreen => ready && !closing && !win.isDestroyed() && granted(true, freshScreen),
+    combo,
+    held: code => new Promise(resolve => {
+      execFile(voiceExecutable, ['--check-voice-key', String(code)],
+        { timeout: 1500 }, error => resolve(!error));
+    }),
+    interrupt: speech.stop, changed,
+  }) : undefined;
+  function dictating(): boolean {
+    return input?.active() ?? false;
+  }
+  let locked = true;
+  let asleep = false;
+  let screenLocked = false;
+  let suspended = true;
+  function syncInput(freshScreen = true) {
+    suspended = locked || screenLocked || asleep || !ready || !granted(true, freshScreen);
+    if (suspended) home?.clearScenes();
+    input?.surface(suspended || recordingShortcut);
+    syncEscape();
+  }
+  const suspend = () => { asleep = true; syncInput(); };
+  const resume = () => { asleep = false; syncInput(); };
+  const lock = () => { screenLocked = true; syncInput(); };
+  const unlock = () => { screenLocked = false; syncInput(); };
+  powerMonitor.on('suspend', suspend);
+  powerMonitor.on('resume', resume);
+  powerMonitor.on('lock-screen', lock);
+  powerMonitor.on('unlock-screen', unlock);
+  const updateEscape = globalEscape(globalShortcut, target => {
+    if (BrowserWindow.getFocusedWindow() || closing || !ready) return;
+    if (target.kind === 'dictation') return input?.cancel(target.id);
+    if (target.kind === 'playback') return speech.stop(target.id);
+    if (!granted(true)) { syncInput(); return; }
+    try { home?.stop(target.id); }
+    catch { changed(); }
   }, unavailable => {
-    if (ready && !win.isDestroyed()) win.webContents.send('island:escape-unavailable', unavailable);
+    if (ready && !closing && !win.isDestroyed()) win.webContents.send('island:escape-unavailable', unavailable);
   });
   function syncEscape() {
-    updateEscape(speech.state().playback, BrowserWindow.getFocusedWindow() !== null);
+    const available = ready && !closing && !suspended && !win.isDestroyed();
+    updateEscape(available ? {
+      dictation: input?.state(), speech: speech.state(), running: home?.running ?? null,
+    } : undefined, !!BrowserWindow.getFocusedWindow());
   }
   app.on('browser-window-focus', syncEscape);
   app.on('browser-window-blur', syncEscape);
@@ -130,13 +205,22 @@ async function openIsland(launchId: unknown) {
     catch { return undefined; }
     home = createHome(store, {
       model: settings.model,
+      windows: app.isPackaged && !smoke ? {
+        allowed: freshScreen => ready && !locked && !screenLocked && !asleep && !closing &&
+          !win.isDestroyed() && granted(true, freshScreen),
+        capture: valid => captureScreen(helper, valid, () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).bounds),
+      } : undefined,
       open: events => homeProcess(profile, events),
       failed(runId) {
         if (closing || win.isDestroyed() || !granted()) return;
         if (ready) win.webContents.send('home:failure', { type: 'pulse', runId });
         notices.show(runId);
       },
-      changed, accepted: speech.stop, published: speech.published, preference: speech.preference,
+      changed, accepted: speech.stop, published: speech.published,
+      preference(key, value) {
+        if (key === 'inputCaptions') input?.captionsChanged(value);
+        else speech.preference(key, value);
+      },
     });
     return home;
   }
@@ -144,6 +228,11 @@ async function openIsland(launchId: unknown) {
   ipcMain.handle('home:run', homeIpc(
     win.webContents, getHome, granted, text => clipboard.writeText(text), speech,
     () => settings.model() ? undefined : settings.prepare(),
+    {
+      state: () => input?.state() ?? null,
+      cancel: id => input?.cancel(id),
+      surface(value) { locked = value; syncInput(false); },
+    },
   ));
   const entry = modelEntry(win.webContents, settings);
   ipcMain.handle('island:models', entry.open);
@@ -151,6 +240,8 @@ async function openIsland(launchId: unknown) {
   let homeSaveFailed = false;
   app.on('before-quit', finishOnQuit(async () => {
     closing = true;
+    syncEscape();
+    input?.close();
     notices.close();
     speech.close();
     engine.close();
@@ -228,12 +319,13 @@ async function openIsland(launchId: unknown) {
   if (process.platform === 'darwin') win.once('closed', installWake(() => {
     if (!settings.reveal()) revealIsland();
   }));
-  win.webContents.on('did-start-loading', () => { ready = false; speech.surface('locked'); });
+  win.webContents.on('did-start-loading', () => { ready = false; locked = true; syncInput(); speech.surface('locked'); });
   win.webContents.on('did-finish-load', async () => {
     await initialDisplays;
     if (closing || win.isDestroyed()) return;
     win.setIgnoreMouseEvents(true, { forward: true });
     ready = true;
+    syncInput();
     if (pendingWake) {
       pendingWake = false;
       revealIsland(pendingFailure);
@@ -259,9 +351,16 @@ async function openIsland(launchId: unknown) {
   poll();
   win.on('closed', () => {
     ready = false;
+    syncEscape();
+    home?.clearScenes();
+    input?.close();
     notices.close();
     speech.close();
     engine.close();
+    powerMonitor.off('suspend', suspend);
+    powerMonitor.off('resume', resume);
+    powerMonitor.off('lock-screen', lock);
+    powerMonitor.off('unlock-screen', unlock);
     ipcMain.off('voice:receipt', output.receipt);
     app.off('browser-window-focus', syncEscape);
     app.off('browser-window-blur', syncEscape);

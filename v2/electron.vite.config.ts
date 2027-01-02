@@ -16,7 +16,7 @@ export default defineConfig({
           models: resolve('v2/main/models.ts'), 'model-host': resolve('v2/main/model-host.ts'),
           home: resolve('v2/pi/home.ts'), 'home-process': resolve('v2/main/home-process.ts'),
           'model-service': resolve('v2/main/model-service.ts'),
-          'voice-engine': resolve('v2/main/voice-engine.ts'), 'voice-worker': resolve('v2/native/voice-worker.ts'),
+          'voice-engine': resolve('v2/main/voice-engine.ts'),
         },
         external: [/^@earendil-works\/pi-/],
         preserveEntrySignatures: 'strict',

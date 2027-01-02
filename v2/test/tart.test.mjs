@@ -74,7 +74,8 @@ function project(t) {
   write('bin/tart', fake);
   options.env.PATH = f.cwd + '/bin:' + options.env.PATH;
   for (const path of ['package.json', 'v2/package.json', 'v2/dist/main/index.mjs',
-    'v2/main/tracked.ts', 'v2/core/markdown.ts', 'v2/node_modules/example/index.js',
+    'v2/main/tracked.ts', 'v2/core/markdown.ts', 'v2/core/dictation.ts', 'v2/core/voice-shortcut.ts',
+    'v2/main/voice-scenes.ts', 'v2/pi/voice-windows.ts', 'v2/node_modules/example/index.js',
     ...['electron', 'playwright', 'playwright-core', 'zod'].map(name => 'node_modules/' + name + '/index.js'),
     ...['editor.cjs', 'model-service.mjs', 'home-fixtures.mjs', 'home-host-fixture.mjs'].map(file => 'v2/test/' + file)])
     write(path, '{}');
@@ -84,7 +85,9 @@ function project(t) {
     import { relative, join } from 'node:path';
     const packaged = process.argv.includes('--packaged');
     if (['.env', 'v2/scripts/untracked.mjs', 'v2/test/private', packaged ? 'v2/dist' : 'v2/release']
-      .some(existsSync) || !existsSync('v2/main/tracked.ts') || !existsSync('v2/core/markdown.ts')) throw Error('wrong inputs');
+      .some(existsSync) || !existsSync('v2/main/tracked.ts') || !existsSync('v2/core/markdown.ts') || !existsSync('v2/core/dictation.ts') ||
+          !existsSync('v2/core/voice-shortcut.ts') || !existsSync('v2/main/voice-combo.ts') ||
+          !existsSync('v2/main/voice-scenes.ts') || !existsSync('v2/pi/voice-windows.ts')) throw Error('wrong inputs');
     writeFileSync(join(process.argv.at(-1), 'shot.png'), 'shot');
     const data = { script: relative('.', process.argv[1]), packaged };
     if (!packaged) data.shots = ['/Volumes/My Shared Files/WickResults/shot.png'];
@@ -96,6 +99,7 @@ function project(t) {
   write('v2/scripts/home-journey.mjs', guest);
   execFileSync('git', ['init', '-q'], options);
   execFileSync('git', ['add', 'v2/main', 'v2/scripts'], options);
+  write('v2/main/voice-combo.ts', '{}');
   for (const path of ['.env', 'v2/scripts/untracked.mjs', 'v2/test/private']) write(path);
   return f;
 }
