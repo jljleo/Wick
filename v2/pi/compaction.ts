@@ -4,7 +4,7 @@ import {
   convertToLlm, DEFAULT_COMPACTION_SETTINGS, estimateTokens, type AgentSession, type SessionManager,
 } from '@earendil-works/pi-coding-agent';
 import { estimate, limits } from '../core/budget.ts';
-import type { HomeModel, Transcript } from '../core/home-protocol.ts';
+import { assistantContent, screenToolName, toolResult, type HomeModel, type Transcript } from '../core/home-protocol.ts';
 
 export function compactionSettings({ contextWindow }: HomeModel) {
   const defaults = DEFAULT_COMPACTION_SETTINGS;
@@ -49,10 +49,25 @@ export function visibleMessages(messages: Message[], entry?: string): Transcript
   const result: Transcript = [];
   for (const m of messages) {
     if (m.role === 'system') continue;
-    if (m.role !== 'user' && m.role !== 'assistant') throw new Error('invalid');
-    const text = typeof m.content === 'string' ? m.content :
-      m.content.map(c => c.type === 'text' ? c.text : '').join('');
-    result.push(entry === undefined ? { role: m.role, text } : { role: m.role, text, entry });
+    const source = entry === undefined ? {} : { entry };
+    if (m.role === 'assistant') {
+      const only = m.content[0];
+      if (m.content.length === 1 && only?.type === 'text' && !only.textSignature) {
+        result.push({ role: m.role, text: only.text, ...source });
+      } else {
+        result.push({ role: m.role, content: assistantContent.parse(m.content), api: m.api, model: m.model, ...source });
+      }
+    } else if (m.role === 'toolResult') {
+      if (m.toolName !== screenToolName) throw new Error('invalid');
+      const parsed = toolResult.parse({ content: m.content, isError: m.isError });
+      result.push({ role: m.role, toolName: m.toolName, toolCallId: m.toolCallId, ...parsed, ...source });
+    } else if (m.role === 'user') {
+      const text = typeof m.content === 'string' ? m.content : m.content.map(block => {
+        if (block.type !== 'text') throw new Error('invalid');
+        return block.text;
+      }).join('');
+      result.push({ role: m.role, text, ...source });
+    } else throw new Error('invalid');
   }
   return result;
 }

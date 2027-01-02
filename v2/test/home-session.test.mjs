@@ -191,3 +191,12 @@ test('persisted Home rejects missing, mismatched and damaged files without rewri
     assert.equal(await readFile(file, 'utf8'), damaged);
   }
 });
+
+test('recovery rejects persisted image blocks even in an otherwise valid user entry', async t => {
+  const root = await profile(t);
+  const home = randomUUID();
+  const manager = openTranscript(root, home, false);
+  manager.appendMessage({ role: 'user', content: [{ type: 'image', data: 'secret', mimeType: 'image/jpeg' }], timestamp: 0 });
+  manager.appendCustomMessageEntry('wick.outcome', '本轮执行已停止', false);
+  assert.throws(() => openTranscript(root, home, true), /recovery/);
+});

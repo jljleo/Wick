@@ -19,7 +19,9 @@ export function openTranscript(root: string, home: string, required: boolean) {
   for (const e of entries) {
     if (!e || typeof e.id !== 'string' || !e.id || seen.has(e.id) || (e.parentId !== null && !seen.has(e.parentId))) invalid();
     if (!['message', 'model_change', 'thinking_level_change', 'custom', 'compaction', 'usage', 'custom_message', 'context_edit'].includes(e.type)) invalid();
-    if (e.type === 'message' && !['user', 'assistant', 'system'].includes(e.message?.role)) invalid();
+    if (e.type === 'message' && !['user', 'assistant', 'system', 'toolResult'].includes(e.message?.role)) invalid();
+    const content = e.type === 'message' ? e.message.content : e.type === 'context_edit' ? e.replacement?.content : e.content;
+    if (Array.isArray(content) && content.some(block => block?.type === 'image')) invalid();
     if (e.type === 'compaction' && (typeof e.summary !== 'string' || !e.summary.trim() ||
         (e.firstKeptEntryId !== e.id && !seen.has(e.firstKeptEntryId)))) invalid();
     if (e.type === 'custom') {
@@ -84,7 +86,7 @@ export function recoverInputs(manager: SessionManager, pending: PendingRun) {
   }
   const omitted = new Set(entries.flatMap(e => e.type === 'context_edit' && e.replacement === null ? [e.targetId] : []));
   for (const e of entries) {
-    if (e.type === 'message' && e.message.role === 'assistant' && !omitted.has(e.id)) manager.appendContextEdit(e.id, null);
+    if (e.type === 'message' && (e.message.role === 'assistant' || e.message.role === 'toolResult') && !omitted.has(e.id)) manager.appendContextEdit(e.id, null);
   }
   for (let i = bound.length; i < inputs.length; i++) {
     const { id, text } = inputs[i]!;

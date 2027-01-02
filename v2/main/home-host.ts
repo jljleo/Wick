@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { estimate, limits } from '../core/budget.ts';
 import { homeError, submit, type HomeError, type Preference, type Submission } from '../core/home.ts';
 import type {
-  HomeEvents, HomePort, ModelRequest, Prepared, CallModel, Publication,
+  HomeEvents, HomePort, ModelRequest, Prepared, CallModel, CallTool, Publication,
 } from '../core/home-protocol.ts';
 import type { HomeStore } from './home-store.ts';
 import type { ModelHost } from './model-host.ts';
@@ -68,7 +68,6 @@ export function createHome(store: HomeStore, ports: Ports) {
       storageFailure = true;
     }
     run = undefined;
-    scenes?.abort(current.id);
     current.model.cancel();
     if (!closing && !blocked) prepare();
     ports.changed();
@@ -86,11 +85,19 @@ export function createHome(store: HomeStore, ports: Ports) {
     pending.add(task);
     try {
       const result = await task;
-      if (target === run && request.kind === 'answer' && result.ok) {
+      if (target === run && request.kind === 'answer' && result.ok && result.stopReason === 'stop') {
         target.last = { inputs: request.inputs, text: result.text };
       }
       return result;
     } finally { pending.delete(task); }
+  };
+
+  const tool: CallTool = async (request, signal) => {
+    if (!run || closing || blocked || request.runId !== run.id) throw new Error('stale');
+    const task = run.model.tool(request, signal);
+    pending.add(task);
+    try { return await task; }
+    finally { pending.delete(task); }
   };
 
   function event(value: Parameters<HomeEvents['event']>[0]) {
@@ -112,7 +119,6 @@ export function createHome(store: HomeStore, ports: Ports) {
     }
     catch { return finish('failed', 'storage'); }
     if (!id) return;
-    scenes?.publish(run.id);
     run.model.cancel();
     run = undefined;
     ports.changed();
@@ -138,7 +144,7 @@ export function createHome(store: HomeStore, ports: Ports) {
 
   async function restore(canReplace: boolean): Promise<Prepared | undefined> {
     if (closing || blocked) return;
-    const worker = port ??= ports.open({ call, event, lost });
+    const worker = port ??= ports.open({ call, tool, event, lost });
     const state = store.prepare();
     try {
       const result = await worker.prepare(state);
@@ -172,7 +178,7 @@ export function createHome(store: HomeStore, ports: Ports) {
     if (!model) throw new Error('unavailable');
     const target = model.targetRevision;
     return model.bind(id, {
-      scenes: request => target === syncTarget() ? scenes?.open(request) : undefined,
+      scenes: scenes && (request => target === syncTarget() ? scenes.open(request) : undefined),
       sent(request: ModelRequest) {
         if (closing || blocked || id !== run?.id) throw new Error('stale');
         store.sent(request);

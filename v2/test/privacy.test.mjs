@@ -142,9 +142,8 @@ test('a failed permission probe clears previous and pending windows even without
     const request = { kind: 'answer', inputs: [{ id: 'A', entry: 'first' }], runId: 'first', messages: [{ role: 'user', entry: 'first', text: 'hi' }] };
     book.attach(book.begin(), 'A', 'first', 1);
     const view = book.open(request);
+    assert.deepEqual(await view.current(), { entry: 'first', code: 'S1', data: 'first' });
     assert.equal(await view.read('S1'), 'first');
-    view.stage({ afterUserEntryId: 'first', ids: ['S1'] });
-    book.publish('first');
     current = pending.promise;
     book.attach(book.begin(), 'B', 'second', 2);
     granted = false;
@@ -153,7 +152,7 @@ test('a failed permission probe clears previous and pending windows even without
     granted = true;
     pending.resolve('late');
     await pending.promise;
-    assert.deepEqual(book.open(request).history, []);
+    assert.equal(await book.open(request).current(), undefined);
     assert.equal(await book.open(request).read('S2'), undefined);
     assert.equal(await view.read('S1'), undefined);
   }

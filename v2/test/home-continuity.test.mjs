@@ -42,7 +42,7 @@ test('successful steering survives real model changes, a cancelled execution, tw
   };
   const restart = async () => { await f.quit(); await f.start(); assert.equal(f.store.home, home); };
   f.service.hold = 'inference';
-  f.send('我需要选择一款产品。' + '甲'.repeat(2900));
+  f.send('我需要选择一款产品。' + '甲'.repeat(2450));
   await until(() => f.service.release);
   f.send('偏好蓝色，预算待定');
   f.service.hold = undefined;

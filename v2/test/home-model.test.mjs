@@ -150,3 +150,28 @@ test('only a handoff can precede input binding and the host owns the summary ins
   assert.equal(service.calls[0].maxOutput, lease.spec.maxTokens);
   assert.deepEqual(usage.map(([kind, tokens]) => [kind, tokens.totalTokens]), [['handoff', 128]]);
 });
+
+test('Home IPC retains provider tool signatures but rejects images and unknown fields', () => {
+  const requestId = randomUUID();
+  const { cost, ...zero } = { cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0 };
+  const content = [{ type: 'thinking', thinking: '', thinkingSignature: 'opaque', redacted: true },
+    { type: 'text', text: '查阅', textSignature: 'phase' }, { type: 'toolCall', name: 'view_screen', id: 'c',
+      arguments: { ids: ['S1'] }, thoughtSignature: 'sig', namespace: 'n', argumentsError: 'invalid' }];
+  const event = { type: 'reply', requestId, result: { ok: true, stopReason: 'toolUse', content, usage: { cost, ...zero } } };
+  assert.deepEqual(toHome.parse(event), event);
+  content.push({ type: 'image', data: 'secret' });
+  assert.equal(toHome.safeParse(event).success, false);
+  content.pop();
+  content[0].extra = true;
+  assert.equal(toHome.safeParse(event).success, false);
+});
+
+test('a vision-enabled lease never opens screen access for compaction', async t => {
+  const { models, request } = await fixture(t);
+  const scenes = t.mock.fn();
+  const lease = bindHomeModel(models, request.runId, { scenes, sent() {}, usage() {}, changed() {} });
+  assert.equal(lease.spec.vision, true);
+  assert.equal((await lease.call({ ...request, kind: 'handoff' }, new AbortController().signal)).ok, true);
+  assert.equal(scenes.mock.callCount(), 0);
+});

@@ -5,7 +5,7 @@ const rates = z.object({ input: z.number(), output: z.number(), cacheRead: z.num
 export const homeModel = selection.extend({
   api: z.string().min(1), contextWindow: z.int().positive(), maxTokens: z.int().positive(),
   cost: rates.extend({ imageOutput: z.number().optional(), tiers: z.array(rates.extend({ inputTokensAbove: z.number() })).optional() }),
-  adaptive: z.boolean().optional(), clientOnlyLimit: z.literal(true).optional(),
+  vision: z.literal(true).optional(), adaptive: z.boolean().optional(), clientOnlyLimit: z.literal(true).optional(),
 }).strict();
 export const tokens = z.object({
   input: z.int().nonnegative(), output: z.int().nonnegative(), cacheRead: z.int().nonnegative(), cacheWrite: z.int().nonnegative(),
@@ -20,16 +20,54 @@ export const inputRef = z.object({ id: z.uuid(), entry: entryId }).strict();
 export const publication = z.object({
   runId: z.uuid(), inputs: z.array(inputRef).min(1), entry: entryId, text: z.string().trim().min(1),
 }).strict();
-export const transcript = z.array(z.object({
-  role: z.enum(['user', 'assistant']), text: z.string(), entry: entryId.optional(),
-}).strict()).min(1);
+const textBlock = z.object({ type: z.literal('text'), text: z.string(), textSignature: z.string().optional() }).strict();
+const assistantBlock = z.discriminatedUnion('type', [
+  textBlock,
+  z.object({ type: z.literal('thinking'), thinking: z.string(), thinkingSignature: z.string().optional(),
+    redacted: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal('toolCall'), id: z.string().min(1), name: z.string(), arguments: z.record(z.string(), z.json()),
+    thoughtSignature: z.string().optional(), namespace: z.string().optional(), argumentsError: z.string().optional() }).strict(),
+]);
+export const assistantContent = z.array(assistantBlock).min(1);
+export type AssistantContent = z.infer<typeof assistantContent>;
+export const screenToolName = 'view_screen';
+export const maxScreenIds = 32;
+export const maxScreenIdLength = 128;
+export const screenArgs = z.object({ ids: z.array(z.string().max(maxScreenIdLength)).max(maxScreenIds) }).strict();
+const rawArgs = z.object({ ids: z.array(z.unknown()).max(maxScreenIds) }).strict();
+export function prepareScreenArgs(raw: unknown): z.infer<typeof screenArgs> {
+  const ids = rawArgs.safeParse(raw).data?.ids ?? [];
+  return { ids: ids.map(id => typeof id === 'string' && id.length <= maxScreenIdLength ? id : '') };
+}
+
+const toolRequest = z.object({
+  type: z.literal('tool'), callId: z.uuid(), runId: z.uuid(), turnId: z.uuid(), toolCallId: z.string().min(1),
+  name: z.literal(screenToolName), args: screenArgs,
+}).strict();
+export const toolResult = z.object({ content: z.array(textBlock).min(1), isError: z.boolean() }).strict();
+export const toolReply = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), result: toolResult }).strict(),
+  z.object({ ok: z.literal(false), error: z.enum(['stale', 'cancelled']) }).strict(),
+]);
+export type ToolReply = z.infer<typeof toolReply>;
+export type ToolRequest = z.infer<typeof toolRequest>;
+export type ToolResult = z.infer<typeof toolResult>;
+export type CallTool = (request: ToolRequest, signal: AbortSignal) => Promise<ToolResult>;
+export const transcript = z.array(z.union([
+  z.object({ role: z.enum(['user', 'assistant']), text: z.string(), entry: entryId.optional() }).strict(),
+  z.object({ role: z.literal('assistant'), content: assistantContent,
+    api: z.string().optional(), model: z.string().optional(), entry: entryId.optional() }).strict(),
+  toolResult.extend({ role: z.literal('toolResult'), toolName: z.literal(screenToolName),
+    toolCallId: z.string().min(1), entry: entryId.optional() }).strict(),
+])).min(1);
 export const modelRequest = z.object({
   runId: z.uuid(), requestId: z.uuid(), kind: z.enum(['answer', 'handoff']),
   messages: transcript, inputs: z.array(inputRef),
 }).strict().refine(request => request.kind === 'handoff' || request.inputs.length > 0);
 export const generationError = z.enum([...failure.options, 'context']);
-export const modelReply = z.discriminatedUnion('ok', [
-  z.object({ ok: z.literal(true), text: z.string(), usage: tokens }).strict(),
+export const modelReply = z.union([
+  z.object({ ok: z.literal(true), stopReason: z.literal('stop'), text: z.string(), usage: tokens }).strict(),
+  z.object({ ok: z.literal(true), stopReason: z.literal('toolUse'), content: assistantContent, usage: tokens }).strict(),
   z.object({ ok: z.literal(false), error: generationError }).strict(),
 ]);
 
@@ -66,10 +104,12 @@ export const toHome = z.discriminatedUnion('type', [
   z.object({ type: z.literal('start'), runId: z.uuid(), spec: homeModel, input: userInput }).strict(),
   z.object({ type: z.literal('add'), runId: z.uuid(), input: userInput }).strict(),
   z.object({ type: z.literal('reply'), requestId: z.uuid(), result: modelReply }).strict(),
+  z.object({ type: z.literal('tool_result'), callId: z.uuid(), reply: toolReply }).strict(),
   z.object({ type: z.literal('close') }).strict(),
 ]);
 export const fromHome = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready'), ticket: z.uuid(), state: prepared.nullable() }).strict(),
+  toolRequest,
   z.object({ type: z.literal('ask'), request: modelRequest }).strict(),
   z.object({ type: z.literal('cancel'), requestId: z.uuid() }).strict(),
   z.object({ type: z.literal('answer'), answer: publication }).strict(),
@@ -82,7 +122,7 @@ export type ToHome = z.infer<typeof toHome>;
 export type FromHome = z.infer<typeof fromHome>;
 export type HomeEvent = Extract<FromHome, { type: 'answer' | 'failure' }>;
 export type HomeAction = Extract<ToHome, { type: 'start' | 'add' }>;
-export type HomeEvents = { call: CallModel; event(value: HomeEvent): void; lost(): void };
+export type HomeEvents = { call: CallModel; tool: CallTool; event(value: HomeEvent): void; lost(): void };
 export type HomePort = {
   prepare(state: Prepare): Promise<Prepared>;
   send(action: HomeAction): void;

@@ -33,6 +33,7 @@ try {
     let lost = false;
     const child = homeProcess(folder, {
       call: async (req, signal) => { requests.push(req); return lease.call(req, signal); },
+      async tool() { throw new Error('stale'); },
       event: e => events.push(e), lost: () => { lost = true; },
     });
     const wait = async test => {

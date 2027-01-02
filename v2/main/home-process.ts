@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import {
-  fromHome, type HomeAction, type HomeEvents, type Prepare, type Prepared, type ToHome,
+  fromHome, type ToolReply, type HomeAction, type HomeEvents, type Prepare, type Prepared, type ToHome,
 } from '../core/home-protocol.ts';
 
 export function homeProcess(profile: string, events: HomeEvents) {
@@ -26,9 +26,24 @@ export function homeProcess(profile: string, events: HomeEvents) {
     child.postMessage(message);
   }
 
+  function abortAll() {
+    for (const controller of inflight.values()) controller.abort();
+    inflight.clear();
+  }
+
+  async function respond(id: string, handle: (signal: AbortSignal) => Promise<ToHome>) {
+    if (inflight.has(id)) return;
+    const controller = new AbortController();
+    inflight.set(id, controller);
+    try {
+      const message = await handle(controller.signal);
+      if (!dead && !closing && !controller.signal.aborted) post(message);
+    } finally { inflight.delete(id); }
+  }
+
   child.once('exit', () => {
     dead = true;
-    for (const controller of inflight.values()) controller.abort();
+    abortAll();
     preparing?.reject(new Error('interrupted'));
     exited.resolve();
     if (!closing) events.lost();
@@ -46,20 +61,22 @@ export function homeProcess(profile: string, events: HomeEvents) {
         }
         break;
       case 'cancel': inflight.get(event.requestId)?.abort(); break;
-      case 'ask': {
-        const { request } = event;
-        const { requestId } = request;
-        if (inflight.has(requestId)) break;
-        const controller = new AbortController();
-        inflight.set(requestId, controller);
-        void events.call(request, controller.signal)
-          .catch(() => ({ ok: false, error: 'model' } as const))
-          .then(result => {
-            inflight.delete(requestId);
-            if (!dead && !closing && !controller.signal.aborted) post({ type: 'reply', requestId, result });
-          });
+      case 'tool':
+        void respond(event.callId, async signal => {
+          let reply: ToolReply;
+          try { reply = { ok: true, result: await events.tool(event, signal) }; }
+          catch (error) {
+            reply = { ok: false, error: error instanceof Error && error.message === 'cancelled' ? 'cancelled' : 'stale' };
+          }
+          return { type: 'tool_result', callId: event.callId, reply };
+        });
         break;
-      }
+      case 'ask':
+        void respond(event.request.requestId, async signal => {
+          const result = await events.call(event.request, signal).catch(() => ({ ok: false, error: 'model' } as const));
+          return { type: 'reply', requestId: event.request.requestId, result };
+        });
+        break;
       default: events.event(event);
     }
   });
@@ -84,7 +101,7 @@ export function homeProcess(profile: string, events: HomeEvents) {
     async close() {
       if (dead || closing) return exited.promise;
       closing = true;
-      for (const controller of inflight.values()) controller.abort();
+      abortAll();
       post({ type: 'close' });
       const force = setTimeout(() => child.kill(), 2500);
       try { await exited.promise; }

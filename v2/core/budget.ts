@@ -11,7 +11,7 @@ export function limits({ contextWindow, maxTokens }: Window) {
 export function tokensForBytes(bytes: number) { return Math.ceil(bytes / 3); }
 function textTokens(text: string) { return tokensForBytes(Buffer.byteLength(text, 'utf8')); }
 function messageTokens(messages: Transcript) {
-  return messages.reduce((total, message) => total + 6 + textTokens(message.text), 0);
+  return messages.reduce((total, message) => total + 6 + textTokens('text' in message ? message.text : JSON.stringify(message)), 0);
 }
 type Purpose = ModelRequest['kind'];
 type OutputBudget = Pick<HomeModel, 'clientOnlyLimit' | 'maxTokens'>;

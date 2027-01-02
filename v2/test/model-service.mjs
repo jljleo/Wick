@@ -82,33 +82,39 @@ export function controlledService() {
         { type: 'response.completed', response: { id: 'resp', status: 'completed', output: [item], usage: service.usage } },
       ];
       if (service.readWindows) {
-        const call = { type: 'function_call', id: 'fc_window', call_id: 'call_window', name: 'view_screen',
-          arguments: JSON.stringify(service.readWindows), status: 'completed' };
-        service.readWindows = undefined;
-        if (url.host === 'opencode.ai') {
-          const tool = { index: 0, id: call.call_id, type: 'function', function: { name: call.name, arguments: call.arguments } };
-          const choice = { index: 0, delta: { role: 'assistant', tool_calls: [tool] }, finish_reason: 'tool_calls' };
-          return new Response('data: ' + JSON.stringify({ choices: [choice] }) + '\n\ndata: [DONE]\n\n',
-            { headers: { 'Content-Type': 'text/event-stream' } });
+        const next = Array.isArray(service.readWindows) ? service.readWindows.shift() : service.readWindows;
+        if (!Array.isArray(service.readWindows) || !service.readWindows.length) service.readWindows = undefined;
+        if (next) {
+          const step = service.fixedToolStep ?? calls.length;
+          const call = { type: 'function_call', id: 'fc_window_' + step, call_id: 'call_window_' + step, name: 'view_screen',
+            arguments: JSON.stringify(next), status: 'completed' };
+          if (url.host === 'opencode.ai') {
+            const tool = { index: 0, id: call.call_id, type: 'function', function: { name: call.name, arguments: call.arguments } };
+            const choice = { index: 0, delta: { role: 'assistant', tool_calls: [tool] }, finish_reason: 'tool_calls' };
+            return new Response('data: ' + JSON.stringify({ choices: [choice] }) + '\n\ndata: [DONE]\n\n',
+              { headers: { 'Content-Type': 'text/event-stream' } });
+          }
+          if (url.host === 'api.anthropic.com') {
+            const blocks = [
+              { type: 'message_start', message: { type: 'message', role: 'assistant', model: call.model,
+                id: 'msg', content: [], usage: { input_tokens: 20, output_tokens: 1 } } },
+              { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: call.call_id, name: call.name, input: {} } },
+              { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: call.arguments } },
+              { type: 'content_block_stop', index: 0 },
+              { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 4 } },
+              { type: 'message_stop' },
+            ];
+            return new Response(blocks.map(b => 'event: ' + b.type + '\ndata: ' + JSON.stringify(b) + '\n\n').join(''),
+              { headers: { 'Content-Type': 'text/event-stream' } });
+          }
+          const output = next.parallel?.map((args, i) => ({ ...call, id: call.id + '_' + i,
+            call_id: call.call_id + '_' + i, arguments: JSON.stringify(args) })) ?? [call];
+          events.splice(1, 4, ...output.flatMap((item, output_index) => [
+            { type: 'response.output_item.added', output_index, item: { ...item, arguments: '' } },
+            { type: 'response.function_call_arguments.delta', output_index, delta: item.arguments },
+            { type: 'response.output_item.done', output_index, item },
+          ]), { type: 'response.completed', response: { id: 'resp', status: 'completed', output, usage: service.usage } });
         }
-        if (url.host === 'api.anthropic.com') {
-          const blocks = [
-            { type: 'message_start', message: { type: 'message', role: 'assistant', model: call.model,
-              id: 'msg', content: [], usage: { input_tokens: 20, output_tokens: 1 } } },
-            { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: call.call_id, name: call.name, input: {} } },
-            { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: call.arguments } },
-            { type: 'content_block_stop', index: 0 },
-            { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 4 } },
-            { type: 'message_stop' },
-          ];
-          return new Response(blocks.map(b => 'event: ' + b.type + '\ndata: ' + JSON.stringify(b) + '\n\n').join(''),
-            { headers: { 'Content-Type': 'text/event-stream' } });
-        }
-        events.splice(1, 4,
-          { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
-          { type: 'response.function_call_arguments.delta', output_index: 0, delta: call.arguments },
-          { type: 'response.output_item.done', output_index: 0, item: call },
-          { type: 'response.completed', response: { id: 'resp', status: 'completed', output: [call], usage: service.usage } });
       }
       if (fault === 'done-without-delta') events.splice(2, 1);
       if (fault === 'in_progress' || fault === 'queued') events.at(-1).response.status = fault;

@@ -1,55 +1,97 @@
 import { randomUUID } from 'node:crypto';
 import type { Api, Context, Message, Model, Usage } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { type HomeModel, type ModelRequest, type Tokens } from '../core/home-protocol.ts';
+import { assistantContent, type HomeModel, type ModelRequest, type Tokens } from '../core/home-protocol.ts';
 import { instructions, thinkingBudgets, tokensForBytes } from '../core/budget.ts';
 import { failedResponseUsage, finalText, unfinishedOutput } from './response.ts';
 import type { AuthMethod, Failure, Selection } from '../core/model.ts';
-import { maxRequestBytes, windowContext, type SceneAccess } from './voice-windows.ts';
+import { maxRequestBytes, type WindowRun, type SceneAccess } from './voice-windows.ts';
 import { modelHttpError } from './http-error.ts';
 
 export function newOpenCodeSession(providerId: string) {
   if (providerId === 'opencode-go' || providerId === 'opencode') return randomUUID();
 }
 
-export function describeModel(choice: Selection, model: Model<Api>, method: AuthMethod): HomeModel {
+export function describeModel(choice: Selection, model: Model<Api>, method: AuthMethod, vision?: true): HomeModel {
   const { api, contextWindow, cost, compat } = model;
   const adaptive = !!(compat && 'forceAdaptiveThinking' in compat && compat.forceAdaptiveThinking);
   const maxTokens = Math.min(4096, model.maxTokens, Math.max(1, Math.floor(contextWindow / 4)));
   const clientOnlyLimit = model.provider === 'openai' && method === 'oauth' ? true : undefined;
-  return { ...choice, api, contextWindow, maxTokens, cost, adaptive, clientOnlyLimit };
+  return { ...choice, api, contextWindow, maxTokens, cost, adaptive, clientOnlyLimit, vision };
 }
 
-function history(request: ModelRequest, model: Model<Api>): Message[] {
-  return request.messages.map(({ role, text }) => role === 'user' ? { role, content: text, timestamp: 0 } : {
-    role, content: [{ type: 'text', text }], api: model.api, provider: model.provider, model: model.id, timestamp: 0,
-    stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+function history(request: ModelRequest, model: Model<Api>, spec: HomeModel): Message[] {
+  return request.messages.map(message => {
+    if (message.role === 'user') return { role: 'user', content: message.text, timestamp: 0 };
+    if (message.role === 'toolResult') {
+      const { toolCallId, toolName, content, isError } = message;
+      return { role: 'toolResult', toolCallId, toolName, content, isError, timestamp: 0 };
+    }
+    const api = 'content' in message ? message.api : undefined;
+    const source = 'content' in message ? message.model : undefined;
+    const same = api === model.api && source === spec.providerId + '/' + spec.modelId;
+    const origin = same ? { api: model.api, provider: model.provider, model: model.id }
+      : { api: api ?? 'other', provider: 'other', model: source ?? 'other' };
+    return {
+      role: 'assistant', content: 'text' in message ? [{ type: 'text', text: message.text }] : message.content,
+      ...origin, timestamp: 0,
+      stopReason: 'content' in message && message.content.some(c => c.type === 'toolCall') ? 'toolUse' : 'stop',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
   });
 }
 
-export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod, sessionId: string | undefined,
-  request: ModelRequest, parent: AbortSignal, beforeSend: (followUp: boolean) => void,
-  record: (usage: Tokens, followUp: boolean) => void, scenes?: SceneAccess) {
-  const base = { systemPrompt: instructions(request.kind, spec), messages: history(request, model) };
-  const windows = scenes && request.kind === 'answer' && model.input.includes('image')
-    ? await windowContext(scenes, request, spec, base) : undefined;
-  const run = (context: Context, ids: string[], followUp: boolean) =>
-    generate(runtime, model, spec, method, sessionId, context, request.kind === 'handoff', parent, () => {
-      windows?.check(ids);
-      beforeSend(followUp);
-    }, usage => record(usage, followUp));
-  let result = await run(windows?.initial ?? base, windows?.previous ?? [], false);
-  let viewed;
-  if (windows && result.stopReason === 'toolUse') {
-    const { context, exchange, attached } = await windows.followUp(result);
-    result = await run(context, attached, true);
-    if (exchange.ids.length) viewed = exchange;
+function withoutTools(messages: Message[]): Message[] {
+  const plain: Message[] = [];
+  for (const message of messages) {
+    if (message.role === 'assistant' && message.content.some(block => block.type === 'toolCall')) {
+      const content = message.content.flatMap(block =>
+        block.type === 'text' && block.text.trim() ? [{ type: 'text' as const, text: block.text }] : []);
+      if (content.length) plain.push({ ...message, content, stopReason: 'stop' });
+    } else if (message.role === 'toolResult' || message.role === 'user') {
+      const previous = plain.at(-1);
+      const blocks = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content;
+      if (previous?.role === 'user' && Array.isArray(previous.content)) previous.content.push(...blocks);
+      else plain.push({ role: 'user', content: [...blocks], timestamp: message.timestamp });
+    } else plain.push(message);
   }
+  return plain;
+}
+
+type InferenceOptions = {
+  sessionId?: string;
+  signal: AbortSignal;
+  beforeSend(continuation: boolean): void;
+  record(usage: Tokens): void;
+  windows?: WindowRun;
+  access?: SceneAccess;
+};
+
+export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod,
+  request: ModelRequest, { sessionId, signal, beforeSend, record, windows, access }: InferenceOptions) {
+  const base = { systemPrompt: instructions(request.kind, spec), messages: history(request, model, spec) };
+  const view = request.kind === 'answer' ? await windows?.project(access, request, base) : undefined;
+  const context: Context = view?.context ?? base;
+  if (!context.tools?.length && context.messages.some(m => m.role === 'toolResult' ||
+      (m.role === 'assistant' && m.content.some(c => c.type === 'toolCall')))) {
+    context.messages = withoutTools(context.messages);
+  }
+  const result = await generate(runtime, model, spec, method, sessionId, context, request.kind === 'handoff',
+    signal, () => {
+      view?.check();
+      beforeSend(view?.continuation ?? false);
+    }, record);
+  const { stopReason, usage } = result;
+  if (stopReason === 'toolUse' && view) {
+    const content = assistantContent.parse(result.content);
+    view.begin(content);
+    return { ok: true, stopReason, content, usage } as const;
+  }
+  if (stopReason !== 'stop') throw new Error('model');
   const text = finalText(result);
-  if (!text || result.stopReason !== 'stop') throw new Error('model');
-  if (viewed) scenes?.stage(viewed);
-  return { ok: true, text, usage: result.usage } as const;
+  if (!text) throw new Error('model');
+  return { ok: true, stopReason, text, usage } as const;
 }
 
 async function generate(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod,
@@ -65,6 +107,7 @@ async function generate(runtime: ModelRuntime, model: Model<Api>, spec: HomeMode
   const selected = { ...model, baseUrl, compat: fallbacks ? { ...compat, allowedFallbackModels: [] } : compat };
   const origin = new URL(baseUrl).origin;
   let sent = false;
+  let dispatchError: unknown;
   let status = 0;
   let failure: Failure | undefined;
   let invalid = false;
@@ -100,8 +143,13 @@ async function generate(runtime: ModelRuntime, model: Model<Api>, spec: HomeMode
       const url = new URL(input instanceof Request ? input.url : input);
       if (sent || url.protocol !== 'https:' || url.origin !== origin) throw new Error('model');
       signal.throwIfAborted();
-      if (typeof init?.body === 'string' && Buffer.byteLength(init.body) > maxRequestBytes) throw new Error('context');
-      beforeSend();
+      try {
+        if (typeof init?.body === 'string' && Buffer.byteLength(init.body) > maxRequestBytes) throw new Error('context');
+        beforeSend();
+      } catch (error) {
+        dispatchError = error;
+        throw error;
+      }
       signal.throwIfAborted();
       sent = true;
       const response = await fetch(input, { ...init, redirect: 'error', signal });
@@ -136,6 +184,7 @@ async function generate(runtime: ModelRuntime, model: Model<Api>, spec: HomeMode
     const result = await stream.result();
     remember(result.usage);
     signal.throwIfAborted();
+    if (dispatchError) throw dispatchError;
     if (status >= 400) throw new Error(failure ?? 'HTTP ' + status);
     if (!sent || !status) throw new Error(result.errorMessage ?? 'offline');
     if (invalid || fallbacks?.some(f => f.model === result.responseModel)) throw new Error('model');

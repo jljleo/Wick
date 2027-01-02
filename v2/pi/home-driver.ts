@@ -1,12 +1,12 @@
 import { lstatSync } from 'node:fs';
 import type { SessionManager } from '@earendil-works/pi-coding-agent';
 import { generationError } from '../core/home-protocol.ts';
-import type { CallModel, HomeAction, HomeEvent, Prepare, Prepared } from '../core/home-protocol.ts';
+import type { CallTool, CallModel, HomeAction, HomeEvent, Prepare, Prepared } from '../core/home-protocol.ts';
 import { startSession, type HomeSession, type UserInput } from './home-session.ts';
 import { openTranscript, recoverInputs } from './transcript.ts';
 
 function execution(manager: SessionManager, start: Extract<HomeAction, { type: 'start' }>,
-  call: CallModel, report: (value: HomeEvent) => void) {
+  call: CallModel, report: (value: HomeEvent) => void, tool?: CallTool) {
   const { runId, spec } = start;
   const queue: UserInput[] = [];
   let session: HomeSession | undefined;
@@ -26,7 +26,7 @@ function execution(manager: SessionManager, start: Extract<HomeAction, { type: '
   }
 
   async function pump() {
-    session ??= await startSession(manager, runId, spec, call);
+    session ??= await startSession(manager, runId, spec, call, tool);
     if (closed) return;
     const s = session;
     let marked = false;
@@ -90,7 +90,7 @@ function execution(manager: SessionManager, start: Extract<HomeAction, { type: '
   };
 }
 
-export function homeDriver(root: string, call: CallModel, report: (event: HomeEvent) => void) {
+export function homeDriver(root: string, call: CallModel, report: (event: HomeEvent) => void, tool?: CallTool) {
   let manager: SessionManager | undefined;
   let active: ReturnType<typeof execution> | undefined;
   let stamp: string | undefined;
@@ -133,7 +133,7 @@ export function homeDriver(root: string, call: CallModel, report: (event: HomeEv
         active = execution(manager, action, call, event => {
           if (event.type === 'answer') stamp = fileStamp();
           report(event);
-        });
+        }, tool);
       } else if (active?.runId === action.runId) {
         active.add(action.input);
       }

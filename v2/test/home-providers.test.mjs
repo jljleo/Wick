@@ -50,7 +50,9 @@ test('Home adapters send one scoped request with the reserved output budget for 
           const spec = homeModel.parse(describeModel({ providerId: id, modelId: model.id, thinkingLevel }, model, 'api_key'));
           const request = { runId: randomUUID(), requestId: randomUUID(), kind: 'answer', messages,
             inputs: [{ id: randomUUID(), entry: 'fixture' }] };
-          const code = await infer(runtime, model, spec, 'api_key', sessionId, request, AbortSignal.timeout(3000), () => {}, () => {})
+          const code = await infer(runtime, model, spec, 'api_key', request, {
+            sessionId, signal: AbortSignal.timeout(3000), beforeSend() {}, record() {},
+          })
             .then(() => 'unexpected', e => e.message === 'HTTP 429' ? 'limited' : 'other');
           const wire = calls[0];
           if (code !== 'limited' || calls.length !== 1 || !wire?.scoped || !wire.unique || !wire.messages ||

@@ -5,10 +5,11 @@ import {
   type Api, type AssistantMessage, type Model, type StreamFunction,
 } from '@earendil-works/pi-ai';
 import {
-  createAgentSession, createExtensionRuntime, ModelRuntime, SettingsManager,
+  createAgentSession, createExtensionRuntime, defineTool, ModelRuntime, SettingsManager,
   type ResourceLoader, type SessionManager,
 } from '@earendil-works/pi-coding-agent';
-import { generationError, type CallModel, type HomeModel } from '../core/home-protocol.ts';
+import { screenTool } from './screen-tool.ts';
+import { generationError, prepareScreenArgs, type CallTool, type CallModel, type HomeModel } from '../core/home-protocol.ts';
 import type { Failure } from '../core/model.ts';
 import { estimate, limits } from '../core/budget.ts';
 import { diskAnswer, inputBindings, runEntries } from './transcript.ts';
@@ -34,7 +35,7 @@ function staticResourceLoader(systemPrompt: string): ResourceLoader {
   };
 }
 
-export async function startSession(manager: SessionManager, runId: string, spec: HomeModel, call: CallModel) {
+export async function startSession(manager: SessionManager, runId: string, spec: HomeModel, call: CallModel, tool?: CallTool) {
   const cwd = manager.getCwd();
   const agentDir = join(cwd, 'agent');
   const lifetime = new AbortController();
@@ -47,9 +48,14 @@ export async function startSession(manager: SessionManager, runId: string, spec:
     contextWindow: spec.contextWindow, maxTokens: spec.maxTokens, cost: spec.cost,
     compat: spec.adaptive ? { forceAdaptiveThinking: true } : undefined,
   };
+  const canViewScreen = Boolean(spec.vision && tool);
+  let turnId: string | undefined;
   const forward: StreamFunction = (_model, context, options) => {
     const kind = agent.isCompacting ? 'handoff' : 'answer';
-    if (kind === 'answer') agent.setAutoCompactionEnabled(false);
+    if (kind === 'answer') {
+      turnId = undefined;
+      agent.setAutoCompactionEnabled(false);
+    }
     const stream = createAssistantMessageEventStream();
     const stop = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
     const message: AssistantMessage = {
@@ -65,7 +71,8 @@ export async function startSession(manager: SessionManager, runId: string, spec:
       if (kind === 'answer' && !inputs.length) throw new Error('storage');
       const messages = kind === 'answer' ? answerMessages(manager, context.messages) : visibleMessages(context.messages);
       if (estimate(messages, kind, spec) > limits(spec).capacity) throw new Error('context');
-      const result = await call({ runId, requestId: randomUUID(), kind, messages, inputs }, stop);
+      const requestId = randomUUID();
+      const result = await call({ runId, requestId, kind, messages, inputs }, stop);
       stop.throwIfAborted();
       if (!result.ok) {
         if (kind === 'handoff' && !inputs.length &&
@@ -74,12 +81,18 @@ export async function startSession(manager: SessionManager, runId: string, spec:
         }
         throw new Error(result.error);
       }
-      if (!result.text.trim()) throw new Error('model');
+      if (result.stopReason === 'toolUse') {
+        if (kind !== 'answer' || !canViewScreen) throw new Error('model');
+        turnId = requestId;
+        message.content = result.content;
+      } else {
+        if (!result.text.trim()) throw new Error('model');
+        message.content = [{ type: 'text', text: result.text }];
+      }
       stream.push({ type: 'start', partial: { ...message, stopReason: 'pending' } });
-      message.content = [{ type: 'text', text: result.text }];
       message.usage = result.usage;
-      message.stopReason = 'stop';
-      stream.push({ type: 'done', reason: 'stop', message });
+      message.stopReason = result.stopReason;
+      stream.push({ type: 'done', reason: result.stopReason, message });
     }
     void send().catch(error => {
       const code = generationError.safeParse(error instanceof Error ? error.message : '');
@@ -110,7 +123,17 @@ export async function startSession(manager: SessionManager, runId: string, spec:
     const resourceLoader = staticResourceLoader('Wick');
     const { session } = await createAgentSession({
       cwd, agentDir, model, modelRuntime: runtime, settingsManager, resourceLoader, sessionManager: manager,
-      thinkingLevel: spec.thinkingLevel ?? 'off', noTools: 'all', tools: [],
+      thinkingLevel: spec.thinkingLevel ?? 'off', noTools: 'all', tools: canViewScreen ? [screenTool.name] : [],
+      customTools: canViewScreen ? [defineTool({
+        ...screenTool, label: '查看历史截图', executionMode: 'sequential',
+        prepareArguments: prepareScreenArgs,
+        async execute(toolCallId, params, abort) {
+          if (!turnId || !tool) throw new Error('stale');
+          const result = await tool({ type: 'tool', callId: randomUUID(), turnId, runId, toolCallId,
+            name: screenTool.name, args: params }, abort ? AbortSignal.any([signal, abort]) : signal);
+          return { ...result, details: {} };
+        },
+      })] : [],
     });
     const current = manager.buildSessionContext();
     if (current.model?.provider !== model.provider || current.model.modelId !== model.id) {

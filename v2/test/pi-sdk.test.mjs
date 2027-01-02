@@ -43,11 +43,11 @@ async function fixture(t, missing) {
              compact() {} setAutoCompactionEnabled() {} prompt() {} steer() {} clearQueue() {} waitForIdle() {} abort() {} dispose() {}
              getSteeringMessages() {}
            }
-           export function convertToLlm() {} export function estimateTokens() {}
+           export function convertToLlm() {} export function estimateTokens() {} export function defineTool() {}
            export class SessionManager {
              static open() {} static create() {} appendCustomEntry() {} appendCompaction() {} getLeafId() {}
              appendModelChange() {} appendThinkingLevelChange() {}
-             buildSessionContext() {} getLeafEntry() {} getEntry() {} appendMessage() {}
+             buildSessionContext() {} buildSessionProjection() {} getLeafEntry() {} getEntry() {} appendMessage() {}
              appendContextEdit() {} appendCustomMessageEntry() {}
            }
            export class SettingsManager { static inMemory() {} applyOverrides() {} }
@@ -127,9 +127,9 @@ test('V2 SDK: a moved OAuth page or missing public export stops the build', asyn
 
 test('V2 SDK: Home requires persistence, steering, cancellation and summaries', async t => {
   for (const name of ['createAgentSession', 'createExtensionRuntime', 'registerNativeProvider', 'createAssistantMessageEventStream',
-    'compact', 'setAutoCompactionEnabled', 'convertToLlm', 'estimateTokens', 'applyOverrides',
+    'compact', 'setAutoCompactionEnabled', 'convertToLlm', 'estimateTokens', 'defineTool', 'applyOverrides',
     'steer', 'waitForIdle', 'abort', 'clearQueue', 'appendCustomEntry', 'appendContextEdit', 'appendCustomMessageEntry', 'appendMessage',
-    'appendCompaction', 'buildSessionContext', 'inMemory',
+    'appendCompaction', 'buildSessionContext', 'buildSessionProjection', 'inMemory',
     'calculateCost', 'appendModelChange', 'appendThinkingLevelChange']) {
     await assert.rejects(checkPi(await fixture(t, name)), /运行接口/, name);
   }

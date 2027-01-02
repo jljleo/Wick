@@ -15,7 +15,7 @@ export const usage = {
   input: 60_000, output: 6, cacheRead: 1, cacheWrite: 0, totalTokens: 60007,
   cost: { input: 3, output: 0.00003, cacheRead: 0.000001, cacheWrite: 0, total: 3.000031 },
 };
-export const reply = (text = '完成') => ({ ok: true, text, usage });
+export const reply = (text = '完成') => ({ ok: true, stopReason: 'stop', text, usage });
 export const input = text => ({ id: randomUUID(), text });
 export async function newProfile(t) {
   const root = await mkdtemp(join(tmpdir(), 'wick-v2-home-'));

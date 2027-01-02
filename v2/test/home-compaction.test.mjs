@@ -35,7 +35,7 @@ async function fixture(t) {
       current = await startSession(manager, runId, spec, async (request, signal) => {
         calls.push(request);
         return f.respond?.(request, signal) ?? response(request.kind === 'handoff' ? 'H1 蓝色' : '已记住');
-      });
+      }, async () => ({ content: [{ type: 'text', text: '屏幕截图 S1' }], isError: false }));
       return { session: current, runId };
     },
     async ask(text, spec = big) {
@@ -302,4 +302,23 @@ test('an unpublished steering candidate cannot reach a summary before stop or af
   await f.ask('继续挑选' + '黄'.repeat(1550), small);
   assert.ok(f.summaries().length > 0);
   assert.doesNotMatch(JSON.stringify(f.calls.slice(2)), /旧候选不得进摘要|未发布的末答/);
+});
+
+test('native compaction accepts text-only tool history and carries it into handoff', async t => {
+  const f = await fixture(t);
+  let first = true;
+  f.respond = () => {
+    if (!first) return response('已记住');
+    first = false;
+    return { ok: true, stopReason: 'toolUse', content: [
+      { type: 'toolCall', name: 'view_screen', id: 'lookup', arguments: { ids: ['S1'] } },
+    ], usage: response('').usage };
+  };
+  await f.ask(largeInput, { ...big, vision: true });
+  await f.ask(recentInput);
+  await f.ask(question, small);
+  const summary = f.calls.find(r => r.kind === 'handoff');
+  assert.match(summary.messages[0].text, /view_screen/);
+  assert.doesNotMatch(JSON.stringify(summary), /"type":"image"/);
+  assert.ok(f.summaries().length);
 });

@@ -6,6 +6,7 @@ import { openHomeStore } from '../main/home-store.ts';
 import { openModels } from '../main/models.ts';
 import { createModelHost } from '../main/model-host.ts';
 import { createHome } from '../main/home-host.ts';
+import { toHome, fromHome } from '../core/home-protocol.ts';
 import { homeDriver } from '../pi/home-driver.ts';
 import { observeRenewals } from '../pi/renewal.ts';
 
@@ -42,12 +43,21 @@ export async function homeFixture(t, selected = { providerId: 'openai', modelId:
         open: handlers => {
           events = handlers;
           driver = homeDriver(join(root, 'home'), async (request, signal) => {
-            const result = await handlers.call(request, signal);
+            const ask = fromHome.parse({ type: 'ask', request });
+            const result = await handlers.call(ask.request, signal);
+            trace.onReply?.(result);
+            toHome.parse({ type: 'reply', requestId: request.requestId, result });
             completedCalls.push({ kind: request.kind, ok: result.ok });
             return result;
           }, e => {
             if (trace.defer) trace.held = e;
             else handlers.event(e);
+          }, async (request, signal) => {
+            const tool = fromHome.parse({ type: 'tool', ...request });
+            await trace.onTool?.(tool);
+            const result = await handlers.tool(tool, signal);
+            const command = toHome.parse({ type: 'tool_result', callId: tool.callId, reply: { ok: true, result } });
+            return command.reply.result;
           });
           return driver;
         },

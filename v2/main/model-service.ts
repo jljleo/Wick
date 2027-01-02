@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import type { SceneAccess } from '../pi/voice-windows.ts';
+import { createWindowRun, type SceneAccess } from '../pi/voice-windows.ts';
 import { failure, type Failure } from '../core/model.ts';
 import { estimate, limits } from '../core/budget.ts';
-import { homeModel, type ModelRequest, type ModelReply, type Tokens } from '../core/home-protocol.ts';
+import { homeModel, type ModelRequest, type ModelReply, type ToolRequest, type Tokens } from '../core/home-protocol.ts';
 import { describeModel, infer } from '../pi/inference.ts';
 import type { openModels } from './models.ts';
 
@@ -38,7 +37,9 @@ export function bindHomeModel(models: Awaited<ReturnType<typeof openModels>>, ru
   const version = directory.version(id);
   if (!version || directory.normalize(selection).thinkingLevel !== selection.thinkingLevel) throw new Error('unavailable');
   const model = directory.model(selection);
-  const spec = homeModel.parse(describeModel(selection, model, method));
+  const vision = effects.scenes && model.input.includes('image') ? true : undefined;
+  const spec = homeModel.parse(describeModel(selection, model, method, vision));
+  const windows = spec.vision ? createWindowRun(spec) : undefined;
   const sessionId = models.homeSessionId(id, version);
   const lifetime = new AbortController();
   const requests = new Set<string>();
@@ -65,11 +66,15 @@ export function bindHomeModel(models: Awaited<ReturnType<typeof openModels>>, ru
       guard();
       const result = await directory.use(id, async runtime => {
         guard();
-        return infer(runtime, model, spec, method!, sessionId, request, signal, followUp => {
-          guard();
-          if (!followUp) effects.sent(request);
-        }, (usage, followUp) => effects.usage(followUp ? { ...request, requestId: randomUUID() } : request, usage),
-        effects.scenes?.(request));
+        return infer(runtime, model, spec, method!, request, {
+          sessionId, signal, windows,
+          access: windows && request.kind === 'answer' ? effects.scenes?.(request) : undefined,
+          beforeSend(continuation) {
+            guard();
+            if (!continuation) effects.sent(request);
+          },
+          record: usage => effects.usage(request, usage),
+        });
       });
       guard();
       return result;
@@ -86,6 +91,10 @@ export function bindHomeModel(models: Awaited<ReturnType<typeof openModels>>, ru
 
   return {
     spec, version, selection, call, valid,
+    async tool(request: ToolRequest, signal: AbortSignal) {
+      if (!valid() || !windows || request.runId !== runId) throw new Error('stale');
+      return windows.execute(request, AbortSignal.any([lifetime.signal, signal]));
+    },
     cancel() { lifetime.abort(); },
   };
 }
