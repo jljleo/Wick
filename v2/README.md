@@ -126,7 +126,7 @@ Pi 在新一轮发送前按需压缩。Wick 为输出预留 4,096、窗口四分
 
 ### 隔离回归
 
-在仓库根目录安装项目依赖和 V2 依赖，准备 Node 24 和 Bun（CI 使用 1.3.11）。`npm run test:v2` 先串行运行 Node 回归，再自动运行 `v2/test/*.tear.ts`，每个模型 300 轮。根目录 `npm run test:tear` 和 Linux CI 也包含这组模型。
+在仓库根目录安装项目依赖和 V2 依赖，准备 Node 24 和 Bun（CI 使用 1.3.11）。`npm run test:v2` 先串行运行 Node 回归，再自动运行 `v2/test/*.tear.ts`，每个模型 300 轮。[macOS CI](../.github/workflows/ci.yml) 运行同一命令，覆盖仅在 macOS 上执行的原生语音按键测试。根目录 `npm run test:tear` 和 Linux CI 也包含这组状态模型。
 
 开发中可用 `npm run test:tear:v2` 单跑状态回归。模型直接调用 V2 实现，模拟系统权限、窗口和外部服务，不访问真实账号。失败时保留输出中的复现命令和令牌。单独重跑一个模型可用 `node_modules/.bin/tear test v2/test/settings.tear.ts --runs 300 --seed 42`。扩大探索范围见 [手动 TEAR](../.agents/skills/tear/SKILL.md)。
 
@@ -138,6 +138,7 @@ Agent 从当前工作树根目录按改动选择命令。无窗口的 `npm run c
 | --- | --- |
 | 当前源码，包括本地改动 | `npm run smoke:v2`，主机构建预览后进入虚拟机 |
 | 已有独立开发包 | `npm run smoke:package:v2`，不重新打包 |
+| 当前源码的语音、Esc 和跨应用焦点 | `npm run build:v2` 后运行 `npm run verify:v2 -- voice-preview`，只使用这次构建的预览 |
 | 对话、失败提示、插话、语音与跨应用焦点 | `npm run verify:v2 -- home`，按需换为 `errors`、`interrupt`、`voice` |
 | 对话与原生压缩（当前源码） | `npm run build:v2` 后运行 `npm run verify:v2 -- probe-home-preview` |
 | 独立包 Pi、模型、恢复、Home、语音引擎 | `npm run verify:v2 -- pi`，按需换为 `models`、`recovery`、`probe-home`、`probe-voice` |

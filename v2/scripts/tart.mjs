@@ -42,7 +42,7 @@ async function acquire() {
   }
 }
 
-const isPreview = preset => preset === 'preview' || preset === 'pi-preview' || preset === 'probe-home-preview';
+const isPreview = preset => preset === 'preview' || preset.endsWith('-preview');
 
 async function stage(input, preset, nonce) {
   if (preset === 'local-model' || preset === 'local-home') {

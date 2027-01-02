@@ -97,6 +97,7 @@ function project(t) {
   `;
   write('v2/smoke.mjs', guest);
   write('v2/scripts/home-journey.mjs', guest);
+  write('v2/scripts/voice-journey.mjs', guest);
   execFileSync('git', ['init', '-q'], options);
   execFileSync('git', ['add', 'v2/main', 'v2/scripts'], options);
   write('v2/main/voice-combo.ts', '{}');
@@ -119,6 +120,18 @@ test('只读输入与独立输出，重试启动，保留 guest 的失败证据�
   assert.equal(existsSync(read('input').trim()), false);
   assert.match(read('calls'), /^run wick-test --no-graphics --no-audio --no-clipboard --no-usb-accessories --net-host --dir=WickInput:[^:]+:ro /m);
   assert.equal(read('events'), 'started\nstopped\n');
+});
+
+test('语音预览只传当前构建，语音打包回归仍使用独立包', t => {
+  const { run, read, cwd } = project(t);
+  for (const [name, packaged] of [['voice-preview', false], ['voice', true]]) {
+    const result = run(name, name);
+    assert.equal(result.status, packaged ? 7 : 0, result.stderr);
+    const { script, packaged: actual } = JSON.parse(read(name + '/stdout.json'));
+    assert.equal(script, 'v2/scripts/voice-journey.mjs');
+    assert.equal(actual, packaged);
+    assert.equal(existsSync(join(cwd, name, 'app.asar.sha256')), packaged);
+  }
 });
 
 test('preview 默认使用唯一证据目录和已构建的 dist', t => {

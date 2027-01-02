@@ -23,7 +23,7 @@ import { createVoiceInput } from './voice-input.ts';
 import { createVoiceEngine } from './voice-engine.ts';
 import { createOutput } from './audio.ts';
 import { createSpeech } from './speech.ts';
-import { globalEscape } from './playback-escape.ts';
+import { backgroundEscape, globalEscape } from './playback-escape.ts';
 
 app.setName('Wick V2');
 const smoke = process.argv.includes('--wick-v2-smoke');
@@ -178,14 +178,17 @@ async function openIsland(launchId: unknown) {
   powerMonitor.on('resume', resume);
   powerMonitor.on('lock-screen', lock);
   powerMonitor.on('unlock-screen', unlock);
-  const updateEscape = globalEscape(globalShortcut, target => {
-    if (BrowserWindow.getFocusedWindow() || closing || !ready) return;
-    if (target.kind === 'dictation') return input?.cancel(target.id);
-    if (target.kind === 'playback') return speech.stop(target.id);
-    if (!granted(true)) { syncInput(); return; }
-    try { home?.stop(target.id); }
-    catch { changed(); }
-  }, unavailable => {
+  const interrupt = backgroundEscape({
+    input, speech,
+    focused: () => !!BrowserWindow.getFocusedWindow(),
+    ready: () => !closing && ready,
+    stopExecution(id) {
+      if (!granted(true)) { syncInput(); return; }
+      try { home?.stop(id); }
+      catch { changed(); }
+    },
+  });
+  const updateEscape = globalEscape(globalShortcut, interrupt, unavailable => {
     if (ready && !closing && !win.isDestroyed()) win.webContents.send('island:escape-unavailable', unavailable);
   });
   function syncEscape() {

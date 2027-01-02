@@ -162,6 +162,58 @@ test('a checklist-only revocation with stale Electron state removes viewed origi
   assert.deepEqual(pictures(f.payloads.at(-1)), [two]);
 });
 
+for (const { source, replay, lookup, sent } of [
+  { source: 'initial replay', replay: true, sent: [] },
+  { source: 'tool result', lookup: true, sent: [[]] },
+  { source: 'replay after a missing screenshot lookup', replay: true, lookup: true, sent: [[one]] },
+]) {
+  test('revocation at Pi dispatch blocks the ' + source + ' and recovery permits only new captures', async t => {
+    const { f, windows, ask } = await fixture(t);
+    const first = await ask('第一张');
+    if (replay) {
+      f.service.readWindows = { ids: [first] };
+      await ask('先看第一张', 'resend');
+      assert.deepEqual(pictures(f.payloads.at(-1)), [one]);
+    }
+    if (lookup) f.service.readWindows = { ids: [replay ? 'S999' : first] };
+
+    let screen = 'granted';
+    const privacy = privacyHandlers({}, { getMediaAccessStatus: () => 'granted' }, async () => {}, {
+      cacheMs: 300, now: () => 0, preflightScreen: () => screen,
+      onDenied: () => f.app.clearScenes(),
+    });
+    windows.allowed = fresh => {
+      const allowed = privacy.granted('screen', { fresh });
+      if (!lookup) screen = 'denied';
+      return allowed;
+    };
+    if (lookup) f.service.hold = 'inference';
+    const before = f.payloads.length;
+    send(f, '第一张里写了什么', 'resend');
+    const runId = f.app.state().running;
+    if (lookup) {
+      await until(() => f.service.release);
+      screen = 'denied';
+      f.service.hold = undefined;
+      f.service.release();
+    }
+    await until(() => !f.app.state().running);
+    assert.deepEqual(f.payloads.slice(before).map(pictures), sent);
+    assert.deepEqual(f.failures.shift(), { runId, status: 'failed' });
+
+    screen = 'granted';
+    windows.allowed = fresh => privacy.granted('screen', { fresh });
+    const recovered = f.payloads.length;
+    f.service.readWindows = { ids: [first] };
+    const current = await ask('重新查看第一张');
+    assert.deepEqual(f.payloads.slice(recovered).map(pictures), [[], []]);
+    assert.match(JSON.stringify(f.payloads.at(-1).input), /不可用/);
+    f.service.readWindows = { ids: [current] };
+    await ask('查看新图', 'resend');
+    assert.deepEqual(f.payloads.slice(recovered).map(pictures), [[], [], [], [two]]);
+  });
+}
+
 test('unknown or malformed requests cannot widen scope or trigger another capture', async t => {
   const { f, windows, ask } = await fixture(t);
   const a = await ask('第一张', 'voice');

@@ -1,5 +1,20 @@
 import { escapeTarget, type EscapeTarget, type HomeState } from '../core/home.ts';
 
+export function backgroundEscape(ports: {
+  input: { cancel(id: string): void } | undefined;
+  speech: { stop(id: string): void };
+  focused(): boolean;
+  ready(): boolean;
+  stopExecution(id: string): void;
+}) {
+  return (target: EscapeTarget) => {
+    if (ports.focused() || !ports.ready()) return;
+    if (target.kind === 'dictation') return ports.input?.cancel(target.id);
+    if (target.kind === 'playback') return ports.speech.stop(target.id);
+    ports.stopExecution(target.id);
+  };
+}
+
 export function globalEscape(
   shortcut: Pick<Electron.GlobalShortcut, 'register' | 'unregister'>,
   interrupt: (target: EscapeTarget) => void,

@@ -7,6 +7,7 @@ export function guestCommand(name, out) {
     errors: ['v2/scripts/error-journey.mjs', '--packaged', out],
     interrupt: ['v2/scripts/interrupt-home.mjs', '--packaged', out],
     voice: ['v2/scripts/voice-journey.mjs', '--packaged', out],
+    'voice-preview': ['v2/scripts/voice-journey.mjs', out],
     'pi-preview': ['v2/scripts/probe-pi.mjs'],
     pi: ['v2/scripts/probe-pi.mjs', '--packaged'],
     models: ['v2/scripts/probe-models.mjs', '--packaged'],
