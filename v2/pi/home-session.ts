@@ -70,7 +70,7 @@ export async function startSession(manager: SessionManager, runId: string, spec:
       const inputs = inputBindings(runEntries(manager, runId), runId);
       if (kind === 'answer' && !inputs.length) throw new Error('storage');
       const messages = kind === 'answer' ? answerMessages(manager, context.messages) : visibleMessages(context.messages);
-      if (estimate(messages, kind, spec) > limits(spec).capacity) throw new Error('context');
+      if (estimate(messages, kind) > limits(spec).capacity) throw new Error('context');
       const requestId = randomUUID();
       const result = await call({ runId, requestId, kind, messages, inputs }, stop);
       stop.throwIfAborted();

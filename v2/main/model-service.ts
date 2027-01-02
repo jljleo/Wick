@@ -61,7 +61,7 @@ export function bindHomeModel(models: Awaited<ReturnType<typeof openModels>>, ru
       guard();
       if (requests.has(request.requestId)) throw new Error('stale');
       requests.add(request.requestId);
-      if (estimate(request.messages, request.kind, spec) > limits(spec).capacity) return { ok: false, error: 'context' };
+      if (estimate(request.messages, request.kind) > limits(spec).capacity) return { ok: false, error: 'context' };
       await models.verify();
       guard();
       const result = await directory.use(id, async runtime => {

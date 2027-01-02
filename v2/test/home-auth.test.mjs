@@ -99,7 +99,7 @@ test('ChatGPT output with only a final item and no usage is also subject to the 
   assert.equal(f.published.length, 0);
 });
 
-test('ChatGPT receives a budget instruction and Wick cancels an over-budget stream without a terminal event', async t => {
+test('ChatGPT uses the standard prompt and Wick cancels an over-budget stream without a terminal event', async t => {
   const { f } = await expired(t);
   f.service.fault.inference = 'unfinished-long-stream';
   f.service.text = '长'.repeat(4097);
@@ -108,7 +108,7 @@ test('ChatGPT receives a budget instruction and Wick cancels an over-budget stre
   assert.equal(f.service.calls.at(-1).cancelled, true);
   assert.equal(f.service.calls.at(-1).drained, undefined);
   assert.equal(f.service.calls.at(-1).maxOutput, undefined);
-  assert.match(JSON.stringify(f.payloads[0]), /4096/);
+  assert.doesNotMatch(JSON.stringify(f.payloads[0]), /输出预算/);
   assert.equal(f.rows()[0].error, 'truncated');
   assert.equal(f.service.count('inference'), 1);
   assert.equal(f.published.length, 0);

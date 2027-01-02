@@ -157,7 +157,7 @@ export function createWindowRun(spec: HomeModel) {
     });
     const attached: string[] = [];
     const budget = {
-      tokens: limits(spec).capacity - estimate(request.messages, request.kind, spec) - tokensForBytes(bytes([...labels.values()])) - 64,
+      tokens: limits(spec).capacity - estimate(request.messages, request.kind) - tokensForBytes(bytes([...labels.values()])) - 64,
       bytes: maxRequestBytes - providerOverheadBytes - bytes({ ...base, messages }),
     };
     const liveIndex = live && request.messages.findLastIndex(m => m.entry === live.entry && m.role === 'user');

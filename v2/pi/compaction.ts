@@ -19,12 +19,12 @@ export function compactionSettings({ contextWindow }: HomeModel) {
 export async function compactIfNeeded(session: AgentSession, model: HomeModel, text: string) {
   const current: Transcript = [{ role: 'user', text }];
   const { capacity } = limits(model);
-  if (estimate(current, 'answer', model) > capacity) throw new Error('context');
+  if (estimate(current, 'answer') > capacity) throw new Error('context');
   const messages = session.messages;
   const history = visibleMessages(convertToLlm(messages));
-  if (estimate(history.concat(current), 'answer', model) <= capacity) return;
+  if (estimate(history.concat(current), 'answer') <= capacity) return;
   const last = messages.at(-1);
-  if (last?.role === 'custom' && last.customType === 'wick.outcome' && estimate(history, 'answer', model) > capacity) {
+  if (last?.role === 'custom' && last.customType === 'wick.outcome' && estimate(history, 'answer') > capacity) {
     let start = messages.length - 1;
     while (messages[start - 1]?.role === 'user') start--;
     const keepRecentTokens = messages.slice(start).reduce((sum, m) => sum + estimateTokens(m), 0);

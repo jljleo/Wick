@@ -70,7 +70,7 @@ type InferenceOptions = {
 
 export async function infer(runtime: ModelRuntime, model: Model<Api>, spec: HomeModel, method: AuthMethod,
   request: ModelRequest, { sessionId, signal, beforeSend, record, windows, access }: InferenceOptions) {
-  const base = { systemPrompt: instructions(request.kind, spec), messages: history(request, model, spec) };
+  const base = { systemPrompt: instructions(request.kind), messages: history(request, model, spec) };
   const view = request.kind === 'answer' ? await windows?.project(access, request, base) : undefined;
   const context: Context = view?.context ?? base;
   if (!context.tools?.length && context.messages.some(m => m.role === 'toolResult' ||

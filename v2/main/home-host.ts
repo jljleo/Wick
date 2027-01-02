@@ -203,7 +203,7 @@ export function createHome(store: HomeStore, ports: Ports) {
     if (token !== undefined && scenes && !scenes.hasCapture(token)) throw new Error('permission');
     const model = run?.model ?? bind(id);
     const turn = [...run?.inputs ?? [], input].map(m => ({ role: 'user' as const, text: m.text }));
-    if (estimate(turn, 'answer', model.spec) > limits(model.spec).capacity) {
+    if (estimate(turn, 'answer') > limits(model.spec).capacity) {
       if (!run) model.cancel();
       throw new Error('context');
     }

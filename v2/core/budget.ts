@@ -14,12 +14,9 @@ function messageTokens(messages: Transcript) {
   return messages.reduce((total, message) => total + 6 + textTokens('text' in message ? message.text : JSON.stringify(message)), 0);
 }
 type Purpose = ModelRequest['kind'];
-type OutputBudget = Pick<HomeModel, 'clientOnlyLimit' | 'maxTokens'>;
-export function instructions(kind: Purpose, model?: OutputBudget) {
-  const prompt = kind === 'handoff' ? summaryInstruction : wickPrompt;
-  if (!model?.clientOnlyLimit) return prompt;
-  return prompt + '\n本次输出预算为 ' + model.maxTokens + ' 个 token，请在预算内给出完整结果。';
+export function instructions(kind: Purpose) {
+  return kind === 'handoff' ? summaryInstruction : wickPrompt;
 }
-export function estimate(messages: Transcript, kind: Purpose, model?: OutputBudget) {
-  return 12 + textTokens(instructions(kind, model)) + messageTokens(messages);
+export function estimate(messages: Transcript, kind: Purpose) {
+  return 12 + textTokens(instructions(kind)) + messageTokens(messages);
 }
