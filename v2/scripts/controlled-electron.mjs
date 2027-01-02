@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { _electron as electron } from 'playwright';
@@ -49,8 +49,9 @@ export async function focusEditor(profile) {
 
 export async function isolated() {
   const id = randomBytes(16).toString('hex');
-  const dir = join(resolve(tmpdir()), 'wick-v2-smoke-' + id);
-  await mkdir(dir, { mode: 0o700 });
+  const userData = join(resolve(tmpdir()), 'wick-v2-smoke-' + id);
+  await mkdir(userData, { mode: 0o700 });
+  const dir = await realpath(userData);
   await writeFile(join(dir, '.isolated'), id, { mode: 0o600 });
   const legacy = await mkdtemp(join(tmpdir(), 'wick-legacy-fixture-'));
   const pi = join(legacy, 'data/pi');
@@ -68,7 +69,7 @@ export async function isolated() {
   const proxy = '--proxy-server=http://127.0.0.1:' + deny.address().port;
   const exe = resolve('v2/release', process.arch === 'arm64' ? 'mac-arm64' : 'mac', 'Wick V2.app/Contents/MacOS/Wick V2');
   return {
-    dir, exe, escaped: () => escaped,
+    dir, userData, exe, escaped: () => escaped,
     launch: async (packaged, standalone) => {
       const app = await electron.launch({
         ...(packaged ? { executablePath: standalone ?? exe } : {}),

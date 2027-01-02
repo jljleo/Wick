@@ -291,7 +291,7 @@ async function lifecycle({ theme, output, packaged, results }) {
         watch(island);
         app.on('window', watch);
         const info = await app.evaluate(({ app }) => ({ profile: app.getPath('userData'), exe: app.getPath('exe'), pid: process.pid }));
-        assert.equal(info.profile, owned.dir);
+        assert.equal(info.profile, owned.userData);
         assert.equal(info.exe, proof.exe ?? (packaged ? owned.exe : info.exe));
         proof.exe = info.exe;
         proof.version = await control(app, true);

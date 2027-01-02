@@ -62,7 +62,7 @@ async function journey(owned, route, name, restart) {
     watch(island);
     app.on('window', watch);
     assert.equal(await app.evaluate(({ app }) => app.getPath('exe')), owned.exe);
-    await app.evaluate(installTransport, { ...route, profile: owned.dir });
+    await app.evaluate(installTransport, { ...route, profile: owned.userData });
     const driver = await driveIsland(app, island);
     await driver.expand();
     const page = await driver.open(restart ? '#models' : '#setup-model');

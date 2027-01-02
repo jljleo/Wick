@@ -58,6 +58,12 @@
 
 ## 验证与交付
 
+| 场景 | 执行入口 | 回归检查 |
+| --- | --- | --- |
+| 打包与验证后清理 | 复用默认打包目录，不逐版留存 `.app`。按 [开发包保留规则](.agents/skills/verify/SKILL.md#v2-package-retention) 处理临时副本 | 核对本轮新增的包和链接，说明额外保留的原因 |
+| 用户明确要求打开日常版，切换版本前先确认旧版已退出 | `node v2/scripts/open-app.mjs "<路径>/Wick V2.app"`，启动后核对实际运行的包 | [启动与会话恢复](v2/test/launch.test.mjs) |
+| 构造隔离对话供重启或性能验证 | 用 [isolated()](v2/scripts/controlled-electron.mjs) 的 `dir` 写入资料，`userData` 核对 Electron 返回的路径 | [临时目录别名回归](v2/test/launch.test.mjs) |
+
 - TDD 优先单跑受影响测试，涉及灵动岛或窗口交互时补跑对应 E2E；收尾按影响范围跑 `check` / `build` / `test`，严禁删减断言或放宽门槛。
 - UI 或灵动岛变更按 [verify](.agents/skills/verify/SKILL.md) 和 [功能索引](.agents/skills/verify/features/README.md) 跑隔离 smoke，携带 `work/verify-evidence/<run-id>/` 与 stdout 摘要进入审查，模拟输入、真实运行与真人验收分别报告。
 - **本地窗口验证默认用 Tart**。需要 V2 窗口验证时主动执行 `npm run smoke:v2`（当前源码）、`npm run smoke:package:v2`（已有包）或 [专项命令](v2/README.md#隔离回归)，无需再问是否启用虚拟机。由命令排队、启动后台 `wick-test`、取证并关机。所有 Agent 和 worktree 都须串行，不手动抢占或关停他人虚拟机。

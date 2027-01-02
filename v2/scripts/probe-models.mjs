@@ -7,7 +7,7 @@ let app;
 async function start() {
   app = await owned.launch(packaged);
   await app.firstWindow();
-  assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), owned.dir);
+  assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), owned.userData);
   return control(app, true);
 }
 try {

@@ -37,6 +37,8 @@ jobs:
       - run: npm run test:ui
       - name: Check Wick V2 settings interactions
         run: node --test v2/test/settings-ui.test.mjs
+      - name: Check Wick V2 launch and isolated Home recovery
+        run: node --test v2/test/launch.test.mjs
       - name: Run headless Node regression tests
         run: xvfb-run -a npm run test:headless
       - name: Run V1 and V2 TEAR models and PBT

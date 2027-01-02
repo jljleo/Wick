@@ -35,7 +35,7 @@ for (const theme of ['light', 'dark']) {
     await expiredProfile(owned.dir);
     app = await owned.launch(true);
     const island = await app.firstWindow();
-    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), owned.dir);
+    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), owned.userData);
     const version = await control(app, true);
     const driver = await driveIsland(app, island);
     await driver.expand();

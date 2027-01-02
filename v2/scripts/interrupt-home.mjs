@@ -50,7 +50,7 @@ try {
       return child;
     };
     process.kill(pid, 'SIGKILL');
-  }, { profile: f.owned.dir, pid });
+  }, { profile: f.owned.userData, pid });
   await expect.poll(active).toEqual([expect.any(Number)]);
   await expect.poll(async () => (await active())[0]).not.toBe(pid);
   await idle();

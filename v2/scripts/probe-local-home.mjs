@@ -32,7 +32,7 @@ async function run(route, input, index) {
     page.on('pageerror', e => result.errors.push(e.name));
     page.on('console', m => { if (m.type() === 'error') result.errors.push('console'); });
     messages.push({ role: 'user', content: input });
-    await app.evaluate(installLocalHome, { profile: owned.dir, ...route, messages });
+    await app.evaluate(installLocalHome, { profile: owned.userData, ...route, messages });
     const driver = await driveIsland(app, page);
     await driver.expand();
     const field = page.getByRole('textbox', { name: '给 Wick 发消息' });
