@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { test } from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installTransport, resolveModel, withServer } from '../scripts/local-model.mjs';
@@ -23,14 +25,35 @@ test('local model requires one GGUF or an explicit selection and never downloads
   await assert.rejects(resolveModel(dir, 'https://example.invalid/model.gguf'), /GGUF/);
 });
 
-test('a dead or unready local server cannot start an application journey', async t => {
+async function shellServer(t, script, onExit) {
   const home = await folder(t);
-  const server = join(home, 'test-server');
-  const options = { server, home, model: 'fixture', timeout: 700 };
-  await writeFile(server, '#!/bin/sh\nexit 7\n', { mode: 0o700 });
+  const spawn = childProcess.spawn;
+  const launch = t.mock.method(childProcess, 'spawn', (server, args, options) => {
+    const child = spawn(server, ['-c', script, server, ...args], options);
+    if (onExit) child.once('exit', onExit);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { launch.mock.restore(); syncBuiltinESMExports(); });
+  return { server: '/bin/sh', home, model: 'fixture', timeout: 700 };
+}
+
+test('a dead local server cannot start an application journey', async t => {
+  const options = await shellServer(t, 'exit 7');
   await assert.rejects(withServer(options, () => assert.fail()), /exit 7/);
-  const pid = join(home, 'pid');
-  await writeFile(server, '#!/bin/sh\necho $$ > "$HOME/pid"\nexec /bin/sleep 20\n');
+});
+
+test('a local server exit takes precedence when the next poll is late', async t => {
+  const options = await shellServer(t, 'exit 7', () => {
+    const late = performance.now() + options.timeout;
+    t.mock.method(performance, 'now', () => late);
+  });
+  await assert.rejects(withServer(options, () => assert.fail()), /exit 7/);
+});
+
+test('an unready local server is reaped on timeout without starting a journey', async t => {
+  const options = await shellServer(t, 'echo $$ > "$HOME/pid"\nexec /bin/sleep 20');
+  const pid = join(options.home, 'pid');
   await assert.rejects(withServer(options, () => assert.fail()), /timeout/);
   const child = Number(await readFile(pid, 'utf8'));
   assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });

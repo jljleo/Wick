@@ -52,16 +52,16 @@ export async function withServer({ server, model, home, timeout = 90_000, signal
   await once(child, 'spawn');
   const closed = once(child, 'exit');
   try {
-    while (performance.now() - start < timeout) {
+    for (;;) {
       signal?.throwIfAborted();
       if (child.exitCode !== null || child.signalCode) throw new Error('llama-server exit ' + (child.exitCode ?? child.signalCode));
+      if (performance.now() - start >= timeout) throw new Error('llama-server startup timeout');
       if (await isReady(port, key, alias)) {
         signal?.throwIfAborted();
         return await run({ port, alias, key, readyMs: Math.round(performance.now() - start) });
       }
       await wait(100);
     }
-    throw new Error('llama-server startup timeout');
   } finally {
     if (child.exitCode === null && !child.signalCode) {
       child.kill('SIGTERM');
