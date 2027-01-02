@@ -7,6 +7,12 @@ description: "Run Wick V2 Electron window verification in the local Tart VM wick
 
 Choose the target first. For V2 use the [V2 acceptance map](features/README.md#v2-acceptance) and the steps below. The V1 presets only cover the frozen app.
 
+## Plan V2 acceptance
+
+- Before the first round, list the full scope and the observable pass condition for each scenario. Mark what automation covers, what needs a person and which checks are optional. Share the remaining manual steps and the finish line with the user. Reuse confirmed results unless a change or an evidence gap warrants a retest.
+- Match manual steps to the user's actual keyboard, configured shortcuts and displays. Use known device details before asking. If a required key or display is missing, record the hardware case as untested and label any simulation separately.
+- For interaction fixes, check the [same action across states and input methods](features/README.md#interaction-coverage). For screen questions, follow the [screen evidence checklist](features/README.md#screen-evidence).
+
 ## V2 preview and standalone package
 
 For local V2 window tests, use the Tart commands below automatically. The runner owns the queue, hidden boot of `wick-test`, evidence and shutdown. Keep builds, checks and windowless tests on the host. Never launch Electron directly, start a second VM, stop a busy VM or fall back to the host desktop on failure. If Tart is unavailable or the scenario needs real devices, report the missing coverage. Host desktop tests require an explicit user request. A VM pass does not establish real macOS permissions or human acceptance.

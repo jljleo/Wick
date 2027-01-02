@@ -20,6 +20,32 @@ Use the [V2 launch and evidence steps](../SKILL.md#v2-preview-and-standalone-pac
 
 Review full-window captures against [Wick design guidance](../../../../DESIGN.md#v2-操作与反馈). At the intended size, identify the primary action, flag duplicate instructions or competing controls, and inspect crowded lists with scrolling active. Compare idle, busy and result states for obscured targets or layout shifts. Check keyboard access and preserve essential cost, privacy and recovery cues.
 
+### Interaction coverage
+
+For each fixed action, cover every applicable state, focus location and input method. Include transitions where the target changes. For example, try Esc inside the island and in another app, both while holding the voice shortcut and after releasing it. Check single modifiers, modifier combinations and shortcuts with a main key. Exercise click cancellation where available.
+
+Use the [interruption rules](../../../../v2/SPEC.md#回答字幕与播报) to identify what one press should affect. Check the outcome against the same message or run. Silence alone cannot establish that input was cancelled.
+
+| Action | Evidence for a pass |
+| --- | --- |
+| Cancel input | After key release and any late recognition result, Home has no new user message. Cancelling a spoken follow-up leaves the original request running. |
+| Stop execution | Home retains the submitted message and marks its run stopped. No late answer appears or plays. |
+| Stop playback | The full published answer remains in Home. Speech and answer captions stop and stay stopped through the next sentence. |
+
+### Screen evidence
+
+Use distinct test cards. Ask for the earlier card in ordinary language before giving its screenshot ID. Reserve a different, undisclosed detail for each lookup so the model cannot answer from prior text. Record each stage separately. Leave unobserved stages unverified.
+
+| Stage | What to check |
+| --- | --- |
+| Capture | Check the marker on the display under the pointer when the user releases the voice shortcut or sends new text. |
+| Message binding | Match each screenshot ID to its original user message, including follow-ups. The recall question may have its own screenshot. |
+| Tool retrieval | Request an available ID with `view_screen` and verify the matching card. For an unavailable ID, verify that the tool reports it without substituting another image. |
+| Model selection | Compare the model's choice on the ordinary-language request with the intended ID. Distinguish an ID quoted in the answer from an observed tool argument. A successful explicit lookup proves only retrieval. |
+| Answer | Check the requested details against each original card, including which card supplied each value. |
+
+Use synthetic images for request inspection. Never save private screen contents or raw user requests to fill an evidence gap.
+
 ### Visual and interaction review
 
 - **Compare one visual change at a time.** When judging alternatives, keep the content, window size and UI state identical. For example, compare bubble fills with the same conversation and spacing. If several details changed together, record the preference for the whole variant and leave the cause open.
